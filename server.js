@@ -10,6 +10,7 @@ import express from 'express';
 
 import { mapWithConcurrency } from './src/async.js';
 import { createApiFootballClient } from './src/apiFootball.js';
+import { createTheRundownClient } from './src/theRundown.js';
 import {
   balancedFlag,
   catalogue72,
@@ -260,6 +261,7 @@ export function createApp(sourcesOrCfg = null) {
   sources.labStore = labStore;
   sources.lab = sources.lab || {
     client: createApiFootballClient({ cfg, dataDir: labDir }),
+    rundown: createTheRundownClient({ cfg, dataDir: labDir }),
     options: labOptions,
     version: configurationVersion(labOptions),
   };
@@ -1601,6 +1603,11 @@ export function createApp(sourcesOrCfg = null) {
         quota: sources.lab.client.quota(),
         cache: sources.lab.client.cacheDir,
       },
+      source_rundown: {
+        active: Boolean(sources.lab.rundown?.enabled),
+        quota: sources.lab.rundown?.quota?.() || null,
+        sports: sources.lab.rundown?.sports || [],
+      },
       observations: observations.length,
       couverture: coverage,
       signatures_completes: observations.filter((o) => o.signature?.complet).length,
@@ -1808,6 +1815,47 @@ export function createApp(sourcesOrCfg = null) {
       });
     } catch (err) {
       console.error('Collecte Lab v2 impossible:', err?.message || err);
+      return sendError(req, res, 502, err?.message || 'Collecte impossible.');
+    }
+  });
+
+  // Collecte TheRundown (plan gratuit, IP partagée acceptée) : même moteur Lab v2.
+  app.post('/api/lab/v2/collect-rundown', requireAdmin, async (req, res) => {
+    const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
+    if (!sources.lab.rundown?.enabled) return sendError(req, res, 503, 'THERUNDOWN_API_KEY non configurée.');
+    try {
+      const report = await sources.lab.rundown.collectDaily(date);
+      const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
+      const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
+      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions));
+      const merged = [...(labStore.observations || [])];
+      for (const obs of built) {
+        const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
+        if (idx >= 0) merged[idx] = obs;
+        else merged.push(obs);
+      }
+      labPersist(merged, {
+        ...labStore.meta,
+        version: sources.lab.version,
+        lastCollect: date,
+        collectedFrom: 'therundown',
+        collectedAt: new Date().toISOString(),
+        quota: report.quota,
+      });
+      return sendJson(req, res, 200, {
+        ok: true,
+        source: 'therundown',
+        date,
+        evenements: report.events,
+        observations: built.length,
+        total: merged.length,
+        appels: report.calls,
+        warnings: report.warnings,
+        quota: report.quota,
+      });
+    } catch (err) {
+      console.error('Collecte TheRundown impossible:', err?.message || err);
       return sendError(req, res, 502, err?.message || 'Collecte impossible.');
     }
   });

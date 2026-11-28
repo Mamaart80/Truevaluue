@@ -91,6 +91,11 @@ export function loadConfig() {
   apiFootballHost: env('API_FOOTBALL_HOST') || 'v3.football.api-sports.io',
   apiFootballReserve: envInt('API_FOOTBALL_RESERVE', 10),
   apiFootballProxyUrl: env('API_FOOTBALL_PROXY_URL'),
+  // Laboratoire v2 — TheRundown (source complémentaire gratuite, sans IP dédiée).
+  theRundownKey: env('THERUNDOWN_API_KEY'),
+  theRundownUrl: env('THERUNDOWN_URL') || 'https://therundown.io',
+  theRundownAffiliates: env('THERUNDOWN_AFFILIATES') || '3,19,23',
+  theRundownMarkets: env('THERUNDOWN_MARKETS') || '1,3,4',
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),

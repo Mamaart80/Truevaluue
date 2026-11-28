@@ -31,6 +31,20 @@ LAB_PRIORITY_LEAGUES=      # IDs ou noms, ordre de priorité
 
 Ne pas committer ces valeurs : `.env` reste gitignoré.
 
+## Source alternative : TheRundown (gratuite)
+
+Si aucune IP dédiée n'est disponible, TheRundown fonctionne depuis une IP partagée :
+plan gratuit **20 000 points/jour**, 3 bookmakers, délai 5 min, sans carte bancaire.
+
+- Clé : `THERUNDOWN_API_KEY`, envoyée dans l'en-tête `X-TheRundown-Key`.
+- Ligues : `11,12,13,14,15,16,17` (EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL) — `id`s soccer 10 à 19.
+- Marchés : `1` = 1X2 (3 participants domicile/nul/extérieur), `4` = résultat première mi-temps, `3` = Over/Under (lignes 1,5 / 2,5 / 3,5).
+- **BTTS n'est pas publié** dans les marchés documentés : le bloc reste `?`, jamais inventé.
+- Collecte : `POST /api/lab/v2/collect-rundown` (admin) avec `{"date":"YYYY-MM-DD"}`.
+- `/api/lab/v2/overview` expose `source_rundown` (active, quota, ligues).
+
+Le quota est mesuré via les en-têtes `X-Datapoints-*` renvoyés par l'API.
+
 ## Sortie réseau dédiée
 
 API-Football suspend les comptes dont les requêtes arrivent depuis une IP partagée (Render, Cloudflare Workers, etc.). Le support exige une **IP de sortie dédiée**, pas seulement une IP statique partagée.

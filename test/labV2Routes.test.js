@@ -47,7 +47,8 @@ async function withApp(fn) {
     dataDir: dir,
     storageBackend: 'local',
     adminPasscode: 'admin-test',
-    apiFootballKey: '', // indépendant de la clé réelle présente dans .env
+    apiFootballKey: '', // indépendant des clés réelles présentes dans .env
+    theRundownKey: '',
   };
   const sources = createSources(cfg);
   sources.labStore = {
@@ -138,5 +139,13 @@ test('Lab v2 : collecte protégée (admin) et sans clé', async () => {
       body: JSON.stringify({ date: '2026-11-27' }),
     });
     assert.equal(noKey.status, 503);
+    const noRundownKey = await fetch(`${base}/api/lab/v2/collect-rundown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ date: '2026-11-27' }),
+    });
+    assert.equal(noRundownKey.status, 503);
+    const overview = await get(base, '/api/lab/v2/overview');
+    assert.equal(overview.body.source_rundown.active, false);
   });
 });
