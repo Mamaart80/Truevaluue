@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { ProxyAgent } from 'undici';
 
 const DEFAULT_URL = 'https://v3.football.api-sports.io';
 const DEFAULT_DELAY_MS = 2500;
@@ -73,6 +74,10 @@ export function createApiFootballClient({
   const base = String(cfg.apiFootballUrl || DEFAULT_URL).replace(/\/+$/, '');
   const host = cfg.apiFootballHost || 'v3.football.api-sports.io';
   const reserve = Math.max(0, Number(cfg.apiFootballReserve ?? 10));
+  // IP de sortie dédiée : seules les requêtes API-Football passent par ce proxy.
+  // L'URL peut contenir des identifiants : jamais journalisée.
+  const proxyUrl = cfg.apiFootballProxyUrl || null;
+  const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : null;
   const cacheDir = path.resolve(process.cwd(), dataDir, 'api-football-cache');
   const headers = () => ({
     Accept: 'application/json',
@@ -131,7 +136,10 @@ export function createApiFootballClient({
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
       }
-      const res = await fetchImpl(url.toString(), { headers: headers() });
+      const res = await fetchImpl(url.toString(), {
+        headers: headers(),
+        ...(dispatcher ? { dispatcher } : {}),
+      });
       lastCallAt = Date.now();
       quota.calls += 1;
       const hq = parseHeaderQuota(res.headers);
@@ -168,6 +176,7 @@ export function createApiFootballClient({
 
   return {
     enabled: Boolean(key),
+    proxyActive: Boolean(dispatcher),
     quota: () => ({ ...quota }),
     cacheDir,
     request,

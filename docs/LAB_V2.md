@@ -20,6 +20,8 @@ API_FOOTBALL_KEY=          # obligatoire pour la collecte
 API_FOOTBALL_URL=https://v3.football.api-sports.io
 API_FOOTBALL_HOST=v3.football.api-sports.io
 API_FOOTBALL_RESERVE=10    # requêtes gardées en réserve
+# Proxy HTTP à IP de sortie DÉDIÉE (obligatoire pour API-Football en hébergement partagé).
+API_FOOTBALL_PROXY_URL=http://utilisateur:motdepasse@hote:port
 LAB_MARGIN_METHOD=proportional
 LAB_BALANCED_THRESHOLD_PP=4
 LAB_MIN_SIGNATURE_N=100
@@ -28,6 +30,15 @@ LAB_PRIORITY_LEAGUES=      # IDs ou noms, ordre de priorité
 ```
 
 Ne pas committer ces valeurs : `.env` reste gitignoré.
+
+## Sortie réseau dédiée
+
+API-Football suspend les comptes dont les requêtes arrivent depuis une IP partagée (Render, Cloudflare Workers, etc.). Le support exige une **IP de sortie dédiée**, pas seulement une IP statique partagée.
+
+- Seules les requêtes vers `v3.football.api-sports.io` passent par `API_FOOTBALL_PROXY_URL` (`ProxyAgent` undici). Les autres appels (KV, Telegram, ESPN…) gardent la sortie normale.
+- Le proxy doit fournir une IP **exclusive**, pas un pool partagé.
+- `/api/lab/v2/overview` expose `source.proxy_dedie` pour vérifier que le proxy est actif.
+- Après configuration, redonner l'IP au support API-FOOTBALL pour la réactivation du compte.
 
 ## Phase 0 — à vérifier dès que la clé est présente
 

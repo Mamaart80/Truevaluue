@@ -69,6 +69,30 @@ test('429 : back-off puis réussite ; réserve : arrêt avant épuisement', asyn
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('proxy à IP dédiée : dispatcher transmis seulement si configuré', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push(init);
+    return jsonResponse({ response: [] });
+  };
+  const withProxy = createApiFootballClient({
+    cfg: { apiFootballKey: 'cle-test', apiFootballProxyUrl: 'http://user:pass@127.0.0.1:8080' },
+    dataDir: dir,
+    fetchImpl,
+    delayMs: 0,
+  });
+  assert.equal(withProxy.proxyActive, true);
+  await withProxy.fixtures('2026-11-27');
+  assert.ok(calls[0].dispatcher);
+
+  const withoutProxy = createApiFootballClient({ cfg: { apiFootballKey: 'cle-test' }, dataDir: dir, fetchImpl, delayMs: 0 });
+  assert.equal(withoutProxy.proxyActive, false);
+  await withoutProxy.results('2026-11-27');
+  assert.equal(calls[1].dispatcher, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('la limite par minute annoncée par l’API est respectée', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
   const h = new Map([

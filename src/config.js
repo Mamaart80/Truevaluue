@@ -90,6 +90,7 @@ export function loadConfig() {
   apiFootballUrl: env('API_FOOTBALL_URL') || 'https://v3.football.api-sports.io',
   apiFootballHost: env('API_FOOTBALL_HOST') || 'v3.football.api-sports.io',
   apiFootballReserve: envInt('API_FOOTBALL_RESERVE', 10),
+  apiFootballProxyUrl: env('API_FOOTBALL_PROXY_URL'),
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),

@@ -1587,6 +1587,7 @@ export function createApp(sourcesOrCfg = null) {
       source: {
         nom: 'api-football',
         active: Boolean(sources.lab.client.enabled),
+        proxy_dedie: Boolean(sources.lab.client.proxyActive),
         quota: sources.lab.client.quota(),
         cache: sources.lab.client.cacheDir,
       },
