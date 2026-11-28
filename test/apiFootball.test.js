@@ -74,6 +74,7 @@ test('proxy à IP dédiée : dispatcher transmis seulement si configuré', async
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push(init);
+    if (String(url).includes('ipify')) return jsonResponse({ ip: '203.0.113.10' });
     return jsonResponse({ response: [] });
   };
   const withProxy = createApiFootballClient({
@@ -90,6 +91,10 @@ test('proxy à IP dédiée : dispatcher transmis seulement si configuré', async
   assert.equal(withoutProxy.proxyActive, false);
   await withoutProxy.results('2026-11-27');
   assert.equal(calls[1].dispatcher, undefined);
+
+  const egress = await withProxy.verifyEgress();
+  assert.equal(egress.ip, '203.0.113.10');
+  assert.ok(calls.at(-1).dispatcher);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

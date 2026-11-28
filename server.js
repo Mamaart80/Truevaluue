@@ -1576,6 +1576,16 @@ export function createApp(sourcesOrCfg = null) {
     };
   };
 
+  // IP de sortie réellement vue par l'API (à transmettre au support API-Football).
+  app.get('/api/lab/v2/egress-ip', requireAdmin, async (req, res) => {
+    try {
+      const result = await sources.lab.client.verifyEgress();
+      return sendJson(req, res, 200, { ok: true, ip: result?.ip ?? null, proxyDedie: Boolean(sources.lab.client.proxyActive) });
+    } catch (err) {
+      return sendError(req, res, 502, err?.message || 'IP de sortie indisponible.');
+    }
+  });
+
   app.get('/api/lab/v2/overview', (req, res) => {
     const observations = labStore.observations || [];
     const coverage = {};

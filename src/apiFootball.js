@@ -177,6 +177,14 @@ export function createApiFootballClient({
   return {
     enabled: Boolean(key),
     proxyActive: Boolean(dispatcher),
+    async verifyEgress() {
+      const res = await fetchImpl('https://api.ipify.org?format=json', {
+        headers: { Accept: 'application/json' },
+        ...(dispatcher ? { dispatcher } : {}),
+      });
+      if (!res.ok) throw new Error(`Vérification IP de sortie: HTTP ${res.status}`);
+      return res.json();
+    },
     quota: () => ({ ...quota }),
     cacheDir,
     request,
