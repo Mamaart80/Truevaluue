@@ -28,9 +28,11 @@ function parseHeaderQuota(headers) {
 
 function marketKeyFromName(name) {
   const n = String(name || '').toLowerCase();
-  if (n.includes('1x2') || n.includes('match result')) return '1x2';
+  // Les lignes « première mi-temps » ne doivent pas être prises pour le match entier.
+  if (n.includes('first half') || n.includes('1st half')) return null;
+  if (n.includes('1x2') || n.includes('match result') || n.includes('match winner')) return '1x2';
   if (n.includes('both team') || n.includes('btts')) return 'btts';
-  if (n.includes('half time') || n.includes('halftime')) return 'half-time';
+  if (n.includes('halftime') || n.includes('half time') || n.includes('first half winner')) return 'half-time';
   const line = n.match(/(over|under)\s+([0-9]+[.,][0-9])/);
   if (line) {
     const key = String(line[2]).replace(',', '.');
@@ -231,20 +233,19 @@ export function normalizeFixture(row = {}) {
   };
 }
 
-/** Convertit un bloc `odds` API-Football en marchés {clé: [{label, odds}]}. */
+/** Convertit `bookmakers[].bets[].values[]` en marchés {clé: [{label, odds}]}. */
 export function normalizeOddsRow(row = {}) {
   const markets = {};
-  for (const bookmaker of Array.isArray(row?.odds) ? row.odds : []) {
-    for (const [rawMarket, entries] of Object.entries(bookmaker?.odds || {})) {
-      if (!Array.isArray(entries)) continue;
-      // « Over/Under » n'a pas de ligne dans son nom : la ligne est portée par
-      // les issues (« Over 2.5 », « Under 2.5 »).
-      const derived = marketKeyFromName(entries[0]?.name ?? entries[0]?.value) || marketKeyFromName(rawMarket);
-      const key = marketKeyFromName(rawMarket) || derived;
+  for (const bookmaker of Array.isArray(row?.bookmakers) ? row.bookmakers : []) {
+    for (const bet of Array.isArray(bookmaker?.bets) ? bookmaker.bets : []) {
+      const values = Array.isArray(bet?.values) ? bet.values : [];
+      // « Goals Over/Under » porte la ligne dans le nom des issues.
+      const derived = marketKeyFromName(values[0]?.value ?? values[0]?.name);
+      const key = marketKeyFromName(bet?.name) || derived;
       if (!key) continue;
       if (!markets[key]) markets[key] = [];
-      for (const entry of entries) {
-        const label = sideLabel(key, entry?.name ?? entry?.value);
+      for (const entry of values) {
+        const label = sideLabel(key, entry?.value ?? entry?.name);
         const odd = Number(entry?.odd);
         if (!label || !Number.isFinite(odd) || odd <= 1) continue;
         const existing = markets[key].find((s) => s.label === label);

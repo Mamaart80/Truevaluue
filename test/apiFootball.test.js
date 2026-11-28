@@ -83,15 +83,16 @@ test('normalisation des fixtures et des cotes API-Football', () => {
   const odds = normalizeOddsRow({
     fixture: { id: 42 },
     update: '2026-11-27T19:00:00+00:00',
-    odds: [
+    bookmakers: [
       {
         name: 'Bet365',
-        odds: {
-          '1X2': [{ name: 'Home', odd: '2.10' }, { name: 'Draw', odd: '3.40' }, { name: 'Away', odd: '3.80' }],
-          'Both Teams Score': [{ name: 'Yes', odd: '1.80' }, { name: 'No', odd: '2.00' }],
-          'Over/Under': [{ name: 'Over 2.5', odd: '1.95' }, { name: 'Under 2.5', odd: '1.85' }],
-          'Halftime Result': [{ name: 'Home', odd: '2.60' }],
-        },
+        bets: [
+          { name: 'Match Winner', values: [{ value: 'Home', odd: '2.10' }, { value: 'Draw', odd: '3.40' }, { value: 'Away', odd: '3.80' }] },
+          { name: 'Both Teams Score', values: [{ value: 'Yes', odd: '1.80' }, { value: 'No', odd: '2.00' }] },
+          { name: 'Goals Over/Under', values: [{ value: 'Over 2.5', odd: '1.95' }, { value: 'Under 2.5', odd: '1.85' }] },
+          { name: 'Halftime Result', values: [{ value: 'Home', odd: '2.60' }] },
+          { name: 'Goals Over/Under First Half', values: [{ value: 'Over 1.5', odd: '2.50' }] },
+        ],
       },
     ],
   });

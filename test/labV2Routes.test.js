@@ -41,7 +41,14 @@ function observation(index = 0) {
 
 async function withApp(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-labv2-'));
-  const cfg = { ...loadConfig(), port: 0, dataDir: dir, storageBackend: 'local', adminPasscode: 'admin-test' };
+  const cfg = {
+    ...loadConfig(),
+    port: 0,
+    dataDir: dir,
+    storageBackend: 'local',
+    adminPasscode: 'admin-test',
+    apiFootballKey: '', // indépendant de la clé réelle présente dans .env
+  };
   const sources = createSources(cfg);
   sources.labStore = {
     observationsPath: path.join(dir, 'lab-observations.json'),
