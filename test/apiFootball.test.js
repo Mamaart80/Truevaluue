@@ -69,6 +69,29 @@ test('429 : back-off puis réussite ; réserve : arrêt avant épuisement', asyn
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('collectDaily retourne un rapport avec quota (pas la fonction interne)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith('/odds')) return jsonResponse({ response: [] }, headers(50));
+    const row = {
+      fixture: { id: 1, date: '2026-11-27T20:00:00+00:00', status: { short: 'FT' } },
+      league: { id: 71, name: 'Serie A' },
+      teams: { home: { name: 'A' }, away: { name: 'B' } },
+      score: { fulltime: { home: 1, away: 0 }, halftime: { home: 0, away: 0 } },
+    };
+    return jsonResponse({ response: [row] }, headers(50));
+  };
+  const client = createApiFootballClient({ cfg: { apiFootballKey: 'cle-test' }, dataDir: dir, fetchImpl, delayMs: 0 });
+  const report = await client.collectDaily('2026-11-27', { maxOddsPages: 2 });
+  assert.equal(typeof report.quota, 'object');
+  assert.equal(report.quota.remaining, 50);
+  assert.equal(report.fixtures, 1);
+  assert.equal(report.results, 1);
+  assert.equal(report.oddsPages, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('normalisation des fixtures et des cotes API-Football', () => {
   const fixture = normalizeFixture({
     fixture: { id: 42, date: '2026-11-27T20:00:00+00:00', status: { short: 'FT' } },

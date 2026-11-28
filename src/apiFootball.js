@@ -205,7 +205,7 @@ export function createApiFootballClient({
         if (onProgress) onProgress({ page, rows: rows.length });
         if (rows.length < ODDS_PAGE_SIZE) break;
       }
-      report.quota = quota();
+      report.quota = { ...quota };
       return report;
     },
   };
