@@ -1501,6 +1501,7 @@ export function createApp(sourcesOrCfg = null) {
         probPct: normalized.values[i] ?? null,
         rawPct: normalized.rawValues[i] ?? null,
         bookmaker: s.bookmaker || null,
+        oddsByBookmaker: s.oddsByBookmaker || {},
       }));
     }
     const blockFor = (key) => {
@@ -1531,9 +1532,11 @@ export function createApp(sourcesOrCfg = null) {
     for (const [key, sides] of Object.entries(markets)) {
       const byBook = new Map();
       for (const s of sides) {
-        if (!s.bookmaker || !Number.isFinite(s.probPct)) continue;
-        const current = byBook.get(s.bookmaker) || { label: null, prob: -1 };
-        if (s.probPct > current.prob) byBook.set(s.bookmaker, { label: s.label, prob: s.probPct });
+        for (const [name] of Object.entries(s.oddsByBookmaker || {})) {
+          if (!name || !Number.isFinite(s.probPct)) continue;
+          const current = byBook.get(name) || { label: null, prob: -1 };
+          if (s.probPct > current.prob) byBook.set(name, { label: s.label, prob: s.probPct });
+        }
       }
       if (byBook.size === 0) {
         concordance.unavailable += 1;

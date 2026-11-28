@@ -28,14 +28,17 @@ function parseHeaderQuota(headers) {
 
 function marketKeyFromName(name) {
   const n = String(name || '').toLowerCase();
-  // Les lignes « première mi-temps » ne doivent pas être prises pour le match entier.
-  if (n.includes('first half') || n.includes('1st half')) return null;
+  // Les lignes « première mi-temps » ne doivent pas être prises pour le match entier,
+  // sauf le résultat MT lui-même (« First Half Winner » / « Half Time Result »).
+  if (n.includes('first half') || n.includes('1st half')) {
+    return n.includes('winner') || n.includes('result') ? 'half-time' : null;
+  }
   if (n.includes('1x2') || n.includes('match result') || n.includes('match winner')) return '1x2';
   if (n.includes('both team') || n.includes('btts')) return 'btts';
-  if (n.includes('halftime') || n.includes('half time') || n.includes('first half winner')) return 'half-time';
+  if (n.includes('halftime') || n.includes('half time')) return 'half-time';
   const line = n.match(/(over|under)\s+([0-9]+[.,][0-9])/);
   if (line) {
-    const key = String(line[2]).replace(',', '.');
+    const key = String(line[2]).replace(',', '.').replace('.', '-');
     return `over-under-${key}`;
   }
   return null;
@@ -239,18 +242,32 @@ export function normalizeOddsRow(row = {}) {
   for (const bookmaker of Array.isArray(row?.bookmakers) ? row.bookmakers : []) {
     for (const bet of Array.isArray(bookmaker?.bets) ? bookmaker.bets : []) {
       const values = Array.isArray(bet?.values) ? bet.values : [];
-      // « Goals Over/Under » porte la ligne dans le nom des issues.
-      const derived = marketKeyFromName(values[0]?.value ?? values[0]?.name);
-      const key = marketKeyFromName(bet?.name) || derived;
+      const name = String(bet?.name || '');
+      const nameKey = marketKeyFromName(name);
+      // « Goals Over/Under » porte la ligne dans le nom des issues, mais un
+      // marché « First Half » ne doit jamais devenir un marché du match entier.
+      const lowerName = name.toLowerCase();
+      const genericOU =
+        /over\s*\/?\s*under|goals over/i.test(name) &&
+        !lowerName.includes('first half') &&
+        !lowerName.includes('1st half') &&
+        !lowerName.includes('second half');
+      const derived = nameKey === null && genericOU ? marketKeyFromName(values[0]?.value ?? values[0]?.name) : null;
+      const key = nameKey || derived;
       if (!key) continue;
       if (!markets[key]) markets[key] = [];
       for (const entry of values) {
         const label = sideLabel(key, entry?.value ?? entry?.name);
         const odd = Number(entry?.odd);
         if (!label || !Number.isFinite(odd) || odd <= 1) continue;
+        const name = bookmaker.name || null;
         const existing = markets[key].find((s) => s.label === label);
-        if (!existing) markets[key].push({ label, odds: [odd], bookmaker: bookmaker.name || null });
-        else if (!existing.odds.includes(odd)) existing.odds.push(odd);
+        if (!existing) {
+          markets[key].push({ label, odds: [odd], bookmaker: name, oddsByBookmaker: name ? { [name]: odd } : {} });
+        } else {
+          if (!existing.odds.includes(odd)) existing.odds.push(odd);
+          if (name) existing.oddsByBookmaker[name] = odd;
+        }
       }
     }
   }

@@ -122,6 +122,8 @@ test('normalisation des fixtures et des cotes API-Football', () => {
   assert.equal(odds.fixtureId, 42);
   assert.deepEqual(odds.markets['1x2'].map((s) => s.label), ['1', 'X', '2']);
   assert.deepEqual(odds.markets.btts.map((s) => s.label), ['Oui', 'Non']);
-  assert.equal(odds.markets['over-under-2.5'][0].label, 'Over');
+  assert.equal(odds.markets['over-under-2-5'][0].label, 'Over');
   assert.equal(odds.markets['half-time'][0].label, '1');
+  assert.equal(odds.markets['1x2'][0].oddsByBookmaker.Bet365, 2.1);
+  assert.equal(odds.markets['over-under-1-5'], undefined);
 });
