@@ -69,6 +69,30 @@ test('429 : back-off puis réussite ; réserve : arrêt avant épuisement', asyn
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('la limite par minute annoncée par l’API est respectée', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  const h = new Map([
+    ['x-ratelimit-limit', '60'],
+    ['x-ratelimit-remaining', '59'],
+  ]);
+  const timestamps = [];
+  const fetchImpl = async () => {
+    timestamps.push(Date.now());
+    return jsonResponse({ response: [] }, h);
+  };
+  const client = createApiFootballClient({
+    cfg: { apiFootballKey: 'cle-test' },
+    dataDir: dir,
+    fetchImpl,
+    delayMs: 0,
+  });
+  for (const page of [1, 2]) await client.odds('2026-11-27', page, { force: true });
+  const ecart = timestamps[1] - timestamps[0];
+  assert.ok(ecart >= 1400, `deux appels trop rapprochés: ${ecart} ms`);
+  assert.equal(client.quota().perMinuteLimit, 60);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('collectDaily retourne un rapport avec quota (pas la fonction interne)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
   const fetchImpl = async (url) => {

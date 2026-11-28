@@ -23,6 +23,8 @@ function parseHeaderQuota(headers) {
     limit: get('x-ratelimit-requests-limit'),
     remaining: get('x-ratelimit-requests-remaining'),
     reset: get('x-ratelimit-requests-reset'),
+    perMinuteLimit: get('x-ratelimit-limit'),
+    perMinuteRemaining: get('x-ratelimit-remaining'),
   };
 }
 
@@ -78,8 +80,20 @@ export function createApiFootballClient({
     'x-rapidapi-key': String(key),
     'x-rapidapi-host': host,
   });
-  const quota = { limit: null, remaining: null, reset: null, calls: 0, cached: 0 };
+  const quota = {
+    limit: null,
+    remaining: null,
+    reset: null,
+    perMinuteLimit: null,
+    perMinuteRemaining: null,
+    calls: 0,
+    cached: 0,
+  };
   let lastCallAt = 0;
+  // Le plan gratuit annonce aussi une limite PAR MINUTE (souvent 10).
+  // On la respecte strictement : 60 s / limite + marge, même si le réglage
+  // local demandait un délai plus court.
+  let effectiveDelay = delayMs;
 
   const cachePath = (endpoint, params) =>
     path.join(cacheDir, `${createHash('sha256').update(`${endpoint}|${JSON.stringify(params)}`).digest('hex')}.json`);
@@ -111,7 +125,7 @@ export function createApiFootballClient({
     }
     let attempt = 0;
     while (attempt < 3) {
-      const wait = delayMs - (Date.now() - lastCallAt);
+      const wait = effectiveDelay - (Date.now() - lastCallAt);
       if (wait > 0) await sleep(wait);
       const url = new URL(`${base}/${String(endpoint).replace(/^\/+/, '')}`);
       for (const [k, v] of Object.entries(params)) {
@@ -124,6 +138,11 @@ export function createApiFootballClient({
       if (hq.limit !== null) quota.limit = hq.limit;
       if (hq.remaining !== null) quota.remaining = hq.remaining;
       if (hq.reset !== null) quota.reset = hq.reset;
+      if (hq.perMinuteLimit !== null) quota.perMinuteLimit = hq.perMinuteLimit;
+      if (hq.perMinuteRemaining !== null) quota.perMinuteRemaining = hq.perMinuteRemaining;
+      if (Number.isFinite(hq.perMinuteLimit) && hq.perMinuteLimit > 0) {
+        effectiveDelay = Math.max(delayMs, Math.ceil(60_000 / hq.perMinuteLimit) + 500);
+      }
       if (res.status === 429) {
         attempt += 1;
         const retryAfter = Number.parseInt(String(res.headers?.get?.('retry-after') || ''), 10);
