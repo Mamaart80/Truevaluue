@@ -9,6 +9,25 @@ import zlib from 'node:zlib';
 import express from 'express';
 
 import { mapWithConcurrency } from './src/async.js';
+import { createApiFootballClient } from './src/apiFootball.js';
+import {
+  balancedFlag,
+  catalogue72,
+  classifyConfiguration,
+  configurationVersion,
+  favoriteOf,
+  fdrAdjust,
+  goalsProfile,
+  marketMetrics,
+  normalizeOdds,
+  optionsWith,
+  performanceByMarketAndLeague,
+  rankSides,
+  simulatedRoi,
+  twoProportionPValue,
+  variationFromSnapshots,
+  wilsonInterval,
+} from './src/labV2.js';
 import {
   extractBearerToken,
   hashPasscode,
@@ -56,6 +75,19 @@ const LEGACY_DIR = path.join(__dirname, 'site-legacy');
 const GZIP_JSON_MIN_BYTES = 1024;
 const DEFAULT_SPORTSCORE_SLUGS = ['italian-serie-c', 'greek-super-league-2'];
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function readJsonFile(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonFile(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+}
 
 function loadStaticAsset(filePath) {
   const raw = fs.readFileSync(filePath);
@@ -210,6 +242,28 @@ export function createApp(sourcesOrCfg = null) {
       reportError: (ok, operation, err) => calibration._recordPersistence?.(ok, operation, err),
     });
   sources.gapStore = gapStore;
+
+  // Laboratoire v2 : moteurs purs + Data Hub API-Football (source complémentaire).
+  const labOptions = optionsWith({
+    marginMethod: cfg.labMarginMethod,
+    balancedThresholdPp: cfg.labBalancedThresholdPp,
+    minSignatureN: cfg.labMinSignatureN,
+    minLeagueN: cfg.labMinLeagueN,
+  });
+  const labDir = path.dirname(calibration.filePath);
+  const labStore = sources.labStore || {
+    observationsPath: path.join(labDir, 'lab-observations.json'),
+    metaPath: path.join(labDir, 'lab-meta.json'),
+    observations: readJsonFile(path.join(labDir, 'lab-observations.json'), []),
+    meta: readJsonFile(path.join(labDir, 'lab-meta.json'), { version: configurationVersion(labOptions) }),
+  };
+  sources.labStore = labStore;
+  sources.lab = sources.lab || {
+    client: createApiFootballClient({ cfg, dataDir: labDir }),
+    options: labOptions,
+    version: configurationVersion(labOptions),
+  };
+
   // Stockage distant (Render n'a pas de disque persistant en plan gratuit).
   const cloudflare = sources.cloudflare || createCloudflareStorage({ cfg });
   sources.cloudflare = cloudflare;
@@ -1381,6 +1435,367 @@ export function createApp(sourcesOrCfg = null) {
     }
     const removed = alerts.unsubscribe(userId);
     return sendJson(req, res, 200, { ok: true, actif: false, desabonne: removed });
+  });
+
+  /* ---- LABORATOIRE v2 (Phase 0/1, source API-Football complémentaire) ---- */
+  const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+  const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
+
+  const labOutcomeFor = (market, result = {}) => {
+    const hs = result.homeScore;
+    const as = result.awayScore;
+    if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
+    if (market === '1x2') return hs > as ? '1' : hs < as ? '2' : 'X';
+    if (market === 'btts') return hs > 0 && as > 0 ? 'Oui' : 'Non';
+    if (market === 'half-time') {
+      const h = result.homeHt;
+      const a = result.awayHt;
+      if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
+      return h > a ? '1' : h < a ? '2' : 'X';
+    }
+    const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
+    if (line === undefined) return null;
+    return hs + as > line ? 'Over' : 'Under';
+  };
+
+  const labRecords = (list = labStore.observations) => {
+    const records = [];
+    for (const obs of list || []) {
+      for (const market of LAB_MARKETS) {
+        const sides = obs?.markets?.[market] || [];
+        const fav = favoriteOf(sides);
+        const outcome = labOutcomeFor(market, obs?.results || {});
+        if (!fav || outcome === null) continue;
+        records.push({
+          market,
+          league: obs.league || '?',
+          date: obs.date,
+          probPct: fav.probPct,
+          favoriteLabel: fav.label,
+          outcome,
+          isFavorite: true,
+          intensity: obs.intensity || null,
+          closingOdds: Number.isFinite(fav.odds?.[0]) ? fav.odds[0] : null,
+        });
+      }
+    }
+    return records;
+  };
+
+  const labPersist = (observations, meta) => {
+    writeJsonFile(labStore.observationsPath, observations);
+    writeJsonFile(labStore.metaPath, meta);
+    labStore.observations = observations;
+    labStore.meta = meta;
+  };
+
+  const buildLabObservation = (odds, fixturesById, resultsById, options) => {
+    const fixture = fixturesById.get(odds.fixtureId) || {};
+    const result = resultsById.get(odds.fixtureId) || {};
+    const markets = {};
+    for (const [key, sides] of Object.entries(odds.markets || {})) {
+      const normalized = normalizeOdds(sides.map((s) => s.odds?.[0]), options);
+      markets[key] = sides.map((s, i) => ({
+        label: s.label,
+        odds: s.odds,
+        probPct: normalized.values[i] ?? null,
+        rawPct: normalized.rawValues[i] ?? null,
+        bookmaker: s.bookmaker || null,
+      }));
+    }
+    const blockFor = (key) => {
+      const sides = markets[key] || [];
+      const fav = favoriteOf(sides);
+      return fav
+        ? { ...fav, balanced: balancedFlag(sides, options.balancedThresholdPp) }
+        : null;
+    };
+    const lines = [1.5, 2.5, 3.5].map((line) => {
+      const sides = markets[`over-under-${String(line).replace('.', '-')}`] || [];
+      const fav = favoriteOf(sides);
+      return { line, issue: fav?.label ?? null, probPct: fav?.probPct ?? null };
+    });
+    const goals = goalsProfile(lines, options);
+    const signature = classifyConfiguration(
+      { ft: blockFor('1x2'), btts: blockFor('btts'), ht: blockFor('half-time'), goals },
+      options
+    );
+    const ranked = rankSides(markets['1x2'] || []);
+    const margin = ranked.length >= 2 ? Math.round((ranked[0].probPct - ranked[1].probPct) * 10) / 10 : null;
+    let intensity = null;
+    if (Number.isFinite(margin)) {
+      const [a, b, c, d] = LAB_INTENSITY_THRESHOLDS;
+      intensity = margin < a ? 'equilibre' : margin < b ? 'faible' : margin < c ? 'moderee' : margin < d ? 'forte' : 'extreme';
+    }
+    const concordance = { convergences: 0, neutrals: 0, contradictions: 0, unavailable: 0 };
+    for (const [key, sides] of Object.entries(markets)) {
+      const byBook = new Map();
+      for (const s of sides) {
+        if (!s.bookmaker || !Number.isFinite(s.probPct)) continue;
+        const current = byBook.get(s.bookmaker) || { label: null, prob: -1 };
+        if (s.probPct > current.prob) byBook.set(s.bookmaker, { label: s.label, prob: s.probPct });
+      }
+      if (byBook.size === 0) {
+        concordance.unavailable += 1;
+        continue;
+      }
+      const labels = new Set([...byBook.values()].map((v) => v.label));
+      if (labels.size === 1) concordance.convergences += 1;
+      else if (labels.size === 2) concordance.neutrals += 1;
+      else concordance.contradictions += 1;
+      void key;
+    }
+    const snapshots = LAB_MARKETS.filter((k) => markets[k]?.length)
+      .map((k) => {
+        const fav = favoriteOf(markets[k]);
+        return fav ? { at: odds.updatedAt || new Date().toISOString(), market: k, side: fav.label, probPct: fav.probPct } : null;
+      })
+      .filter(Boolean);
+    return {
+      fixtureId: odds.fixtureId,
+      date: fixture.date || result.date || null,
+      league: fixture.league || odds.league || '?',
+      home: fixture.home || null,
+      away: fixture.away || null,
+      results: {
+        homeScore: result.homeScore ?? null,
+        awayScore: result.awayScore ?? null,
+        homeHt: result.homeHt ?? null,
+        awayHt: result.awayHt ?? null,
+      },
+      markets,
+      signature,
+      intensity,
+      concordance,
+      snapshots,
+      source: 'api-football',
+      capturedAt: new Date().toISOString(),
+    };
+  };
+
+  app.get('/api/lab/v2/overview', (req, res) => {
+    const observations = labStore.observations || [];
+    const coverage = {};
+    for (const key of LAB_MARKETS) coverage[key] = observations.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
+    const period = observations.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+    return sendJson(req, res, 200, {
+      ok: true,
+      version: sources.lab.version,
+      source: {
+        nom: 'api-football',
+        active: Boolean(sources.lab.client.enabled),
+        quota: sources.lab.client.quota(),
+        cache: sources.lab.client.cacheDir,
+      },
+      observations: observations.length,
+      couverture: coverage,
+      signatures_completes: observations.filter((o) => o.signature?.complet).length,
+      profils_incoherents: observations.filter((o) => o.signature?.coherent === false).length,
+      periode: period.length ? { min: period[0], max: period.at(-1) } : null,
+      seuils: labOptions,
+    });
+  });
+
+  app.get('/api/lab/v2/configurations', (req, res) => {
+    const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minSignatureN), 10) || labOptions.minSignatureN);
+    const balanced = ['0', '1', 'true', 'false'].includes(String(req.query?.balanced)) ? String(req.query.balanced) : null;
+    const intensity = String(req.query?.intensity || 'all');
+    const market = String(req.query?.market || 'all');
+    const byCode = new Map();
+    for (const obs of labStore.observations || []) {
+      if (intensity !== 'all' && obs.intensity !== intensity) continue;
+      if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
+      const code = obs.signature?.code;
+      if (!code) continue;
+      const flags = obs.signature?.flags || {};
+      if (balanced === '1' && !Object.values(flags).some(Boolean)) continue;
+      if (balanced === '0' && Object.values(flags).some(Boolean)) continue;
+      if (!byCode.has(code)) byCode.set(code, []);
+      byCode.get(code).push(obs);
+    }
+    const configurations = [...byCode.entries()]
+      .map(([code, items]) => {
+        const dates = items.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+        const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore));
+        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
+        const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
+        return {
+          code,
+          n: items.length,
+          complete: items.every((o) => o.signature?.complet),
+          flags: items.at(-1)?.signature?.flags || {},
+          periode: dates.length ? { min: dates[0], max: dates.at(-1) } : null,
+          favori_confirmations: hits,
+          taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null,
+          ic95: ic,
+          statut: items.length < minN ? 'échantillon insuffisant' : 'exploitable',
+        };
+      })
+      .sort((a, b) => b.n - a.n);
+    return sendJson(req, res, 200, {
+      ok: true,
+      version: sources.lab.version,
+      catalogue: catalogue72(),
+      configurations,
+      filtres: { minN, balanced, intensity, market },
+    });
+  });
+
+  app.get('/api/lab/v2/performance', (req, res) => {
+    const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
+    const records = labRecords();
+    const market = String(req.query?.market || 'all');
+    const league = String(req.query?.league || 'all');
+    const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
+    const perMarket = {};
+    for (const key of new Set(filtered.map((r) => r.market))) {
+      perMarket[key] = marketMetrics(filtered.filter((r) => r.market === key), { ...labOptions, minLeagueN: minN });
+    }
+    return sendJson(req, res, 200, {
+      ok: true,
+      version: sources.lab.version,
+      n_observations: filtered.length,
+      par_marche: perMarket,
+      par_ligue_et_marche: performanceByMarketAndLeague(filtered, { ...labOptions, minLeagueN: minN }),
+      roi_indicatif: simulatedRoi(filtered, labOptions),
+      avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
+    });
+  });
+
+  app.get('/api/lab/v2/convergences', (req, res) => {
+    const items = (labStore.observations || []).filter((o) => (o.concordance?.convergences || 0) > 0);
+    return sendJson(req, res, 200, {
+      ok: true,
+      total: items.length,
+      items: items.slice(0, 100).map((o) => ({
+        fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date, ...o.concordance,
+      })),
+    });
+  });
+
+  app.get('/api/lab/v2/contradictions', (req, res) => {
+    const items = (labStore.observations || []).filter((o) => (o.concordance?.contradictions || 0) > 0 || o.signature?.coherent === false);
+    return sendJson(req, res, 200, {
+      ok: true,
+      total: items.length,
+      items: items.slice(0, 100).map((o) => ({
+        fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+        contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
+      })),
+    });
+  });
+
+  app.get('/api/lab/v2/movements', (req, res) => {
+    const items = [];
+    for (const o of labStore.observations || []) {
+      const bySide = new Map();
+      for (const s of o.snapshots || []) {
+        const key = `${s.market}|${s.side}`;
+        if (!bySide.has(key)) bySide.set(key, []);
+        bySide.get(key).push(s);
+      }
+      for (const [key, snapshots] of bySide) {
+        const variation = variationFromSnapshots(snapshots);
+        if (!variation) continue;
+        const [market, side] = key.split('|');
+        items.push({ fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, market, side, ...variation });
+      }
+    }
+    return sendJson(req, res, 200, { ok: true, total: items.length, items: items.slice(0, 100) });
+  });
+
+  app.get('/api/lab/v2/patterns', (req, res) => {
+    const records = labRecords();
+    const globalRate = marketMetrics(records.filter((r) => r.market === '1x2'), { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? 50;
+    const byCode = new Map();
+    for (const o of labStore.observations || []) {
+      if (!o.signature?.code) continue;
+      if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
+      byCode.get(o.signature.code).push(o);
+    }
+    const candidates = [...byCode.entries()]
+      .filter(([, items]) => items.length >= labOptions.minSignatureN)
+      .map(([code, items]) => {
+        const played = items.filter((o) => Number.isFinite(o.results?.homeScore));
+        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
+        const p = twoProportionPValue(hits, played.length, (globalRate / 100) * records.length, records.length);
+        return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
+      });
+    const fdr = fdrAdjust(candidates.map((c) => c.p));
+    candidates.forEach((c, i) => {
+      c.qValue = fdr.qValues[i];
+      c.significant = Number.isFinite(c.qValue) && c.qValue < 0.05;
+    });
+    return sendJson(req, res, 200, {
+      ok: true,
+      version: sources.lab.version,
+      testsExplored: fdr.testsExplored,
+      referenceTauxPct: globalRate,
+      avertissement: 'Comparaisons multiples : correction FDR appliquée. Aucun motif n’est déclaré gagnant sans validation hors échantillon.',
+      motifs: candidates.sort((a, b) => a.qValue - b.qValue).slice(0, 50),
+    });
+  });
+
+  app.get('/api/lab/v2/compare', (req, res) => {
+    const codes = String(req.query?.codes || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+    const byCode = new Map();
+    for (const o of labStore.observations || []) {
+      if (!codes.includes(o.signature?.code)) continue;
+      if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
+      byCode.get(o.signature.code).push(o);
+    }
+    const result = codes.map((code) => {
+      const items = byCode.get(code) || [];
+      const fav = items.at(-1) ? favoriteOf(items.at(-1).markets?.['1x2'] || []) : null;
+      return {
+        code,
+        n: items.length,
+        favori: fav?.label ?? null,
+        taux_confirmation: marketMetrics(labRecords(items).filter((r) => r.market === '1x2'), labOptions).taux,
+        signature: items.at(-1)?.signature || null,
+      };
+    });
+    return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
+  });
+
+  app.post('/api/lab/v2/collect', requireAdmin, async (req, res) => {
+    const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
+    if (!sources.lab.client.enabled) return sendError(req, res, 503, 'API_FOOTBALL_KEY non configurée.');
+    try {
+      const report = await sources.lab.client.collectDaily(date, {
+        priorityLeagues: cfg.labPriorityLeagues,
+        maxOddsPages: Math.max(1, Math.min(85, Number(req.body?.maxPages || 85))),
+      });
+      const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
+      const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
+      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions));
+      const merged = [...(labStore.observations || [])];
+      for (const obs of built) {
+        const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
+        if (idx >= 0) merged[idx] = obs;
+        else merged.push(obs);
+      }
+      labPersist(merged, {
+        ...labStore.meta,
+        version: sources.lab.version,
+        lastCollect: date,
+        collectedAt: new Date().toISOString(),
+        quota: report.quota,
+      });
+      return sendJson(req, res, 200, {
+        ok: true,
+        date,
+        observations: built.length,
+        total: merged.length,
+        pages: report.oddsPages,
+        warnings: report.warnings,
+        quota: report.quota,
+      });
+    } catch (err) {
+      console.error('Collecte Lab v2 impossible:', err?.message || err);
+      return sendError(req, res, 502, err?.message || 'Collecte impossible.');
+    }
   });
 
   /* ---- ASSETS STATIQUES & SPA ---- */

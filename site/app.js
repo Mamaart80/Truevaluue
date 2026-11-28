@@ -8,6 +8,7 @@ import { renderMatchs, matchList } from './modules/views/matchs.js';
 import { renderBilan } from './modules/views/bilan.js';
 import { renderLaboratoire } from './modules/views/laboratoire.js';
 import { renderConfiguration } from './modules/views/configuration.js';
+import { renderLabV2 } from './modules/views/labV2.js';
 
 let currentDetail = null;
 let searchTimer = null;
@@ -44,12 +45,13 @@ function view() {
   if (state.tab === 'bi') return renderBilan();
   if (state.tab === 'lb') return renderLaboratoire();
   if (state.tab === 'cf') return renderConfiguration();
+  if (state.tab === 'lv2') return renderLabV2();
   return renderEcarts();
 }
 
 function render() {
   document.getElementById('app').innerHTML = view();
-  const activeTab = ['lb', 'cf'].includes(state.tab) ? state.originTab : state.tab;
+  const activeTab = ['lb', 'cf', 'lv2'].includes(state.tab) ? state.originTab : state.tab;
   document.querySelectorAll('#nv button').forEach((b) => {
     b.classList.toggle('on', b.dataset.tab === activeTab);
   });
@@ -74,6 +76,21 @@ async function load() {
         common,
         api.configuration(state.configCode).then((d) => { state.data.cf = d; }),
       ]);
+    } else if (state.tab === 'lv2') {
+      const loaders = {
+        general: () => api.labOverview(),
+        configurations: () => api.labConfigurations(state.labFiltres),
+        performance: () => api.labPerformance({ minN: state.labFiltres.minN }),
+        convergences: () => api.labConvergences(),
+        contradictions: () => api.labContradictions(),
+        movements: () => api.labMovements(),
+        patterns: () => api.labPatterns(),
+        compare: () => api.labCompare(state.labCompare),
+      };
+      await Promise.all([
+        common,
+        (loaders[state.labVue] || loaders.general)().then((d) => { state.data.lv2 = d; }),
+      ]);
     } else {
       await Promise.all([common, api.laboratoire(state.intensity).then((d) => { state.data.lb = d; })]);
     }
@@ -86,7 +103,7 @@ async function load() {
 }
 
 function go(tab) {
-  if (['lb', 'cf'].includes(tab) && !['lb', 'cf'].includes(state.tab)) {
+  if (['lb', 'cf', 'lv2'].includes(tab) && !['lb', 'cf', 'lv2'].includes(state.tab)) {
     state.originTab = state.tab;
   }
   state.tab = tab;
@@ -171,6 +188,16 @@ document.addEventListener('click', async (e) => {
     state.intensity = b.dataset.intensity;
     return load();
   }
+  if (b.dataset.lv2) {
+    state.labVue = b.dataset.lv2;
+    return load();
+  }
+  if (b.dataset.lv2Compare) {
+    const code = b.dataset.lv2Compare;
+    if (!state.labCompare.includes(code)) state.labCompare.push(code);
+    state.labVue = 'compare';
+    return load();
+  }
   if (b.dataset.lab) return go('lb');
   if (b.dataset.ob) {
     markOnboard();
@@ -207,6 +234,11 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('change', (e) => {
+  const filter = e.target?.dataset?.labFilter;
+  if (filter) {
+    state.labFiltres[filter] = e.target.value;
+    return load();
+  }
   if (e.target.id !== 'config-select') return;
   const code = e.target.value;
   if (!code) return;

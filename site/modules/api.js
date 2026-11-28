@@ -19,13 +19,13 @@ export function setToken(token) {
   }
 }
 
-async function request(path, options = {}) {
+async function fetchJson(base, path, options = {}) {
   const headers = { Accept: 'application/json', ...(options.headers || {}) };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
-    res = await fetch(`/api/v2${path}`, { ...options, headers });
+    res = await fetch(`${base}${path}`, { ...options, headers });
   } catch {
     throw new Error('Erreur réseau : vérifiez la connexion puis réessayez.');
   }
@@ -39,6 +39,14 @@ async function request(path, options = {}) {
     throw new Error(body?.error || `Erreur réseau (${res.status}).`);
   }
   return body;
+}
+
+async function request(path, options = {}) {
+  return fetchJson('/api/v2', path, options);
+}
+
+async function requestLab(path, options = {}) {
+  return fetchJson('/api/lab/v2', path, options);
 }
 
 // initData est validé côté serveur par auth.js ; le front ne fait que le transmettre.
@@ -70,4 +78,13 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ actif, chat_id: chatId }),
     }),
+  // Laboratoire v2 — API-Football complémentaire.
+  labOverview: () => requestLab('/overview'),
+  labConfigurations: (params = {}) => requestLab(`/configurations?${new URLSearchParams(params)}`),
+  labPerformance: (params = {}) => requestLab(`/performance?${new URLSearchParams(params)}`),
+  labConvergences: () => requestLab('/convergences'),
+  labContradictions: () => requestLab('/contradictions'),
+  labMovements: () => requestLab('/movements'),
+  labPatterns: () => requestLab('/patterns'),
+  labCompare: (codes = []) => requestLab(`/compare?codes=${encodeURIComponent(codes.join(','))}`),
 };

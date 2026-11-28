@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createApiFootballClient, normalizeFixture, normalizeOddsRow } from '../src/apiFootball.js';
+
+function headers(remaining = 90) {
+  return new Map([
+    ['x-ratelimit-requests-limit', '100'],
+    ['x-ratelimit-requests-remaining', String(remaining)],
+    ['x-ratelimit-requests-reset', '3600'],
+  ]);
+}
+
+function jsonResponse(payload, h = headers()) {
+  return { ok: true, status: 200, headers: h, json: async () => payload };
+}
+
+test('client désactivé sans clé', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  const client = createApiFootballClient({ cfg: {}, dataDir: dir, delayMs: 0 });
+  assert.equal(client.enabled, false);
+  await assert.rejects(() => client.fixtures('2026-11-27'), /API_FOOTBALL_KEY/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('quota lu dans les en-têtes, cache horodaté et idempotence', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return jsonResponse({ response: [{ fixture: { id: 1 } }] });
+  };
+  const client = createApiFootballClient({
+    cfg: { apiFootballKey: 'cle-test' },
+    dataDir: dir,
+    fetchImpl,
+    delayMs: 0,
+  });
+  const first = await client.fixtures('2026-11-27');
+  const second = await client.fixtures('2026-11-27');
+  assert.equal(first.cached, false);
+  assert.equal(second.cached, true);
+  assert.equal(calls, 1);
+  assert.equal(client.quota().remaining, 90);
+  assert.ok(fs.existsSync(client.cacheDir));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('429 : back-off puis réussite ; réserve : arrêt avant épuisement', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-af-'));
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls === 1) return { ok: false, status: 429, headers: new Map([['retry-after', '0']]), json: async () => ({}) };
+    return jsonResponse({ response: [] }, headers(9));
+  };
+  const client = createApiFootballClient({
+    cfg: { apiFootballKey: 'cle-test', apiFootballReserve: 10 },
+    dataDir: dir,
+    fetchImpl,
+    delayMs: 0,
+  });
+  const result = await client.fixtures('2026-11-27', { force: true });
+  assert.equal(result.cached, false);
+  await assert.rejects(() => client.fixtures('2026-11-28', { force: true }), /réserve|épuisement/i);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('normalisation des fixtures et des cotes API-Football', () => {
+  const fixture = normalizeFixture({
+    fixture: { id: 42, date: '2026-11-27T20:00:00+00:00', status: { short: 'FT' } },
+    league: { id: 179, name: 'Serie A', country: 'Italy', season: 2026 },
+    teams: { home: { name: 'Inter' }, away: { name: 'Milan' } },
+    score: { fulltime: { home: 2, away: 1 }, halftime: { home: 1, away: 0 } },
+  });
+  assert.equal(fixture.home, 'Inter');
+  assert.equal(fixture.homeScore, 2);
+  assert.equal(fixture.homeHt, 1);
+
+  const odds = normalizeOddsRow({
+    fixture: { id: 42 },
+    update: '2026-11-27T19:00:00+00:00',
+    odds: [
+      {
+        name: 'Bet365',
+        odds: {
+          '1X2': [{ name: 'Home', odd: '2.10' }, { name: 'Draw', odd: '3.40' }, { name: 'Away', odd: '3.80' }],
+          'Both Teams Score': [{ name: 'Yes', odd: '1.80' }, { name: 'No', odd: '2.00' }],
+          'Over/Under': [{ name: 'Over 2.5', odd: '1.95' }, { name: 'Under 2.5', odd: '1.85' }],
+          'Halftime Result': [{ name: 'Home', odd: '2.60' }],
+        },
+      },
+    ],
+  });
+  assert.equal(odds.fixtureId, 42);
+  assert.deepEqual(odds.markets['1x2'].map((s) => s.label), ['1', 'X', '2']);
+  assert.deepEqual(odds.markets.btts.map((s) => s.label), ['Oui', 'Non']);
+  assert.equal(odds.markets['over-under-2.5'][0].label, 'Over');
+  assert.equal(odds.markets['half-time'][0].label, '1');
+});

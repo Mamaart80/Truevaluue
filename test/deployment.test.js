@@ -8,13 +8,15 @@ import { createApp } from '../server.js';
 import { CalibrationStore } from '../src/calibration.js';
 import { createCloudflareStorage } from '../src/cloudflareStorage.js';
 
-test('Cloudflare KV : hydratation et sauvegarde des 4 fichiers sans dépendance', async () => {
+test('Cloudflare KV : hydratation et sauvegarde des fichiers sans dépendance', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-cf-'));
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, options });
     if (options.method === 'PUT') return { ok: true, status: 200 };
-    if (url.includes('gap_snapshots.json')) return { ok: false, status: 404 };
+    if (['gap_snapshots.json', 'lab-observations.json', 'lab-meta.json'].some((f) => url.includes(f))) {
+      return { ok: false, status: 404 };
+    }
     return { ok: true, status: 200, text: async () => '[]\n' };
   };
   const cfg = {

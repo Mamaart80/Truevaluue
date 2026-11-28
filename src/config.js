@@ -85,5 +85,15 @@ export function loadConfig() {
     polymarketUrl: env('POLYMARKET_URL') || 'https://gamma-api.polymarket.com',
   // Disponibilité légale variable selon les pays : permet de retirer les liens PM.
   showPmLinks: env('SHOW_PM_LINKS') !== '0',
+  // Laboratoire v2 — API-Football (source complémentaire, plan gratuit).
+  apiFootballKey: env('API_FOOTBALL_KEY'),
+  apiFootballUrl: env('API_FOOTBALL_URL') || 'https://v3.football.api-sports.io',
+  apiFootballHost: env('API_FOOTBALL_HOST') || 'v3.football.api-sports.io',
+  apiFootballReserve: envInt('API_FOOTBALL_RESERVE', 10),
+  labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
+  labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
+  labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
+  labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
+  labPriorityLeagues: (env('LAB_PRIORITY_LEAGUES') || '').split(',').map((x) => x.trim()).filter(Boolean),
   };
 }

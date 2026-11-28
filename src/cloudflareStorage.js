@@ -9,6 +9,9 @@ export const CLOUDFLARE_FILES = Object.freeze([
   'signal_history.json',
   'store-meta.json',
   'gap_snapshots.json',
+  // Laboratoire v2 (source API-Football complémentaire).
+  'lab-observations.json',
+  'lab-meta.json',
 ]);
 
 export function createCloudflareStorage({ cfg = {}, fetchImpl = fetch } = {}) {
