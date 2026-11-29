@@ -1,12 +1,12 @@
 import { api, authenticateTelegram } from './modules/api.js';
 import { state, toggleFollow } from './modules/state.js';
-import { initSheet, openSheet } from './modules/ui/sheet.js';
+import { initSheet, openSheet, closeSheet } from './modules/ui/sheet.js';
 import { toast } from './modules/ui/toast.js';
 import { esc, FOOT } from './modules/ui/format.js';
 import { renderEcarts, renderDetail, markOnboard } from './modules/views/ecarts.js';
 import { renderMatchs, matchList } from './modules/views/matchs.js';
 import { renderBilan } from './modules/views/bilan.js';
-import { renderLabV2 } from './modules/views/labV2.js';
+import { renderLabV2, openLabDetail, refreshLabList } from './modules/views/labV2.js';
 
 let currentDetail = null;
 let searchTimer = null;
@@ -71,7 +71,7 @@ async function load() {
       const loaders = {
         general: () => api.labOverview(),
         configurations: () => api.labConfigurations(state.labFiltres),
-        performance: () => api.labPerformance({ minN: state.labFiltres.minN }),
+        performance: () => api.labPerformance({ minN: state.labFiltres.minN, market: state.labFiltres.market }),
         convergences: () => api.labConvergences(),
         contradictions: () => api.labContradictions(),
         movements: () => api.labMovements(),
@@ -166,6 +166,7 @@ let alertSheetState = false;
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.sheetClose) return closeSheet();
   if (b.dataset.tab) return go(b.dataset.tab);
   if (b.dataset.type) {
     state.type = b.dataset.type;
@@ -182,8 +183,36 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.lv2Compare) {
     const code = b.dataset.lv2Compare;
     if (!state.labCompare.includes(code)) state.labCompare.push(code);
+    closeSheet();
     state.labVue = 'compare';
     return load();
+  }
+  if (b.dataset.lv2Code) {
+    closeSheet();
+    state.labQuery = b.dataset.lv2Code;
+    state.labVue = 'configurations';
+    return load();
+  }
+  if (b.dataset.lv2Market) {
+    closeSheet();
+    state.labFiltres.market = b.dataset.lv2Market;
+    state.labVue = b.dataset.lv2View || 'configurations';
+    return load();
+  }
+  if (b.dataset.lv2Detail) return openLabDetail(b.dataset.lv2Detail);
+  if (b.dataset.lv2Remove) {
+    state.labCompare = state.labCompare.filter((c) => c !== b.dataset.lv2Remove);
+    return load();
+  }
+  if (b.dataset.lv2Reset) {
+    state.labFiltres = { balanced: 'all', intensity: 'all', market: 'all', minN: 100 };
+    state.labQuery = '';
+    state.labShowAll = false;
+    return load();
+  }
+  if (b.dataset.lv2More) {
+    state.labShowAll = !state.labShowAll;
+    return render();
   }
   if (b.dataset.ob) {
     markOnboard();
@@ -228,6 +257,10 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.dataset?.labQuery !== undefined) {
+    state.labQuery = e.target.value;
+    return refreshLabList();
+  }
   if (e.target.id !== 'q') return;
   state.query = e.target.value;
   if (searchTimer) clearTimeout(searchTimer);

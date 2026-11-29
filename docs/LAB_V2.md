@@ -9,9 +9,21 @@ Le Lab v2 n'utilise **que TheRundown**. API-Football n'est plus configuré ni co
 | Data Hub | `src/theRundown.js` | Collecte quotidienne (events, scores, cotes), quota `X-Datapoints-*`, normalisation 1X2 / mi-temps / Over-Under. |
 | Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
 | API | `server.js` (`/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
-| UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues. |
+| UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues reliées, recherche locale et fiches détail. |
 
 Le stockage persistant ajoute deux fichiers dans Cloudflare KV : `lab-observations.json` et `lab-meta.json`. Chaque observation porte `source: 'therundown'` et la méta porte `collectedFrom: 'therundown'`. Les valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est inventée.
+
+## Navigation et interactivité
+
+L'UI est un tableau de bord navigable, pas une suite d'écrans isolés :
+
+- les cartes du tableau de bord et les barres de couverture ouvrent directement la vue concernée, avec le filtre de marché appliqué ;
+- chaque ligne (configuration, marché, motif, convergence, contradiction, mouvement, comparaison) a une fiche détail en feuille modale avec toutes ses données et des actions contextuelles ;
+- un code de signature ou un marché peut être envoyé vers le comparateur, la vue Configurations ou la vue Performance en un clic ;
+- la recherche locale filtre la liste affichée sans recharger les données, et les filtres restent actifs pendant la navigation ;
+- le comparateur gère une sélection de 6 codes max avec retrait individuel.
+
+Les réponses `/api/lab/v2/convergences`, `contradictions` et `movements` exposent `code` pour permettre ce lien vers la configuration correspondante.
 
 ## Variables d'environnement
 

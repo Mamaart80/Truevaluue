@@ -31,6 +31,8 @@ export const state = {
   labVue: 'general',
   labCompare: [],
   labFiltres: { balanced: 'all', intensity: 'all', market: 'all', minN: 100 },
+  labQuery: '',
+  labShowAll: false,
   loading: false,
   error: null,
   isTelegram: false,

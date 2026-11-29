@@ -38,4 +38,8 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;st
 .bn{border-radius:10px;padding:9px 11px;margin-bottom:10px;font-size:13px}.bn.warn{background:var(--wb);color:var(--wa)}.bn.down{background:var(--nb);color:var(--ng)}
 .empty{padding:22px 12px;text-align:center;color:var(--t2);font-size:14px}
 .spark{width:100%;height:48px;display:block;margin-top:6px}
+.lv2-card{display:block;width:100%;background:var(--bg);border:.5px solid var(--bd);border-radius:12px;padding:10px 12px;text-align:left}
+.lv2-card b{display:block;font-size:17px;margin:3px 0}.lv2-card:hover,.lv2-market:hover{background:var(--ab)}
+.lv2-market{display:block;width:100%;background:none;border-radius:10px;padding:6px 4px;margin-bottom:4px}
+.lv2-chip{display:inline-block;background:var(--ab);color:var(--ac);border-radius:10px;padding:3px 8px;margin:2px 4px 2px 0;font-size:12px}
 @media(max-width:360px){main{padding:10px 8px}.br{grid-template-columns:68px 1fr 46px;font-size:12px}.ft{gap:8px}}

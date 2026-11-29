@@ -116,3 +116,15 @@ test('Phase 4 : vocabulaire corrigé et appels v2 réels dans le code source', (
   assert.ok(!all.includes('data-lab'));
   assert.ok(!all.includes('/api/v2/laboratoire'));
 });
+
+test('Lab v2 : navigation interactive entre les vues et fiches détail', () => {
+  const view = fs.readFileSync(path.join(ROOT, 'site/modules/views/labV2.js'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'site/app.js'), 'utf8');
+  for (const marker of ['data-lv2-market', 'data-lv2-detail', 'data-lv2-code', 'data-lv2-remove', 'data-lab-query', 'openLabDetail']) {
+    assert.ok(view.includes(marker), `${marker} absent du Lab v2`);
+  }
+  for (const marker of ['lv2Market', 'lv2Detail', 'lv2Code', 'lv2Remove', 'labQuery', 'refreshLabList']) {
+    assert.ok(app.includes(marker), `${marker} non géré par l’application`);
+  }
+  assert.ok(view.includes('id="lv2-list"'));
+});

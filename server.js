@@ -1720,7 +1720,8 @@ export function createApp(sourcesOrCfg = null) {
       ok: true,
       total: items.length,
       items: items.slice(0, 100).map((o) => ({
-        fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date, ...o.concordance,
+        fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+        code: o.signature?.code || null, ...o.concordance,
       })),
     });
   });
@@ -1732,6 +1733,7 @@ export function createApp(sourcesOrCfg = null) {
       total: items.length,
       items: items.slice(0, 100).map((o) => ({
         fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+        code: o.signature?.code || null,
         contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
       })),
     });
@@ -1750,7 +1752,10 @@ export function createApp(sourcesOrCfg = null) {
         const variation = variationFromSnapshots(snapshots);
         if (!variation) continue;
         const [market, side] = key.split('|');
-        items.push({ fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, market, side, ...variation });
+        items.push({
+          fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+          code: o.signature?.code || null, market, side, ...variation,
+        });
       }
     }
     return sendJson(req, res, 200, { ok: true, total: items.length, items: items.slice(0, 100) });

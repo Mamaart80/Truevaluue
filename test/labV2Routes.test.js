@@ -113,9 +113,11 @@ test('Lab v2 : performance par marché et ligue, mouvements, convergences', asyn
     assert.equal(perf.body.par_ligue_et_marche.cells.length, 3);
     const conv = await get(base, '/api/lab/v2/convergences');
     assert.equal(conv.body.total, 2);
+    assert.equal(conv.body.items[0].code, '1 | Oui | ? | G2');
     const movement = await get(base, '/api/lab/v2/movements');
     assert.ok(movement.body.total >= 1);
     assert.equal(movement.body.items[0].basis, 'ouverture_cloture');
+    assert.equal(movement.body.items[0].code, '1 | Oui | ? | G2');
     const compare = await get(base, '/api/lab/v2/compare?codes=' + encodeURIComponent('1 | Oui | ? | G2'));
     assert.equal(compare.body.comparaison[0].n, 2);
   });
