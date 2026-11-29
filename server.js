@@ -315,6 +315,14 @@ export function createApp(sourcesOrCfg = null) {
     }
     if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
     const alertes = await runAlertTick();
+    // Collecte Lab v2 / TheRundown : le cron externe passe toutes les 10 min,
+    // mais le garde-fou `lastCollect` limite la collecte à une fois par jour.
+    let lab = null;
+    try {
+      lab = (await sources.runLabCollection?.()) || null;
+    } catch (err) {
+      lab = { error: err?.message || String(err) };
+    }
     const stockage = await cloudflare.flush(path.dirname(calibration.filePath));
     return {
       recorded,
@@ -322,6 +330,7 @@ export function createApp(sourcesOrCfg = null) {
       settlement,
       gap_snapshots: snapshots,
       alertes,
+      lab,
       stockage,
     };
   };
@@ -1576,6 +1585,82 @@ export function createApp(sourcesOrCfg = null) {
     };
   };
 
+  const labCollectedDays = () => {
+    const days = new Set(
+      (Array.isArray(labStore.meta?.collectedDays) ? labStore.meta.collectedDays : [])
+        .map((d) => String(d).slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    );
+    const last = String(labStore.meta?.lastCollect || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(last)) days.add(last);
+    return days;
+  };
+
+  const collectLabDate = async (date) => {
+    const report = await sources.lab.rundown.collectDaily(date);
+    const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
+    const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
+    const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'therundown'));
+    const merged = [...(labStore.observations || [])];
+    for (const obs of built) {
+      const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
+      if (idx >= 0) merged[idx] = obs;
+      else merged.push(obs);
+    }
+    const collectedDays = [...labCollectedDays()];
+    if (!collectedDays.includes(date)) collectedDays.push(date);
+    collectedDays.sort();
+    labPersist(merged, {
+      ...labStore.meta,
+      version: sources.lab.version,
+      lastCollect: collectedDays.at(-1) || date,
+      collectedDays,
+      collectedFrom: 'therundown',
+      collectedAt: new Date().toISOString(),
+      quota: report.quota,
+    });
+    return { report, built, merged };
+  };
+
+  // Collecte quotidienne + rattrapage, appelée par /api/cron/sync.
+  // Le cron externe passe toutes les 10 min, mais `collectedDays` limite à une passe/jour.
+  sources.runLabCollection = async () => {
+    if (!sources.lab.rundown?.enabled) return { skipped: 'THERUNDOWN_API_KEY non configurée' };
+    const configured = Number(cfg.labBackfillDays);
+    const windowDays = Number.isFinite(configured) ? Math.max(0, Math.min(30, configured)) : 7;
+    const collected = labCollectedDays();
+    const nowMs = Date.now();
+    const dates = [];
+    for (let i = windowDays - 1; i >= 0; i -= 1) {
+      const d = new Date(nowMs - i * 86400000).toISOString().slice(0, 10);
+      if (!collected.has(d)) dates.push(d);
+    }
+    if (!dates.length) {
+      return { skipped: 'déjà à jour', lastCollect: labStore.meta?.lastCollect || null };
+    }
+    const results = [];
+    for (const date of dates) {
+      try {
+        const { report, built, merged } = await collectLabDate(date);
+        results.push({
+          date,
+          evenements: report.events,
+          observations: built.length,
+          total: merged.length,
+          appels: report.calls,
+          warnings: report.warnings,
+        });
+      } catch (err) {
+        results.push({ date, error: err?.message || String(err) });
+      }
+    }
+    return {
+      dates: results,
+      lastCollect: labStore.meta?.lastCollect || null,
+      quota: sources.lab.rundown.quota(),
+    };
+  };
+
   app.get('/api/lab/v2/overview', (req, res) => {
     const observations = labStore.observations || [];
     const coverage = {};
@@ -1774,24 +1859,7 @@ export function createApp(sourcesOrCfg = null) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
     if (!sources.lab.rundown?.enabled) return sendError(req, res, 503, 'THERUNDOWN_API_KEY non configurée.');
     try {
-      const report = await sources.lab.rundown.collectDaily(date);
-      const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
-      const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
-      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'therundown'));
-      const merged = [...(labStore.observations || [])];
-      for (const obs of built) {
-        const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
-        if (idx >= 0) merged[idx] = obs;
-        else merged.push(obs);
-      }
-      labPersist(merged, {
-        ...labStore.meta,
-        version: sources.lab.version,
-        lastCollect: date,
-        collectedFrom: 'therundown',
-        collectedAt: new Date().toISOString(),
-        quota: report.quota,
-      });
+      const { report, built, merged } = await collectLabDate(date);
       return sendJson(req, res, 200, {
         ok: true,
         source: 'therundown',

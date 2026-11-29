@@ -76,6 +76,15 @@ try {
     console.warn('THERUNDOWN_API_KEY absente de .env : à renseigner manuellement dans le dashboard Render.');
   }
 
+  for (const name of ['THERUNDOWN_SPORTS', 'LAB_BACKFILL_DAYS']) {
+    if (!env[name]) continue;
+    await request(`${base}/env-vars/${name}`, {
+      method: 'PUT',
+      body: JSON.stringify({ value: env[name] }),
+    });
+    console.log(`${name} synchronisée sur Render.`);
+  }
+
   let commitId;
   try {
     commitId = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();

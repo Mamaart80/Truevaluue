@@ -50,3 +50,9 @@ services:
       # Laboratoire v2 — TheRundown (à renseigner dans le dashboard Render).
       - key: THERUNDOWN_API_KEY
         sync: false
+      - key: THERUNDOWN_SPORTS
+        value: '10,11,12,13,14,15,16,17,18,19,33,34'
+        sync: true
+      - key: LAB_BACKFILL_DAYS
+        value: '7'
+        sync: true

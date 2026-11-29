@@ -47,6 +47,7 @@ async function withApp(fn, setup) {
     dataDir: dir,
     storageBackend: 'local',
     adminPasscode: 'admin-test',
+    cronSecret: 'cron-test',
     theRundownKey: '', // indépendant de la clé réelle présente dans .env
   };
   const sources = createSources(cfg);
@@ -63,7 +64,7 @@ async function withApp(fn, setup) {
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    await fn(base, dir);
+    await fn(base, dir, sources);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -207,6 +208,62 @@ test('Lab v2 : la collecte TheRundown étiquette les observations et la méta', 
     const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
     assert.equal(stored.filter((o) => o.source === 'therundown').length, 3);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.equal(meta.collectedFrom, 'therundown');
+  }, (sources) => {
+    sources.lab.rundown = rundown;
+  });
+});
+
+test('Lab v2 : le cron collecte le jour courant et rattrape les jours manquants', async () => {
+  const collectedDates = [];
+  const rundown = {
+    enabled: true,
+    sports: [11],
+    quota: () => ({ remaining: 20000, used: 0, limit: 20000, period: 'daily', calls: 0 }),
+    async collectDaily(date) {
+      collectedDates.push(date);
+      const id = Number(date.replaceAll('-', ''));
+      const normalized = {
+        id,
+        date,
+        league: 'Ligue A',
+        home: 'Home',
+        away: 'Away',
+        homeScore: 1,
+        awayScore: 0,
+        homeHt: 0,
+        awayHt: 0,
+        markets: {
+          '1x2': [
+            { label: '1', probPct: 60, odds: [1.7], oddsByBookmaker: { Book: 1.7 } },
+            { label: 'X', probPct: 25, odds: [4], oddsByBookmaker: { Book: 4 } },
+            { label: '2', probPct: 15, odds: [6], oddsByBookmaker: { Book: 6 } },
+          ],
+        },
+      };
+      return {
+        source: 'therundown',
+        date,
+        events: 1,
+        calls: 1,
+        fixtureData: [normalized],
+        resultData: [normalized],
+        oddsData: [{ fixtureId: id, league: normalized.league, updatedAt: date, markets: normalized.markets }],
+        warnings: [],
+        quota: { remaining: 20000, used: 1, limit: 20000, period: 'daily', calls: 1 },
+      };
+    },
+  };
+  await withApp(async (base, dir, sources) => {
+    const first = await sources.runLabCollection();
+    assert.equal(first.dates.length, 7);
+    assert.equal(collectedDates.length, 7);
+    const second = await sources.runLabCollection();
+    assert.equal(second.skipped, 'déjà à jour');
+    const overview = await get(base, '/api/lab/v2/overview');
+    assert.equal(overview.body.observations, 9);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.equal(meta.collectedDays.length, 7);
     assert.equal(meta.collectedFrom, 'therundown');
   }, (sources) => {
     sources.lab.rundown = rundown;

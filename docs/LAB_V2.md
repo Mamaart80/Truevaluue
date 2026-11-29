@@ -20,11 +20,12 @@ THERUNDOWN_API_KEY=          # obligatoire pour la collecte
 THERUNDOWN_URL=https://therundown.io
 THERUNDOWN_AFFILIATES=3,19,23
 THERUNDOWN_MARKETS=1,3,4
-THERUNDOWN_SPORTS=11,12,13,14,15,16,17
+THERUNDOWN_SPORTS=10,11,12,13,14,15,16,17,18,19,33,34
 LAB_MARGIN_METHOD=proportional
 LAB_BALANCED_THRESHOLD_PP=4
 LAB_MIN_SIGNATURE_N=100
 LAB_MIN_LEAGUE_N=20
+LAB_BACKFILL_DAYS=7
 ```
 
 Ne pas committer ces valeurs : `.env` reste gitignoré. Sur Render, renseigner `THERUNDOWN_API_KEY` dans le dashboard (déclaré en `sync: false` dans `render.yaml`).
@@ -33,7 +34,7 @@ Ne pas committer ces valeurs : `.env` reste gitignoré. Sur Render, renseigner `
 
 - Clé : `THERUNDOWN_API_KEY`, envoyée dans l'en-tête `X-TheRundown-Key`.
 - Plan gratuit : **20 000 points/jour**, 3 bookmakers, délai d'environ 5 min, sans carte bancaire.
-- Sports soccer par défaut : `11,12,13,14,15,16,17` (EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL).
+- Sports soccer par défaut : `10,11,12,13,14,15,16,17,18,19,33,34` (MLS, EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL, FIFA, J-League, UEFA EL, Liga MX). `33` ne renvoie pas d'événements mais reste catalogué.
 - Marchés : `1` = 1X2 (domicile/nul/extérieur), `4` = résultat première mi-temps, `3` = Over/Under (lignes 1,5 / 2,5 / 3,5).
 - **BTTS n'est pas publié** dans les marchés documentés : le bloc reste `?`, jamais inventé.
 - Collecte : `POST /api/lab/v2/collect-rundown` (admin) avec `{"date":"YYYY-MM-DD"}`.
@@ -42,7 +43,18 @@ Ne pas committer ces valeurs : `.env` reste gitignoré. Sur Render, renseigner `
 
 La collecte est idempotente par `(fixtureId, date)` : relancer la même date écrase les observations correspondantes sans doubler le total.
 
-## Déclenchement de la collecte
+## Collecte automatique et rattrapage
+
+Le Worker Cloudflare appelle `POST /api/cron/sync` toutes les 10 minutes. Cette route appelle maintenant `runLabCollection()` **avant** le flush KV :
+
+- elle collecte le jour courant si `lab-meta.json` ne contient pas encore cette date ;
+- elle rattrape les jours manquants sur une fenêtre glissante de `LAB_BACKFILL_DAYS` jours (7 par défaut, 0–30) ;
+- elle enregistre `collectedDays` dans la méta pour éviter de recolliger les mêmes dates à chaque passage du cron ;
+- le flush Cloudflare KV qui suit rend les observations persistées immédiatement.
+
+Le garde-fou est basé sur les dates UTC. Une collecte manuelle avec `collect-rundown` met aussi à jour `collectedDays`, donc le cron ne reprend pas la même date.
+
+## Déclenchement manuel de la collecte
 
 ```bash
 # 1. Se connecter comme admin (POST /api/auth/admin/login avec le passcode)

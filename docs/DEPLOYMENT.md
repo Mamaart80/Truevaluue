@@ -35,7 +35,7 @@ Le plan gratuit Render n'a **pas de disque persistant** : les fichiers `data/*.j
 - `CRON_SECRET` — secret partagé avec le Worker
 - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `CLOUDFLARE_API_TOKEN` — KV
 - Optionnels : `SPORTSCORE_API_KEY`, `SCRAPER_CONTACT`
-- Laboratoire v2 (source unique) : `THERUNDOWN_API_KEY` (en-tête `X-TheRundown-Key`)
+- Laboratoire v2 (source unique) : `THERUNDOWN_API_KEY` (en-tête `X-TheRundown-Key`), `THERUNDOWN_SPORTS`, `LAB_BACKFILL_DAYS`
 
 `PAYMENTS_ENABLED=0` reste la valeur par défaut. `SHOW_PM_LINKS` doit être validé par le propriétaire (disponibilité légale de Polymarket selon le pays).
 

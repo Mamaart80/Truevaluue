@@ -90,11 +90,14 @@ export function loadConfig() {
   theRundownUrl: env('THERUNDOWN_URL') || 'https://therundown.io',
   theRundownAffiliates: env('THERUNDOWN_AFFILIATES') || '3,19,23',
   theRundownMarkets: env('THERUNDOWN_MARKETS') || '1,3,4',
-  theRundownSports: (env('THERUNDOWN_SPORTS') || '11,12,13,14,15,16,17')
+  // Soccer TheRundown : 10 MLS, 11-17 ligues européennes/EURO, 18 FIFA,
+  // 19 J-League, 33 UEFA EL (sans événements), 34 Liga MX.
+  theRundownSports: (env('THERUNDOWN_SPORTS') || '10,11,12,13,14,15,16,17,18,19,33,34')
     .split(',').map((x) => Number.parseInt(x.trim(), 10)).filter(Number.isFinite),
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
   labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
+  labBackfillDays: envInt('LAB_BACKFILL_DAYS', 7),
   };
 }
