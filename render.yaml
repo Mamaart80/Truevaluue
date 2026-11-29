@@ -47,3 +47,6 @@ services:
         sync: false
       - key: SCRAPER_CONTACT
         sync: false
+      # Laboratoire v2 — TheRundown (à renseigner dans le dashboard Render).
+      - key: THERUNDOWN_API_KEY
+        sync: false

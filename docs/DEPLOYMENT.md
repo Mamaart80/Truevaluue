@@ -1,6 +1,6 @@
 # Déploiement — Render (gratuit) + Cloudflare (KV + cron gratuits)
 
-> État : **préparé, non déployé**. Aucun push GitHub n'a été effectué et aucun secret n'est renseigné.
+> État : **déployé**. Le code est poussé sur `Mamaart80/Truevaluue` (`main`, commit `01ca37b`) et les secrets sont à renseigner dans le dashboard Render.
 
 ## Architecture cible
 
@@ -35,6 +35,7 @@ Le plan gratuit Render n'a **pas de disque persistant** : les fichiers `data/*.j
 - `CRON_SECRET` — secret partagé avec le Worker
 - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID`, `CLOUDFLARE_API_TOKEN` — KV
 - Optionnels : `SPORTSCORE_API_KEY`, `SCRAPER_CONTACT`
+- Laboratoire v2 : `API_FOOTBALL_KEY`, `THERUNDOWN_API_KEY` (en-tête `X-TheRundown-Key`)
 
 `PAYMENTS_ENABLED=0` reste la valeur par défaut. `SHOW_PM_LINKS` doit être validé par le propriétaire (disponibilité légale de Polymarket selon le pays).
 
@@ -59,5 +60,32 @@ Le plan gratuit Render n'a **pas de disque persistant** : les fichiers `data/*.j
 
 - Le plan gratuit Render met le service en veille après inactivité : le premier appel du cron peut être lent (démarrage à froid). Le Worker a sa propre limite de temps ; si elle est atteinte, augmenter l'intervalle ou passer à un plan payant.
 - Workers KV est éventuellement cohérent (propagation en dizaines de secondes) : sans conséquence pour une sync toutes les 10 min.
-- Tant qu'il n'y a pas de push GitHub, Render ne peut pas récupérer le code : le déploiement reste bloqué à cette étape (conformément à la consigne « pas de push pour l'instant »).
 - Le scraping Arbworld et la disponibilité de Polymarket restent des décisions du propriétaire (voir `docs/AUDIT.md` §6).
+
+## Changer le compte GitHub connecté à Render
+
+Le service Render était historiquement lié à un autre compte GitHub. Pour le faire pointer vers `Mamaart80/Truevaluue` :
+
+1. Dans le dashboard Render : **Account Settings → GitHub**, autoriser le compte GitHub `Mamaart80` (ou reconnecter le provider). Sans cette autorisation, l'API refusera le dépôt même si l'URL est correcte.
+2. Renseigner `RENDER_API_KEY` et `RENDER_SERVICE_ID` dans `.env` (ou l'environnement), puis lancer :
+   ```bash
+   npm run render:relink
+   ```
+   Le script `scripts/render-relink.mjs` fait un `PATCH /services/{id}` avec `repo=https://github.com/Mamaart80/Truevaluue.git` et `branch=main`, puis déclenche un deploy du commit local (`POST /services/{id}/deploys`).
+3. Vérifier dans **Settings → Build & Deploy** que le dépôt affiché est bien `Mamaart80/Truevaluue`, puis contrôler `/api/health`.
+
+Équivalent manuel (sans script) :
+
+```bash
+curl -X PATCH https://api.render.com/v1/services/$RENDER_SERVICE_ID \
+  -H "Authorization: Bearer $RENDER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"repo":"https://github.com/Mamaart80/Truevaluue.git","branch":"main"}'
+
+curl -X POST https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys \
+  -H "Authorization: Bearer $RENDER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+Note : l'API Render change **le dépôt branché**, pas l'identité du compte GitHub autorisé. Si le provider GitHub connecté reste l'ancien compte, l'étape 1 est indispensable.
