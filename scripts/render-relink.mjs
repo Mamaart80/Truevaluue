@@ -65,6 +65,16 @@ try {
   });
   console.log(`Service relié à : ${updated.repo || repo} (branche ${updated.branch || branch})`);
 
+  if (env.THERUNDOWN_API_KEY) {
+    await request(`${base}/env-vars/THERUNDOWN_API_KEY`, {
+      method: 'PUT',
+      body: JSON.stringify({ value: env.THERUNDOWN_API_KEY }),
+    });
+    console.log('THERUNDOWN_API_KEY synchronisée sur Render.');
+  } else {
+    console.warn('THERUNDOWN_API_KEY absente de .env : à renseigner manuellement dans le dashboard Render.');
+  }
+
   let commitId;
   try {
     commitId = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
