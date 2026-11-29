@@ -9,7 +9,7 @@ export const CLOUDFLARE_FILES = Object.freeze([
   'signal_history.json',
   'store-meta.json',
   'gap_snapshots.json',
-  // Laboratoire v2 (source API-Football complémentaire).
+  // Laboratoire v2 (source unique TheRundown).
   'lab-observations.json',
   'lab-meta.json',
 ]);

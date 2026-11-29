@@ -34,12 +34,12 @@ function observation(index = 0) {
       { at: '2026-11-19', market: '1x2', side: '1', probPct: 55 },
       { at: '2026-11-20', market: '1x2', side: '1', probPct: 60 },
     ],
-    source: 'api-football',
+    source: 'therundown',
     capturedAt: new Date().toISOString(),
   };
 }
 
-async function withApp(fn) {
+async function withApp(fn, setup) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-labv2-'));
   const cfg = {
     ...loadConfig(),
@@ -47,8 +47,7 @@ async function withApp(fn) {
     dataDir: dir,
     storageBackend: 'local',
     adminPasscode: 'admin-test',
-    apiFootballKey: '', // indépendant des clés réelles présentes dans .env
-    theRundownKey: '',
+    theRundownKey: '', // indépendant de la clé réelle présente dans .env
   };
   const sources = createSources(cfg);
   sources.labStore = {
@@ -58,12 +57,13 @@ async function withApp(fn) {
     meta: {},
   };
   const app = createApp(sources);
+  if (setup) setup(sources, dir);
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    await fn(base);
+    await fn(base, dir);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -83,6 +83,7 @@ test('Lab v2 : vue générale expose version, couverture et quota', async () => 
     assert.ok(r.body.version.startsWith('lab-v2-phase1'));
     assert.equal(r.body.observations, 2);
     assert.equal(r.body.couverture['1x2'], 2);
+    assert.equal(r.body.source.nom, 'therundown');
     assert.equal(r.body.source.active, false);
   });
 });
@@ -119,26 +120,26 @@ test('Lab v2 : performance par marché et ligue, mouvements, convergences', asyn
   });
 });
 
-test('Lab v2 : collecte protégée (admin) et sans clé', async () => {
+test('Lab v2 : ancienne collecte API-Football supprimée, TheRundown protégée et sans clé', async () => {
   await withApp(async (base) => {
-    const unauth = await fetch(`${base}/api/lab/v2/collect`, {
+    const unauth = await fetch(`${base}/api/lab/v2/collect-rundown`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date: '2026-11-27' }),
     });
     assert.equal(unauth.status, 401);
+    const removed = await fetch(`${base}/api/lab/v2/collect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2026-11-27' }),
+    });
+    assert.equal(removed.status, 404);
     const login = await fetch(`${base}/api/auth/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ passcode: 'admin-test' }),
     });
     const token = (await login.json()).token;
-    const noKey = await fetch(`${base}/api/lab/v2/collect`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ date: '2026-11-27' }),
-    });
-    assert.equal(noKey.status, 503);
     const noRundownKey = await fetch(`${base}/api/lab/v2/collect-rundown`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -147,5 +148,67 @@ test('Lab v2 : collecte protégée (admin) et sans clé', async () => {
     assert.equal(noRundownKey.status, 503);
     const overview = await get(base, '/api/lab/v2/overview');
     assert.equal(overview.body.source_rundown.active, false);
+  });
+});
+
+test('Lab v2 : la collecte TheRundown étiquette les observations et la méta', async () => {
+  const rundown = {
+    enabled: true,
+    sports: [11],
+    quota: () => ({ remaining: 20000, used: 0, limit: 20000, period: 'daily', calls: 0 }),
+    async collectDaily(date) {
+      const normalized = {
+        id: 999,
+        date,
+        league: 'Ligue A',
+        home: 'Home',
+        away: 'Away',
+        homeScore: 1,
+        awayScore: 0,
+        homeHt: 0,
+        awayHt: 0,
+        markets: {
+          '1x2': [
+            { label: '1', probPct: 60, odds: [1.7], oddsByBookmaker: { Book: 1.7 } },
+            { label: 'X', probPct: 25, odds: [4], oddsByBookmaker: { Book: 4 } },
+            { label: '2', probPct: 15, odds: [6], oddsByBookmaker: { Book: 6 } },
+          ],
+        },
+      };
+      return {
+        source: 'therundown',
+        date,
+        events: 1,
+        calls: 1,
+        fixtureData: [normalized],
+        resultData: [normalized],
+        oddsData: [{ fixtureId: normalized.id, league: normalized.league, updatedAt: date, markets: normalized.markets }],
+        warnings: [],
+        quota: { remaining: 20000, used: 1, limit: 20000, period: 'daily', calls: 1 },
+      };
+    },
+  };
+  await withApp(async (base, dir) => {
+    const login = await fetch(`${base}/api/auth/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'admin-test' }),
+    });
+    const token = (await login.json()).token;
+    const res = await fetch(`${base}/api/lab/v2/collect-rundown`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ date: '2026-11-29' }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.source, 'therundown');
+    assert.equal(body.total, 3);
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
+    assert.equal(stored.filter((o) => o.source === 'therundown').length, 3);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.equal(meta.collectedFrom, 'therundown');
+  }, (sources) => {
+    sources.lab.rundown = rundown;
   });
 });

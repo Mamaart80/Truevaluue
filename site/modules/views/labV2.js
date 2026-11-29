@@ -20,7 +20,7 @@ function header() {
     `<button type="button" class="ch${state.labVue === v ? ' on' : ''}" data-lv2="${v}">${label}</button>`
   ).join('')}</div>
   ${sourceBanner(state.data.sources?.sources)}
-  <div class="sm" style="margin-bottom:10px">Version de configuration : <b>${esc(d.version || '—')}</b> · source complémentaire API-Football.</div>`;
+  <div class="sm" style="margin-bottom:10px">Version de configuration : <b>${esc(d.version || '—')}</b> · source unique : TheRundown.</div>`;
 }
 
 function general(d) {
@@ -32,11 +32,11 @@ function general(d) {
       <div><span class="sm">Matchs collectés</span><b>${int(d.observations)}</b></div>
       <div><span class="sm">Signatures complètes</span><b>${int(d.signatures_completes)}</b></div>
       <div><span class="sm">Profils incohérents</span><b>${int(d.profils_incoherents)}</b></div>
-      <div><span class="sm">Source active</span><b>${src.active ? 'oui' : 'non'}</b></div>
+      <div><span class="sm">Source (${esc(src.nom || 'therundown')})</span><b>${src.active ? 'active' : 'inactive'}</b></div>
       <div><span class="sm">Quota restant</span><b>${int(src.quota?.remaining)}</b></div>
       <div><span class="sm">Période</span><b style="font-size:13px">${esc(d.periode?.min || '—')} → ${esc(d.periode?.max || '—')}</b></div>
     </div>
-    ${src.active ? '' : '<div class="bn warn" role="status">Clé API absente : ajoute API_FOOTBALL_KEY dans .env puis relance la collecte (admin).</div>'}
+    ${src.active ? '' : '<div class="bn warn" role="status">Clé API absente : ajoute THERUNDOWN_API_KEY dans .env puis relance la collecte (admin).</div>'}
   </div>
   <div class="cd"><div class="mt">Couverture par marché</div>
     ${bar('1X2', (coverage['1x2'] || 0) / total * 100, 'var(--ac)', int(coverage['1x2']))}

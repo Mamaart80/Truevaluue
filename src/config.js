@@ -85,21 +85,16 @@ export function loadConfig() {
     polymarketUrl: env('POLYMARKET_URL') || 'https://gamma-api.polymarket.com',
   // Disponibilité légale variable selon les pays : permet de retirer les liens PM.
   showPmLinks: env('SHOW_PM_LINKS') !== '0',
-  // Laboratoire v2 — API-Football (source complémentaire, plan gratuit).
-  apiFootballKey: env('API_FOOTBALL_KEY'),
-  apiFootballUrl: env('API_FOOTBALL_URL') || 'https://v3.football.api-sports.io',
-  apiFootballHost: env('API_FOOTBALL_HOST') || 'v3.football.api-sports.io',
-  apiFootballReserve: envInt('API_FOOTBALL_RESERVE', 10),
-  apiFootballProxyUrl: env('API_FOOTBALL_PROXY_URL'),
-  // Laboratoire v2 — TheRundown (source complémentaire gratuite, sans IP dédiée).
+  // Laboratoire v2 — TheRundown (source unique, plan gratuit, sans IP dédiée).
   theRundownKey: env('THERUNDOWN_API_KEY'),
   theRundownUrl: env('THERUNDOWN_URL') || 'https://therundown.io',
   theRundownAffiliates: env('THERUNDOWN_AFFILIATES') || '3,19,23',
   theRundownMarkets: env('THERUNDOWN_MARKETS') || '1,3,4',
+  theRundownSports: (env('THERUNDOWN_SPORTS') || '11,12,13,14,15,16,17')
+    .split(',').map((x) => Number.parseInt(x.trim(), 10)).filter(Number.isFinite),
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
   labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
-  labPriorityLeagues: (env('LAB_PRIORITY_LEAGUES') || '').split(',').map((x) => x.trim()).filter(Boolean),
   };
 }

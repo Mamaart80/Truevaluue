@@ -1,6 +1,7 @@
 // Relie le service Render au dépôt GitHub attendu, puis déclenche un deploy.
 // Usage : RENDER_API_KEY=... RENDER_SERVICE_ID=... npm run render:relink
 // Les valeurs peuvent aussi être lues depuis .env (fichier gitignoré).
+/* global URL, process, console, fetch */
 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

@@ -9,7 +9,6 @@ import zlib from 'node:zlib';
 import express from 'express';
 
 import { mapWithConcurrency } from './src/async.js';
-import { createApiFootballClient } from './src/apiFootball.js';
 import { createTheRundownClient } from './src/theRundown.js';
 import {
   balancedFlag,
@@ -244,7 +243,7 @@ export function createApp(sourcesOrCfg = null) {
     });
   sources.gapStore = gapStore;
 
-  // Laboratoire v2 : moteurs purs + Data Hub API-Football (source complémentaire).
+  // Laboratoire v2 : moteurs purs + Data Hub TheRundown (source unique).
   const labOptions = optionsWith({
     marginMethod: cfg.labMarginMethod,
     balancedThresholdPp: cfg.labBalancedThresholdPp,
@@ -260,7 +259,6 @@ export function createApp(sourcesOrCfg = null) {
   };
   sources.labStore = labStore;
   sources.lab = sources.lab || {
-    client: createApiFootballClient({ cfg, dataDir: labDir }),
     rundown: createTheRundownClient({ cfg, dataDir: labDir }),
     options: labOptions,
     version: configurationVersion(labOptions),
@@ -1491,7 +1489,7 @@ export function createApp(sourcesOrCfg = null) {
     labStore.meta = meta;
   };
 
-  const buildLabObservation = (odds, fixturesById, resultsById, options) => {
+  const buildLabObservation = (odds, fixturesById, resultsById, options, source = 'therundown') => {
     const fixture = fixturesById.get(odds.fixtureId) || {};
     const result = resultsById.get(odds.fixtureId) || {};
     const markets = {};
@@ -1573,20 +1571,10 @@ export function createApp(sourcesOrCfg = null) {
       intensity,
       concordance,
       snapshots,
-      source: 'api-football',
+      source,
       capturedAt: new Date().toISOString(),
     };
   };
-
-  // IP de sortie réellement vue par l'API (à transmettre au support API-Football).
-  app.get('/api/lab/v2/egress-ip', requireAdmin, async (req, res) => {
-    try {
-      const result = await sources.lab.client.verifyEgress();
-      return sendJson(req, res, 200, { ok: true, ip: result?.ip ?? null, proxyDedie: Boolean(sources.lab.client.proxyActive) });
-    } catch (err) {
-      return sendError(req, res, 502, err?.message || 'IP de sortie indisponible.');
-    }
-  });
 
   app.get('/api/lab/v2/overview', (req, res) => {
     const observations = labStore.observations || [];
@@ -1597,13 +1585,14 @@ export function createApp(sourcesOrCfg = null) {
       ok: true,
       version: sources.lab.version,
       source: {
-        nom: 'api-football',
-        active: Boolean(sources.lab.client.enabled),
-        proxy_dedie: Boolean(sources.lab.client.proxyActive),
-        quota: sources.lab.client.quota(),
-        cache: sources.lab.client.cacheDir,
+        nom: 'therundown',
+        active: Boolean(sources.lab.rundown?.enabled),
+        quota: sources.lab.rundown?.quota?.() || null,
+        sports: sources.lab.rundown?.sports || [],
       },
+      // Alias conservé pour les anciens appels : même source unique.
       source_rundown: {
+        nom: 'therundown',
         active: Boolean(sources.lab.rundown?.enabled),
         quota: sources.lab.rundown?.quota?.() || null,
         sports: sources.lab.rundown?.sports || [],
@@ -1779,47 +1768,7 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
   });
 
-  app.post('/api/lab/v2/collect', requireAdmin, async (req, res) => {
-    const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
-    if (!sources.lab.client.enabled) return sendError(req, res, 503, 'API_FOOTBALL_KEY non configurée.');
-    try {
-      const report = await sources.lab.client.collectDaily(date, {
-        priorityLeagues: cfg.labPriorityLeagues,
-        maxOddsPages: Math.max(1, Math.min(85, Number(req.body?.maxPages || 85))),
-      });
-      const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
-      const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
-      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions));
-      const merged = [...(labStore.observations || [])];
-      for (const obs of built) {
-        const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
-        if (idx >= 0) merged[idx] = obs;
-        else merged.push(obs);
-      }
-      labPersist(merged, {
-        ...labStore.meta,
-        version: sources.lab.version,
-        lastCollect: date,
-        collectedAt: new Date().toISOString(),
-        quota: report.quota,
-      });
-      return sendJson(req, res, 200, {
-        ok: true,
-        date,
-        observations: built.length,
-        total: merged.length,
-        pages: report.oddsPages,
-        warnings: report.warnings,
-        quota: report.quota,
-      });
-    } catch (err) {
-      console.error('Collecte Lab v2 impossible:', err?.message || err);
-      return sendError(req, res, 502, err?.message || 'Collecte impossible.');
-    }
-  });
-
-  // Collecte TheRundown (plan gratuit, IP partagée acceptée) : même moteur Lab v2.
+  // Collecte TheRundown (plan gratuit, IP partagée acceptée) : source unique du Lab v2.
   app.post('/api/lab/v2/collect-rundown', requireAdmin, async (req, res) => {
     const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
@@ -1828,7 +1777,7 @@ export function createApp(sourcesOrCfg = null) {
       const report = await sources.lab.rundown.collectDaily(date);
       const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
       const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
-      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions));
+      const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'therundown'));
       const merged = [...(labStore.observations || [])];
       for (const obs of built) {
         const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);

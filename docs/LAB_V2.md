@@ -1,76 +1,56 @@
-# Laboratoire v2 — Phase 0 + Phase 1
+# Laboratoire v2 — TheRundown comme source unique
 
-Implémentation du plan `football_market_configuration_lab_plan_v2 (1).md` dans l'application Node existante. API-Football est une **source complémentaire** : Arbworld/Polymarket/ESPN restent en place pour les écarts et les alertes.
+Le Lab v2 n'utilise **que TheRundown**. API-Football n'est plus configuré ni collecté : la route `/api/lab/v2/collect` a été supprimée et les variables `API_FOOTBALL_*` retirées. Arbworld/Polymarket/ESPN restent en place pour les écarts et les alertes du site principal, pas pour le Lab.
 
 ## Modules
 
 | Module | Fichier | Rôle |
 |---|---|---|
-| Data Hub | `src/apiFootball.js` | Collecte quotidienne (fixtures, résultats, cotes), cache brut horodaté, quota et réserve, back-off 429, idempotence, normalisation des réponses. |
+| Data Hub | `src/theRundown.js` | Collecte quotidienne (events, scores, cotes), quota `X-Datapoints-*`, normalisation 1X2 / mi-temps / Over-Under. |
 | Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
 | API | `server.js` (`/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
 | UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues. |
 
-Le stockage persistant ajoute deux fichiers dans Cloudflare KV : `lab-observations.json` et `lab-meta.json`. Les valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est inventée.
+Le stockage persistant ajoute deux fichiers dans Cloudflare KV : `lab-observations.json` et `lab-meta.json`. Chaque observation porte `source: 'therundown'` et la méta porte `collectedFrom: 'therundown'`. Les valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est inventée.
 
-## Variables d'environnement à ajouter
+## Variables d'environnement
 
 ```env
-API_FOOTBALL_KEY=          # obligatoire pour la collecte
-API_FOOTBALL_URL=https://v3.football.api-sports.io
-API_FOOTBALL_HOST=v3.football.api-sports.io
-API_FOOTBALL_RESERVE=10    # requêtes gardées en réserve
-# Proxy HTTP à IP de sortie DÉDIÉE (obligatoire pour API-Football en hébergement partagé).
-API_FOOTBALL_PROXY_URL=http://utilisateur:motdepasse@hote:port
+THERUNDOWN_API_KEY=          # obligatoire pour la collecte
+THERUNDOWN_URL=https://therundown.io
+THERUNDOWN_AFFILIATES=3,19,23
+THERUNDOWN_MARKETS=1,3,4
+THERUNDOWN_SPORTS=11,12,13,14,15,16,17
 LAB_MARGIN_METHOD=proportional
 LAB_BALANCED_THRESHOLD_PP=4
 LAB_MIN_SIGNATURE_N=100
 LAB_MIN_LEAGUE_N=20
-LAB_PRIORITY_LEAGUES=      # IDs ou noms, ordre de priorité
 ```
 
-Ne pas committer ces valeurs : `.env` reste gitignoré.
+Ne pas committer ces valeurs : `.env` reste gitignoré. Sur Render, renseigner `THERUNDOWN_API_KEY` dans le dashboard (déclaré en `sync: false` dans `render.yaml`).
 
-## Source alternative : TheRundown (gratuite)
-
-Si aucune IP dédiée n'est disponible, TheRundown fonctionne depuis une IP partagée :
-plan gratuit **20 000 points/jour**, 3 bookmakers, délai 5 min, sans carte bancaire.
+## TheRundown
 
 - Clé : `THERUNDOWN_API_KEY`, envoyée dans l'en-tête `X-TheRundown-Key`.
-- Ligues : `11,12,13,14,15,16,17` (EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL) — `id`s soccer 10 à 19.
-- Marchés : `1` = 1X2 (3 participants domicile/nul/extérieur), `4` = résultat première mi-temps, `3` = Over/Under (lignes 1,5 / 2,5 / 3,5).
+- Plan gratuit : **20 000 points/jour**, 3 bookmakers, délai d'environ 5 min, sans carte bancaire.
+- Sports soccer par défaut : `11,12,13,14,15,16,17` (EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL).
+- Marchés : `1` = 1X2 (domicile/nul/extérieur), `4` = résultat première mi-temps, `3` = Over/Under (lignes 1,5 / 2,5 / 3,5).
 - **BTTS n'est pas publié** dans les marchés documentés : le bloc reste `?`, jamais inventé.
 - Collecte : `POST /api/lab/v2/collect-rundown` (admin) avec `{"date":"YYYY-MM-DD"}`.
-- `/api/lab/v2/overview` expose `source_rundown` (active, quota, ligues).
+- `/api/lab/v2/overview` expose `source` (alias `source_rundown`) avec `active`, `quota` et `sports`.
+- Le quota est mesuré via les en-têtes `X-Datapoints-*` renvoyés par l'API.
 
-Le quota est mesuré via les en-têtes `X-Datapoints-*` renvoyés par l'API.
-
-## Sortie réseau dédiée
-
-API-Football suspend les comptes dont les requêtes arrivent depuis une IP partagée (Render, Cloudflare Workers, etc.). Le support exige une **IP de sortie dédiée**, pas seulement une IP statique partagée.
-
-- Seules les requêtes vers `v3.football.api-sports.io` passent par `API_FOOTBALL_PROXY_URL` (`ProxyAgent` undici). Les autres appels (KV, Telegram, ESPN…) gardent la sortie normale.
-- Le proxy doit fournir une IP **exclusive**, pas un pool partagé.
-- `/api/lab/v2/overview` expose `source.proxy_dedie` pour vérifier que le proxy est actif.
-- Après configuration, redonner l'IP au support API-FOOTBALL pour la réactivation du compte.
-
-## Phase 0 — à vérifier dès que la clé est présente
-
-1. `GET /api/lab/v2/overview` → `source.active = true`, quota lisible.
-2. `POST /api/lab/v2/collect` (admin) avec `{"date":"YYYY-MM-DD"}` → rapport `fixtures`, `results`, `oddsPages`, `quota`, `warnings`.
-3. Vérifier sur une réponse brute d'odds : 1X2, BTTS, Over/Under 1,5/2,5/3,5 et résultat mi-temps ; nombre de bookmakers par ligue.
-4. Vérifier les en-têtes de quota et l'heure de réinitialisation (les noms peuvent varier selon le plan).
-5. Vérifier la disponibilité des scores mi-temps et les conditions d'usage (stockage/réutilisation).
+La collecte est idempotente par `(fixtureId, date)` : relancer la même date écrase les observations correspondantes sans doubler le total.
 
 ## Déclenchement de la collecte
 
 ```bash
 # 1. Se connecter comme admin (POST /api/auth/admin/login avec le passcode)
-# 2. POST /api/lab/v2/collect  Authorization: Bearer <token>
-#    {"date":"2026-11-27","maxPages":85}
+# 2. POST /api/lab/v2/collect-rundown  Authorization: Bearer <token>
+#    {"date":"2026-11-29"}
 ```
 
-Une seule passe de cotes par jour : les cotes API-Football sont mises à jour environ une fois par jour. Le cache brut évite de redemander un match déjà récupéré. En cas de 429, back-off exponentiel ; la collecte s'arrête dès que le quota restant atteint la réserve.
+La route `/api/lab/v2/collect` (API-Football) et `/api/lab/v2/egress-ip` (proxy dédié) ont été retirées.
 
 ## Limites assumées en Phase 1
 
@@ -83,4 +63,4 @@ Une seule passe de cotes par jour : les cotes API-Football sont mises à jour en
 
 ## Tests
 
-`npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence des profils, Wilson/FDR/shrinkage, métriques, ROI), le client API (quota, cache, 429), les routes et la protection admin.
+`npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence des profils, Wilson/FDR/shrinkage, métriques, ROI), le client TheRundown (quota, sentinelles, collecte), les routes et la protection admin.
