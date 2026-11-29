@@ -37,9 +37,6 @@ import {
   getFilteredSortedSignals,
   renderHomeDynamicHtml,
   renderHomeView,
-  renderLabBodyHtml,
-  renderLabMatchesDynamicHtml,
-  renderLabView,
   renderResultsDynamicHtml,
   renderResultsView,
   renderSignalsDynamicHtml,
@@ -50,14 +47,12 @@ const TAB_HASHES = {
   home: '#accueil',
   sig: '#signaux',
   res: '#resultats',
-  lab: '#configs-72',
 };
 
 const HASH_TO_TAB = {
   '#accueil': 'home',
   '#signaux': 'sig',
   '#resultats': 'res',
-  '#configs-72': 'lab',
 };
 
 let syncInFlight = false;
@@ -158,22 +153,22 @@ function buildPropQueryParams(force = false) {
   return qs;
 }
 
-async function ensureCompareAndConfig(force = false) {
+async function ensureCompareAndCalibration(force = false) {
   const cmpQs = buildPropQueryParams(force);
-  const thQs = new URLSearchParams();
-  if (force && state.isAdmin) thQs.set('force', '1');
-  for (const [k, v] of Object.entries(state.labThresholds || {})) {
-    if (v) thQs.set(k, String(v));
-  }
-  const cfgUrl = `/api/configurations${thQs.toString() ? `?${thQs.toString()}` : ''}`;
-
-  const [cmp, cfg, cal] = await Promise.all([
+  const [cmp, cal] = await Promise.all([
     state.cmpData && !force ? state.cmpData : apiGet(`/api/compare?${cmpQs.toString()}`),
-    state.cfgData && !force ? state.cfgData : apiGet(cfgUrl),
     state.calData && !force ? state.calData : apiGet('/api/calibration').catch(() => null),
   ]);
   state.cmpData = cmp;
-  state.cfgData = cfg;
+  // Le helper partagé buildMergedMatches() lit state.cfgData : on lui fournit les
+  // lignes du comparateur afin de préserver Accueil et les fiches matchs.
+  state.cfgData = {
+    ...cmp,
+    rows: (cmp?.rows || []).map((r) => ({
+      ...r,
+      pm_matched: Boolean(r.pm_matched || (r.matched_markets_count || 0) > 0 || r.pm_url),
+    })),
+  };
   if (cal) state.calData = cal;
 }
 
@@ -236,12 +231,12 @@ async function loadCurrentTab(force = false) {
   renderLoadingSkeleton();
 
   try {
-    if (state.tab === 'home' || state.tab === 'lab') {
-      await ensureCompareAndConfig(force);
+    if (state.tab === 'home') {
+      await ensureCompareAndCalibration(force);
     } else if (state.tab === 'sig') {
       await Promise.all([
         !state.sigData || force ? ensureSignals(force) : null,
-        ensureCompareAndConfig(force),
+        ensureCompareAndCalibration(force),
       ]);
     } else if (state.tab === 'res') {
       const targetCat = state.resCategory || 'best';
@@ -311,7 +306,6 @@ function renderView() {
   if (state.tab === 'home') appEl.innerHTML = renderHomeView();
   else if (state.tab === 'sig') appEl.innerHTML = renderSignalsView();
   else if (state.tab === 'res') appEl.innerHTML = renderResultsView();
-  else if (state.tab === 'lab') appEl.innerHTML = renderLabView();
 }
 
 function updateDynamicPartial(wrapId, htmlBuilder) {
@@ -408,68 +402,12 @@ document.addEventListener('input', (e) => {
     const clr = document.querySelector('[data-clear-search="res"]');
     if (clr) clr.hidden = !e.target.value;
     updateDynamicPartial('resDynamicWrap', renderResultsDynamicHtml);
-  } else if (id === 'labSearchInput') {
-    state.labQuery = e.target.value;
-    state.labLimit = 30;
-    const clr = document.querySelector('[data-clear-search="lab"]');
-    if (clr) clr.hidden = !e.target.value;
-    if (state.labView === 'overview' || state.labView === 'catalog' || state.labView === 'compare_sigs') {
-      state.labView = 'matches';
-      updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-    } else {
-      updateDynamicPartial('labMatchesDynamicWrap', renderLabMatchesDynamicHtml);
-    }
-  }
-});
-
-document.addEventListener('change', (e) => {
-  if (e.target?.id === 'labSelectA') {
-    state.labSigA = e.target.value;
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-  } else if (e.target?.id === 'labSelectB') {
-    state.labSigB = e.target.value;
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
   }
 });
 
 document.addEventListener('submit', async (e) => {
   const form = e.target;
   if (!form || !form.id) return;
-
-  if (form.id === 'labThForm') {
-    e.preventDefault();
-    const equil = Number($('thEquil')?.value);
-    const mod = Number($('thMod')?.value);
-    const forte = Number($('thForte')?.value);
-    const stable = Number($('thStable')?.value);
-    const strong = Number($('thStrong')?.value);
-
-    if (![equil, mod, forte, stable, strong].every((n) => Number.isFinite(n) && n > 0)) {
-      setInlineError('labFormError', 'Veuillez saisir des valeurs numériques strictement positives.');
-      return;
-    }
-    if (!(equil < mod && mod < forte)) {
-      setInlineError('labFormError', 'Ordre attendu : Équilibre max < Modérée max < Forte max (en points).');
-      return;
-    }
-    if (stable >= strong) {
-      setInlineError('labFormError', 'Le seuil « Stable max (%) » doit rester inférieur à « Forte var. (%) ».');
-      return;
-    }
-    setInlineError('labFormError', '');
-    state.labThresholds = {
-      equilibreMaxPp: equil,
-      modereeMaxPp: mod,
-      forteMaxPp: forte,
-      stableMaxPct: stable,
-      strongMovePct: strong,
-    };
-    state.cfgData = null;
-    hap('medium');
-    toast('Seuils 4 axes appliqués.');
-    await loadCurrentTab(false);
-    return;
-  }
 
   if (form.id === 'propThForm') {
     e.preventDefault();
@@ -652,15 +590,6 @@ document.addEventListener('click', async (e) => {
         inp.focus();
       }
       updateDynamicPartial('resDynamicWrap', renderResultsDynamicHtml);
-    } else if (scope === 'lab') {
-      state.labQuery = '';
-      state.labLimit = 30;
-      const inp = $('labSearchInput');
-      if (inp) {
-        inp.value = '';
-        inp.focus();
-      }
-      updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
     }
     return;
   }
@@ -685,11 +614,6 @@ document.addEventListener('click', async (e) => {
       state.resFilter = 'all';
       state.resMarket = 'all';
       state.resLimit = 40;
-    } else if (scope === 'lab') {
-      state.labQuery = '';
-      state.labConcFilter = 'all';
-      state.labView = 'matches';
-      state.labLimit = 30;
     }
     renderView();
     return;
@@ -988,94 +912,6 @@ document.addEventListener('click', async (e) => {
   if (resEl) {
     const sorted = getFilteredSortedResults(state.calData);
     openResultDetailSheet(sorted[Number(resEl.dataset.resIdx)]);
-    return;
-  }
-
-  const lvBtn = e.target.closest('[data-lv]');
-  if (lvBtn) {
-    state.labView = lvBtn.dataset.lv;
-    hap('light');
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-    return;
-  }
-
-  const lsBtn = e.target.closest('[data-ls]');
-  if (lsBtn) {
-    const nextSort = lsBtn.dataset.ls;
-    if (state.labSort === nextSort) {
-      state.labSortDir = state.labSortDir === 'desc' ? 'asc' : 'desc';
-    } else {
-      state.labSort = nextSort;
-      state.labSortDir = nextSort === 'time' ? 'asc' : 'desc';
-    }
-    state.labLimit = 30;
-    saveStored(STORAGE_KEYS.LAB_SORT, state.labSort);
-    saveStored(STORAGE_KEYS.LAB_SORT_DIR, state.labSortDir);
-    hap('light');
-    updateDynamicPartial('labMatchesDynamicWrap', renderLabMatchesDynamicHtml);
-    return;
-  }
-
-  if (e.target.closest('#labSortDirBtn')) {
-    state.labSortDir = state.labSortDir === 'desc' ? 'asc' : 'desc';
-    state.labLimit = 30;
-    saveStored(STORAGE_KEYS.LAB_SORT_DIR, state.labSortDir);
-    hap('light');
-    updateDynamicPartial('labMatchesDynamicWrap', renderLabMatchesDynamicHtml);
-    return;
-  }
-
-  if (e.target.closest('#labToggleThBtn')) {
-    state.labShowThresholds = !state.labShowThresholds;
-    hap('light');
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-    return;
-  }
-
-  if (e.target.closest('#labThResetBtn')) {
-    state.labThresholds = {};
-    hap('light');
-    toast('Seuils 4 axes réinitialisés.');
-    loadCurrentTab(false);
-    return;
-  }
-
-  if (e.target.closest('#lab72ActiveBtn')) {
-    state.labShowAll72 = false;
-    hap('light');
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-    return;
-  }
-
-  if (e.target.closest('#lab72AllBtn')) {
-    state.labShowAll72 = true;
-    hap('light');
-    updateDynamicPartial('labBodyWrap', renderLabBodyHtml);
-    return;
-  }
-
-  const lcfBtn = e.target.closest('[data-lcf]');
-  if (lcfBtn) {
-    state.labConcFilter = lcfBtn.dataset.lcf;
-    state.labLimit = 30;
-    hap('light');
-    updateDynamicPartial('labMatchesDynamicWrap', renderLabMatchesDynamicHtml);
-    return;
-  }
-
-  if (e.target.closest('#labMoreBtn')) {
-    state.labLimit += 30;
-    hap('light');
-    updateDynamicPartial('labMatchesDynamicWrap', renderLabMatchesDynamicHtml);
-    return;
-  }
-
-  const pickSig = e.target.closest('[data-pick-sig]');
-  if (pickSig) {
-    state.labQuery = pickSig.dataset.pickSig;
-    state.labView = 'matches';
-    hap('light');
-    renderView();
     return;
   }
 

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../server.js';
-import { buildConfigurationDetail, buildEcarts, buildLaboratoire } from '../src/apiV2.js';
+import { buildEcarts } from '../src/apiV2.js';
 import { CalibrationStore } from '../src/calibration.js';
 import { MarketKey } from '../src/market.js';
 
@@ -97,7 +97,7 @@ async function withServer(t, fn) {
   }
 }
 
-test('Phase 3 : les 6 routes v2 répondent au contrat sans clé interne', async (t) => {
+test('Phase 3 : les 5 routes v2 répondent au contrat sans clé interne', async (t) => {
   await withServer(t, async (base) => {
     const ecarts = await fetch(`${base}/api/v2/ecarts`).then((r) => r.json());
     assert.equal(ecarts.ok, true);
@@ -147,26 +147,6 @@ test('Phase 3 : les 6 routes v2 répondent au contrat sans clé interne', async 
     assert.ok(Object.hasOwn(bilan.rendement_theorique, 'roi_n'));
     assert.ok(bilan.rendement_theorique.avertissement.includes('garantie'));
 
-    const lab = await fetch(`${base}/api/v2/laboratoire?intensity=all`).then((r) => r.json());
-    assert.equal(lab.ok, true);
-    assert.equal(lab.bandeau.includes('pas de pronostics'), true);
-    assert.ok(Array.isArray(lab.signatures));
-    assert.equal(lab.signatures_possibles, 72);
-    for (const s of lab.signatures) {
-      assert.ok(Object.hasOwn(s, 'n_matchs'));
-      assert.equal(s.ic95_pct.length, 2);
-      if (s.n_matchs < 30) assert.equal(s.verdict, null);
-    }
-
-    if (lab.catalogue.length > 0) {
-      const code = encodeURIComponent(lab.catalogue[0].code);
-      const fiche = await fetch(`${base}/api/v2/laboratoire/configuration?code=${code}`).then((r) => r.json());
-      assert.equal(fiche.ok, true);
-      assert.equal(fiche.parametres.length, 4);
-      assert.ok(Object.hasOwn(fiche.kpi, 'n_matchs_regles'));
-      assert.ok(Array.isArray(fiche.matchs));
-    }
-
     const status = await fetch(`${base}/api/v2/sources/status`).then((r) => r.json());
     assert.equal(status.ok, true);
     assert.equal(status.sources.length, 4);
@@ -176,6 +156,11 @@ test('Phase 3 : les 6 routes v2 répondent au contrat sans clé interne', async 
     }
     assert.ok(status.persistance);
     assert.ok(status.snapshots);
+
+    // Ancien Laboratoire supprimé : ces routes ne doivent plus exister.
+    for (const url of ['/api/v2/laboratoire', '/api/v2/laboratoire/configuration?code=1%7COui%7CX%7CG2']) {
+      assert.equal((await fetch(`${base}${url}`)).status, 404, `${url} encore exposé`);
+    }
   });
 });
 
@@ -256,91 +241,6 @@ test('Flux & retards : les signaux sans cote restent distincts des écarts nets'
   assert.equal(buildEcarts({ signals, type: 'net' }).total, 0);
 });
 
-test('Laboratoire : les signatures réglées historiques apparaissent même si elles sont partielles', () => {
-  const report = {
-    observations: [
-      { signature_code: '2 | Oui | ? | G4', status: 'settled', date: '2026-11-24 17:45:00', bf_top_won: true, sides: [{ label: '2', bf_pct: 42.7 }] },
-      { signature_code: '2 | Oui | ? | G4', status: 'settled', date: '2026-11-25 17:45:00', bf_top_won: false, sides: [{ label: '2', bf_pct: 44.1 }] },
-    ],
-  };
-  const lab = buildLaboratoire({ configurations: { catalog_72: [], partial_signatures: [] }, calibrationReport: report });
-  assert.equal(lab.signatures.length, 1);
-  assert.equal(lab.signatures[0].code, '2 | Oui | ? | G4');
-  assert.equal(lab.signatures[0].n_matchs, 2);
-  assert.equal(lab.signatures[0].k_favori_gagnant, 1);
-  assert.equal(lab.signatures[0].taux_confirmation_pct, 50);
-  assert.equal(lab.signatures[0].probabilite_marche_pct, 43.4);
-  assert.deepEqual(lab.signatures[0].ic95_pct[0] < 50, true);
-});
-
-test('Laboratoire : un match avec plusieurs marchés réglés compte pour un seul', () => {
-  const report = {
-    observations: [
-      { fixture_key: 'x', signature_code: '1 | Oui | X | G2', status: 'settled', date: '2026-11-24', market: '1x2', bf_top_won: true, sides: [{ label: '1', bf_pct: 60 }] },
-      { fixture_key: 'x', signature_code: '1 | Oui | X | G2', status: 'settled', date: '2026-11-24', market: 'btts', bf_top_won: false, sides: [{ label: 'Oui', bf_pct: 55 }] },
-    ],
-  };
-  const lab = buildLaboratoire({ configurations: { catalog_72: [], partial_signatures: [] }, calibrationReport: report });
-  assert.equal(lab.signatures.length, 1);
-  assert.equal(lab.signatures[0].n_matchs, 1);
-  assert.equal(lab.signatures[0].n_observations, 2);
-  assert.equal(lab.signatures[0].k_favori_gagnant, 1);
-  assert.equal(lab.signatures[0].probabilite_marche_pct, 60);
-});
-
-test('Laboratoire : le filtre d’intensité gère les libellés accentués', () => {
-  const configurations = {
-    catalog_72: [{ code: '1 | Oui | X | G2', count: 2, dominant_intensity: 'Équilibre' }],
-    partial_signatures: [],
-  };
-  const lab = buildLaboratoire({ configurations, calibrationReport: { observations: [] }, intensity: 'equilibre' });
-  assert.equal(lab.signatures.length, 1);
-  assert.equal(lab.signatures[0].code, '1 | Oui | X | G2');
-});
-
-test('Laboratoire : intensité déduite des cotes pour les signatures historiques', () => {
-  const thresholds = { equilibreMaxPp: 4, faibleMaxPp: 12, modereeMaxPp: 24, forteMaxPp: 40 };
-  const report = {
-    observations: [
-      { signature_code: '1 | Oui | X | G2', status: 'settled', date: '2026-11-24', market: '1x2', bf_top_won: true, sides: [{ label: '1', bf_pct: 62 }, { label: '2', bf_pct: 42 }] },
-    ],
-  };
-  const configurations = { catalog_72: [], partial_signatures: [], thresholds };
-  const all = buildLaboratoire({ configurations, calibrationReport: report });
-  assert.equal(all.signatures[0].intensite_dominante, 'Modérée');
-  const filtered = buildLaboratoire({ configurations, calibrationReport: report, intensity: 'moderee' });
-  assert.equal(filtered.signatures.length, 1);
-  assert.equal(buildLaboratoire({ configurations, calibrationReport: report, intensity: 'forte' }).signatures.length, 0);
-
-  // Borne exacte : le moteur live utilise un seuil strict (<), pas <=.
-  const limite = {
-    ...report,
-    observations: [
-      { signature_code: '1 | Oui | X | G2', status: 'settled', date: '2026-11-24', market: '1x2', bf_top_won: true, sides: [{ label: '1', bf_pct: 50 }, { label: '2', bf_pct: 46 }] },
-    ],
-  };
-  assert.equal(buildLaboratoire({ configurations, calibrationReport: limite }).signatures[0].intensite_dominante, 'Faible');
-});
-
-test('Configuration : un match nul est bien « Nul » et les codes sans espaces sont normalisés', () => {
-  const code = '1 | Oui | X | G2';
-  const report = {
-    observations: [
-      { signature_code: '1|Oui|X|G2', status: 'settled', date: '2026-11-24', home: 'A', away: 'B', market: '1x2', home_score: 1, away_score: 1, bf_top_won: false, sides: [{ label: 'N', bf_pct: 40 }, { label: '1', bf_pct: 35 }] },
-    ],
-  };
-  const d = buildConfigurationDetail({ code: '1|Oui|X|G2', configurations: {}, calibrationReport: report });
-  assert.equal(d.code, code);
-  assert.equal(d.complet, true);
-  assert.ok(d.explication.includes('Les quatre blocs sont renseignés'));
-  assert.equal(d.kpi.n_matchs_regles, 1);
-  assert.equal(d.matchs.length, 1);
-  const nul = d.marches.find((m) => m.marche === '1x2').issues.find((i) => i.issue === 'N');
-  assert.ok(nul);
-  assert.equal(nul.libelle, 'Nul');
-  assert.equal(nul.n_observations, 1);
-});
-
 test('Écarts : la fraîcheur des cartes vient des âges de marché ou des heartbeats persistés', () => {
   const signals = { all_signals: [{ id: 'a-b::1x2::1', fixture_key: 'a-b', category: 'net', market: '1x2', side_label: '1' }] };
   const base = { rows: [{ fixture_key: 'a-b', home: 'A', away: 'B', markets: [{ source_bf: true, source_pm: true }] }] };
@@ -356,58 +256,6 @@ test('Écarts : la fraîcheur des cartes vient des âges de marché ou des heart
   const withHeartbeats = buildEcarts({ signals, configurations: base, heartbeats: { betfair: now - 12_000, polymarket: now - 21_000 } });
   assert.ok(withHeartbeats.ecarts[0].fraicheur.betfair_age_s >= 11);
   assert.ok(withHeartbeats.ecarts[0].fraicheur.polymarket_age_s >= 20);
-});
-
-test('Configuration : fiche avec paramètres, explication, matchs et KPI', () => {
-  const code = '1 | Oui | X | G2';
-  const configurations = {
-    catalog_72: [{ code, ft: '1', btts: 'Oui', ht: 'X', goals_profile: 'G2', count: 2, contradictions: 0, convergences: 1, dominant_intensity: 'Faible' }],
-    partial_signatures: [],
-    rows: [
-      {
-        fixture_key: 'a-b', home: 'A', away: 'B', league: 'L', date: '2026-11-27T19:00:00Z',
-        kickoff_passed: false, pm_matched: true, signature: { code }, markets: [{ source_bf: true, source_pm: true }],
-      },
-    ],
-    thresholds: { equilibreMaxPp: 4, faibleMaxPp: 12, modereeMaxPp: 24, forteMaxPp: 40 },
-    period: { min_date: '2026-11-20', max_date: '2026-11-27' },
-  };
-  const report = {
-    observations: [
-      { signature_code: code, status: 'settled', date: '2026-11-24', home: 'C', away: 'D', league: 'L1', market: '1x2', home_score: 2, away_score: 0, bf_top_won: true, sides: [{ label: '1', bf_pct: 55 }, { label: 'X', bf_pct: 25 }] },
-      { signature_code: code, status: 'settled', date: '2026-11-25', home: 'E', away: 'F', league: 'L1', market: '1x2', home_score: 0, away_score: 1, bf_top_won: false, sides: [{ label: '1', bf_pct: 57 }, { label: '2', bf_pct: 20 }] },
-      { signature_code: code, status: 'settled', date: '2026-11-26', home: 'G', away: 'H', league: 'L1', market: 'btts', home_score: 1, away_score: 1, bf_top_won: true, sides: [{ label: 'Oui', bf_pct: 60 }, { label: 'Non', bf_pct: 40 }] },
-    ],
-  };
-  const d = buildConfigurationDetail({ code, configurations, calibrationReport: report });
-  assert.equal(d.ok, true);
-  assert.equal(d.parametres.length, 4);
-  assert.equal(d.parametres[3].valeur, 'G2');
-  assert.ok(d.explication.includes('Victoire domicile'));
-  assert.equal(d.kpi.n_matchs_regles, 3);
-  assert.equal(d.kpi.k_favori_gagnant, 2);
-  assert.equal(d.kpi.taux_confirmation_pct, 66.7);
-  assert.equal(d.kpi.convergences, 1);
-  assert.equal(d.matchs.length, 4);
-  assert.equal(d.marches.length, 2);
-  const oneXTwo = d.marches.find((m) => m.marche === '1x2');
-  assert.equal(oneXTwo.n, 2);
-  assert.equal(oneXTwo.k_favori_gagnant, 1);
-  const domicile = oneXTwo.issues.find((i) => i.issue === '1');
-  assert.equal(domicile.libelle, 'Domicile');
-  assert.equal(domicile.n_observations, 1);
-  assert.equal(domicile.n_favori, 2);
-  assert.equal(domicile.k_favori_gagnant, 1);
-  const btts = d.marches.find((m) => m.marche === 'btts');
-  assert.equal(btts.issues.find((i) => i.issue === 'Oui').n_observations, 1);
-  assert.equal(btts.issues.find((i) => i.issue === 'Oui').taux_favori_pct, 100);
-  assert.ok(d.matchs.some((m) => m.source === 'live'));
-  assert.ok(d.matchs.some((m) => m.statut === 'Confirmé'));
-  assert.equal(buildConfigurationDetail({ code: 'inconnu', configurations, calibrationReport: report }), null);
-
-  const lab = buildLaboratoire({ configurations, calibrationReport: report });
-  assert.equal(lab.catalogue.length, 1);
-  assert.equal(lab.catalogue[0].code, code);
 });
 
 test('Phase 6 : SHOW_PM_LINKS=0 retire les liens Polymarket de l’API v2', () => {

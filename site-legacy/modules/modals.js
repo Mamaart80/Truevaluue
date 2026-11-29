@@ -898,7 +898,7 @@ export function openHelpGuideSheet(pushHistory = false) {
     </div>
 
     <div class="tv-help-card">
-      <h3>Lire une signature (Configs 72)</h3>
+      <h3>Lire une signature</h3>
       <p>Chaque code réunit 4 blocs séparés par « | » : <b>1X2 | BTTS | Mi-temps | Profil buts (G1 à G4)</b>. Exemple : <code>1 | Oui | 1 | G3</code> = Domicile favori, 2 équipes marquent, Domicile mène à la pause, match ouvert (G3).</p>
       <p>Le symbole <b>?</b> signifie que le marché correspondant est absent avant le coup d’envoi (aucune donnée inventée).</p>
     </div>

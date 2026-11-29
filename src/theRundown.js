@@ -1,5 +1,5 @@
 // Data Hub — TheRundown (plan gratuit : 20 000 points/jour, 3 bookmakers, délai 5 min).
-// Source complémentaire pour le Laboratoire v2 : 1X2, résultat mi-temps et Over/Under.
+// Source unique du Laboratoire v2 : 1X2, résultat mi-temps et Over/Under.
 // Le BTTS n'est pas exposé dans les marchés publiés : il reste « indisponible ».
 
 const DEFAULT_URL = 'https://therundown.io';

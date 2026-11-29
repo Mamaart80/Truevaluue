@@ -39,8 +39,6 @@ Migration rejouable : `_migrateObservations()` ajoute `first_seen`, `last_pre_ki
 | `GET /api/v2/ecarts/:id` | Détail : toutes les issues, causes dédoublonnées, 4 mesures, historique réel `gap_snapshots` |
 | `GET /api/v2/matchs?q=` | Matchs avec `has_betfair` / `has_polymarket` |
 | `GET /api/v2/bilan` | Brier + n, fiabilité par type (n, taux de confirmation, `sample_warning` sous 30), rendement théorique + `roi_n`, derniers résultats Confirmé/Infirmé/Remboursé |
-| `GET /api/v2/laboratoire?intensity=` | Par signature : n réglés, n règles, k favori gagnant, IC Wilson 95 % calculé côté serveur, probabilité marché, intensité, contradictions, convergences, période ; couverture, seuils, avertissement sous 30. L’union des signatures live complètes, live partielles et historiques réglées est affichée : une signature partielle (ex. `2 \| Oui \| ? \| G4`) n’est plus masquée. |
-| `GET /api/v2/laboratoire/configuration?code=` | Fiche d'une configuration : 4 paramètres, explication, seuils d'intensité, KPI généraux (n réglés, taux, IC 95 %, probabilité marché, contradictions, convergences), **performance par marché** (1X2, BTTS, mi-temps, DNB, O/U 1.5/2.5/3.5 : n, favori gagnant, taux, IC, probabilité marché) et **détail par issue** (Domicile/Nul/Extérieur, Oui/Non, Under/Over) avec nombre d'observations et réussite du favori, enfin matchs associés (live + historique) |
 | `GET /api/v2/sources/status` | Fraîcheur par source (`age_s`, `etat` ok/retard/panne), état de persistance, snapshots |
 | `GET/POST /api/v2/alertes` | État et activation/désactivation des alertes pour l’utilisateur Telegram authentifié |
 
@@ -48,7 +46,7 @@ Toutes les routes v2 passent par les middlewares `rateLimit.js` et `auth.js`. Au
 
 ## Interface
 
-- `site/` : ES modules sans framework ni build. `api.js` (appels v2 + session Telegram), `state.js`, `views/{ecarts,matchs,bilan,laboratoire}.js`, `ui/{sheet,toast,format}.js`, `app.js`.
+- `site/` : ES modules sans framework ni build. `api.js` (appels v2 + session Telegram), `state.js`, `views/{ecarts,matchs,bilan,labV2}.js`, `ui/{sheet,toast,format}.js`, `app.js`. L'ancien Laboratoire a été supprimé ; le Lab v2 est la seule surface de laboratoire.
 - `site-legacy/` : ancienne interface servie sous `/legacy` derrière `ADMIN_PASSCODE` (Basic auth ou session admin). Les routes `/api/*` historiques restent disponibles et marquées dépréciées.
 - États obligatoires sur chaque écran : chargement (squelette), erreur réseau (bouton Réessayer), aucun résultat, source en retard (⚠ > 10 min), source en panne (bandeau).
 - Thème clair/sombre via `prefers-color-scheme` et `themeParams` Telegram, jetons CSS, cibles tactiles natives, `aria-label`, focus visible, `safe-area-inset-*`.

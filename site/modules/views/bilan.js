@@ -23,6 +23,5 @@ export function renderBilan() {
     <div class="sm">Sur ${int(roi.roi_n)} écarts nets valorisés, mise fixe 1 u, hors frais. ${esc(roi.avertissement || '')}</div></div>
   <div class="cd" style="padding:4px 14px"><div class="mt" style="padding-top:10px">Derniers résultats</div>
     ${(b.derniers_resultats || []).map((r) => `<div class="rw"><div><b>${esc(r.match)}</b><div class="sm">${esc(r.issue)} · ${esc(r.score || '—')}</div></div><span class="tag ${r.resultat === 'Confirmé' ? 'ok' : r.resultat === 'Infirmé' ? 'ng' : 'ac'}">${esc(r.resultat || '—')}</span></div>`).join('') || '<p class="sm">Aucun résultat réglé.</p>'}</div>
-  <div class="cd"><div class="mt">Laboratoire</div><div class="sm" style="margin:2px 0 8px">Étudie les 72 signatures avec leur effectif et leur incertitude.</div><button type="button" class="btn sc" data-lab="1">Ouvrir le Laboratoire</button></div>
   ${FOOT}`;
 }

@@ -951,7 +951,7 @@ h1 {
   border-top: 0.5px solid var(--sep);
 }
 
-/* Progress bars inside Lab 72 */
+/* Barres de progression */
 .bar-item {
   padding: 11px 14px;
   position: relative;
@@ -1055,7 +1055,7 @@ h1 {
   margin: 18px 6px 6px;
 }
 
-/* Controls forms (thresholds, Lab comparator) */
+/* Formulaires de contrôle */
 .tg-form-panel {
   background: var(--sec);
   border: 0.5px solid var(--sep);

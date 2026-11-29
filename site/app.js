@@ -6,8 +6,6 @@ import { esc, FOOT } from './modules/ui/format.js';
 import { renderEcarts, renderDetail, markOnboard } from './modules/views/ecarts.js';
 import { renderMatchs, matchList } from './modules/views/matchs.js';
 import { renderBilan } from './modules/views/bilan.js';
-import { renderLaboratoire } from './modules/views/laboratoire.js';
-import { renderConfiguration } from './modules/views/configuration.js';
 import { renderLabV2 } from './modules/views/labV2.js';
 
 let currentDetail = null;
@@ -43,15 +41,13 @@ async function initTelegram() {
 function view() {
   if (state.tab === 'ma') return renderMatchs();
   if (state.tab === 'bi') return renderBilan();
-  if (state.tab === 'lb') return renderLaboratoire();
-  if (state.tab === 'cf') return renderConfiguration();
   if (state.tab === 'lv2') return renderLabV2();
   return renderEcarts();
 }
 
 function render() {
   document.getElementById('app').innerHTML = view();
-  const activeTab = ['lb', 'cf', 'lv2'].includes(state.tab) ? state.originTab : state.tab;
+  const activeTab = state.tab === 'lv2' ? state.originTab : state.tab;
   document.querySelectorAll('#nv button').forEach((b) => {
     b.classList.toggle('on', b.dataset.tab === activeTab);
   });
@@ -71,11 +67,6 @@ async function load() {
       await Promise.all([common, api.matchs(state.query).then((d) => { state.data.ma = d; })]);
     } else if (state.tab === 'bi') {
       await Promise.all([common, api.bilan().then((d) => { state.data.bi = d; })]);
-    } else if (state.tab === 'cf') {
-      await Promise.all([
-        common,
-        api.configuration(state.configCode).then((d) => { state.data.cf = d; }),
-      ]);
     } else if (state.tab === 'lv2') {
       const loaders = {
         general: () => api.labOverview(),
@@ -92,7 +83,7 @@ async function load() {
         (loaders[state.labVue] || loaders.general)().then((d) => { state.data.lv2 = d; }),
       ]);
     } else {
-      await Promise.all([common, api.laboratoire(state.intensity).then((d) => { state.data.lb = d; })]);
+      await common;
     }
   } catch (err) {
     state.error = err?.message || 'Erreur réseau.';
@@ -103,7 +94,7 @@ async function load() {
 }
 
 function go(tab) {
-  if (['lb', 'cf', 'lv2'].includes(tab) && !['lb', 'cf', 'lv2'].includes(state.tab)) {
+  if (tab === 'lv2' && state.tab !== 'lv2') {
     state.originTab = state.tab;
   }
   state.tab = tab;
@@ -184,10 +175,6 @@ document.addEventListener('click', async (e) => {
     state.sort = b.dataset.sort;
     return render();
   }
-  if (b.dataset.intensity) {
-    state.intensity = b.dataset.intensity;
-    return load();
-  }
   if (b.dataset.lv2) {
     state.labVue = b.dataset.lv2;
     return load();
@@ -198,7 +185,6 @@ document.addEventListener('click', async (e) => {
     state.labVue = 'compare';
     return load();
   }
-  if (b.dataset.lab) return go('lb');
   if (b.dataset.ob) {
     markOnboard();
     return render();
@@ -239,12 +225,6 @@ document.addEventListener('change', (e) => {
     state.labFiltres[filter] = e.target.value;
     return load();
   }
-  if (e.target.id !== 'config-select') return;
-  const code = e.target.value;
-  if (!code) return;
-  state.configCode = code;
-  state.data.cf = null;
-  go('cf');
 });
 
 document.addEventListener('input', (e) => {

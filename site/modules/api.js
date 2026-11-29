@@ -68,8 +68,6 @@ export const api = {
   ecart: (id) => request(`/ecarts/${encodeURIComponent(id)}`),
   matchs: (q = '') => request(`/matchs?q=${encodeURIComponent(q)}`),
   bilan: () => request('/bilan'),
-  laboratoire: (intensity = 'all') => request(`/laboratoire?intensity=${encodeURIComponent(intensity)}`),
-  configuration: (code) => request(`/laboratoire/configuration?code=${encodeURIComponent(code)}`),
   sources: () => request('/sources/status'),
   alertes: () => request('/alertes'),
   setAlertes: (actif, chatId = null) =>
@@ -78,7 +76,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ actif, chat_id: chatId }),
     }),
-  // Laboratoire v2 — API-Football complémentaire.
+  // Laboratoire v2 — TheRundown (source unique).
   labOverview: () => requestLab('/overview'),
   labConfigurations: (params = {}) => requestLab(`/configurations?${new URLSearchParams(params)}`),
   labPerformance: (params = {}) => requestLab(`/performance?${new URLSearchParams(params)}`),

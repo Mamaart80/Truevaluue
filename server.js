@@ -57,10 +57,8 @@ import * as th from './src/thresholds.js';
 
 import {
   buildBilan,
-  buildConfigurationDetail,
   buildEcarts,
   buildEcartDetail,
-  buildLaboratoire,
   buildMatchs,
   buildSourcesStatus,
   recordGapSnapshots,
@@ -1359,47 +1357,6 @@ export function createApp(sourcesOrCfg = null) {
     } catch (err) {
       console.error('Erreur /api/v2/bilan:', err);
       return sendError(req, res, 502, 'Bilan momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/v2/laboratoire', async (req, res) => {
-    try {
-      const configurations = await v2Configurations();
-      const report = calibration.report({ limit: 5000, minN: cfg.calibrationMinN });
-      return sendJson(
-        req,
-        res,
-        200,
-        buildLaboratoire({
-          configurations,
-          calibrationReport: report,
-          intensity: req.query?.intensity,
-          minSample: cfg.calibrationMinN,
-          observations_tronquees: report.summary?.total_observations > report.observations.length,
-        })
-      );
-    } catch (err) {
-      console.error('Erreur /api/v2/laboratoire:', err);
-      return sendError(req, res, 502, 'Laboratoire momentanément indisponible.');
-    }
-  });
-
-  // Fiche d'une configuration, ouverte depuis le sélecteur du Laboratoire.
-  app.get('/api/v2/laboratoire/configuration', async (req, res) => {
-    try {
-      const configurations = await v2Configurations();
-      const report = calibration.report({ limit: 5000, minN: cfg.calibrationMinN });
-      const detail = buildConfigurationDetail({
-        code: req.query?.code,
-        configurations,
-        calibrationReport: report,
-        minSample: cfg.calibrationMinN,
-      });
-      if (!detail) return sendError(req, res, 404, 'Configuration introuvable.');
-      return sendJson(req, res, 200, detail);
-    } catch (err) {
-      console.error('Erreur /api/v2/laboratoire/configuration:', err);
-      return sendError(req, res, 502, 'Configuration momentanément indisponible.');
     }
   });
 

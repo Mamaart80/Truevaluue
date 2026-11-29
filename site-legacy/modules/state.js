@@ -9,8 +9,6 @@ export const STORAGE_KEYS = {
   SIG_SORT_DIR: 'truevalue_sig_sort_dir_v2',
   RES_SORT: 'truevalue_res_sort_v2',
   RES_SORT_DIR: 'truevalue_res_sort_dir_v2',
-  LAB_SORT: 'truevalue_lab_sort_v2',
-  LAB_SORT_DIR: 'truevalue_lab_sort_dir_v2',
 };
 
 export const TABS = [
@@ -28,11 +26,6 @@ export const TABS = [
     id: 'res',
     label: 'Résultats',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/></svg>',
-  },
-  {
-    id: 'lab',
-    label: 'Configs 72',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
   },
 ];
 
@@ -115,19 +108,6 @@ export const state = {
   resSortDir: loadStored(STORAGE_KEYS.RES_SORT_DIR, 'desc'),
   resQuery: '',
   resLimit: 40,
-
-  // Lab 72 / Configurations
-  labView: 'overview',
-  labQuery: '',
-  labConcFilter: 'all',
-  labSort: loadStored(STORAGE_KEYS.LAB_SORT, 'interest'),
-  labSortDir: loadStored(STORAGE_KEYS.LAB_SORT_DIR, 'desc'),
-  labShowAll72: false,
-  labShowThresholds: false,
-  labThresholds: {},
-  labSigA: '',
-  labSigB: '',
-  labLimit: 30,
 
   // Cache API
   cmpData: null,
