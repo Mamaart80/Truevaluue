@@ -96,7 +96,7 @@ try {
     method: 'POST',
     body: JSON.stringify(commitId ? { commitId } : {}),
   });
-  console.log(`Deploy lancé : ${deploy.id || '(id non renvoyé)'} — commit ${commitId || 'branche ' + branch}`);
+  console.log(`Deploy lancé : ${deploy?.id || '(id non renvoyé)'} — commit ${commitId || 'branche ' + branch}`);
 } catch (error) {
   console.error(error.message);
   if (/403|repository|access|permission/i.test(error.message)) {
