@@ -35,7 +35,7 @@ function header() {
     `<button type="button" class="ch${state.labVue === v ? ' on' : ''}" data-lv2="${v}">${label}</button>`
   ).join('')}</div>
   ${sourceBanner(state.data.sources?.sources)}
-  <div class="sm" style="margin-bottom:10px">Version : <b>${esc(d.version || '—')}</b> · source unique : TheRundown.
+  <div class="sm" style="margin-bottom:10px">Version : <b>${esc(d.version || '—')}</b> · source unique : Flashscore.
     <button type="button" class="ch" data-lv2="general" style="margin-left:6px">Tableau de bord</button></div>`;
 }
 
@@ -55,10 +55,12 @@ function general(d) {
       <div><span class="sm">Signatures complètes</span><b>${int(d.signatures_completes)}</b></div>
       <div><span class="sm">Profils incohérents</span><b>${int(d.profils_incoherents)}</b></div>
       <div><span class="sm">Source</span><b>${src.active ? 'active' : 'inactive'}</b></div>
-      <div><span class="sm">Quota restant</span><b>${int(src.quota?.remaining)}</b></div>
+      <div><span class="sm">Appels API</span><b>${int(src.calls)}</b></div>
       <div><span class="sm">Période</span><b style="font-size:13px">${esc(d.periode?.min || '—')} → ${esc(d.periode?.max || '—')}</b></div>
     </div>
-    ${src.active ? '' : '<div class="bn warn" role="status">Clé API absente : ajoutez THERUNDOWN_API_KEY puis relancez la collecte (admin).</div>'}
+    <div class="sm">Géo ${esc(src.geo || '—')} · délai ${int(src.delayMs)} ms · tous les matchs couvrant les 6 marchés Lab.</div>
+    ${src.active ? '' : '<div class="bn warn" role="status">Collecte désactivée : FLASHSCORE_ENABLED=0. Réactivez-la puis relancez la collecte (admin).</div>'}
+    ${src.blocked ? '<div class="bn warn" role="status">Flashscore a refusé la collecte (403) : reprise automatique après 30 min.</div>' : ''}
   </div>
   <div class="cd"><div class="mt">Explorer les données</div>
     <div class="gr" style="grid-template-columns:repeat(2,minmax(0,1fr))">

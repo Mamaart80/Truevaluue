@@ -1,17 +1,31 @@
-# Laboratoire v2 — TheRundown comme source unique
+# Laboratoire v2 — Flashscore comme source unique
 
-Le Lab v2 n'utilise **que TheRundown**. API-Football n'est plus configuré ni collecté : la route `/api/lab/v2/collect` a été supprimée et les variables `API_FOOTBALL_*` retirées. Arbworld/Polymarket/ESPN restent en place pour les écarts et les alertes du site principal, pas pour le Lab.
+Le Lab v2 n'utilise **que Flashscore** (feed des matchs + GraphQL de cotes).
+API-Football et TheRundown ne sont plus configurés ni collectés : les variables
+`API_FOOTBALL_*` et `THERUNDOWN_*` ont été retirées, la route
+`/api/lab/v2/collect` reste supprimée et la collecte TheRundown a été remplacée
+par `/api/lab/v2/collect-flashscore`. Arbworld/Polymarket/ESPN restent en place
+pour les écarts et les alertes du site principal, pas pour le Lab.
+
+L'apport par rapport à TheRundown : **le BTTS est enfin disponible**, sur
+`FULL_TIME`, en plus du 1X2, du résultat mi-temps et de l'Over/Under 1,5 / 2,5 /
+3,5. Les quatre blocs de la signature sont donc renseignés quand le match et les
+bookmakers le permettent.
 
 ## Modules
 
 | Module | Fichier | Rôle |
 |---|---|---|
-| Data Hub | `src/theRundown.js` | Collecte quotidienne (events, scores, cotes), quota `X-Datapoints-*`, normalisation 1X2 / mi-temps / Over-Under. |
+| Data Hub | `src/flashscore.js` | Feed de la date (`x-fsign`), cotes par match (GraphQL `_hash=oce`), agrégation des bookmakers en une cote par issue, score mi-temps, throttling et disjoncteur anti-ban. |
 | Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
 | API | `server.js` (`/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
 | UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues reliées, recherche locale et fiches détail. |
 
-Le stockage persistant ajoute deux fichiers dans Cloudflare KV : `lab-observations.json` et `lab-meta.json`. Chaque observation porte `source: 'therundown'` et la méta porte `collectedFrom: 'therundown'`. Les valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est inventée.
+Le stockage persistant ajoute deux fichiers dans Cloudflare KV :
+`lab-observations.json` et `lab-meta.json`. Chaque observation porte
+`source: 'flashscore'` et la méta porte `collectedFrom: 'flashscore'`. Les
+valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est
+inventée.
 
 ## Navigation et interactivité
 
@@ -23,68 +37,178 @@ L'UI est un tableau de bord navigable, pas une suite d'écrans isolés :
 - la recherche locale filtre la liste affichée sans recharger les données, et les filtres restent actifs pendant la navigation ;
 - le comparateur gère une sélection de 6 codes max avec retrait individuel.
 
-Les réponses `/api/lab/v2/convergences`, `contradictions` et `movements` exposent `code` pour permettre ce lien vers la configuration correspondante.
+Les réponses `/api/lab/v2/convergences`, `contradictions` et `movements`
+exposent `code` pour permettre ce lien vers la configuration correspondante.
 
 ## Variables d'environnement
 
 ```env
-THERUNDOWN_API_KEY=          # obligatoire pour la collecte
-THERUNDOWN_URL=https://therundown.io
-THERUNDOWN_AFFILIATES=3,19,23
-THERUNDOWN_MARKETS=1,3,4
-THERUNDOWN_SPORTS=10,11,12,13,14,15,16,17,18,19,33,34
+FLASHSCORE_ENABLED=1
+FLASHSCORE_GEO=FR
+FLASHSCORE_DELAY_MS=1500
+FLASHSCORE_FETCH_HALF_TIME=1
 LAB_MARGIN_METHOD=proportional
 LAB_BALANCED_THRESHOLD_PP=4
 LAB_MIN_SIGNATURE_N=100
 LAB_MIN_LEAGUE_N=20
-LAB_BACKFILL_DAYS=7
+LAB_BACKFILL_DAYS=3
+LAB_BATCH_SIZE=20
 ```
 
-Ne pas committer ces valeurs : `.env` reste gitignoré. Sur Render, renseigner `THERUNDOWN_API_KEY` dans le dashboard (déclaré en `sync: false` dans `render.yaml`).
+Variables facultatives de diagnostic : `FLASHSCORE_FEED_HOST`,
+`FLASHSCORE_ODDS_URL`, `FLASHSCORE_FSIGN`, `FLASHSCORE_ODDS_HASH`,
+`FLASHSCORE_SUBDIVISION`, `FLASHSCORE_UA`. Ne pas committer ces valeurs : `.env`
+reste gitignoré. Aucune clé n'est nécessaire sur Render.
 
-## TheRundown
+## Flashscore
 
-- Clé : `THERUNDOWN_API_KEY`, envoyée dans l'en-tête `X-TheRundown-Key`.
-- Plan gratuit : **20 000 points/jour**, 3 bookmakers, délai d'environ 5 min, sans carte bancaire.
-- Sports soccer par défaut : `10,11,12,13,14,15,16,17,18,19,33,34` (MLS, EPL, Ligue 1, Bundesliga, Liga, Serie A, UCL, UEL, FIFA, J-League, UEFA EL, Liga MX). `33` ne renvoie pas d'événements mais reste catalogué.
-- Marchés : `1` = 1X2 (domicile/nul/extérieur), `4` = résultat première mi-temps, `3` = Over/Under (lignes 1,5 / 2,5 / 3,5).
-- **BTTS n'est pas publié** dans les marchés documentés : le bloc reste `?`, jamais inventé.
-- Collecte : `POST /api/lab/v2/collect-rundown` (admin) avec `{"date":"YYYY-MM-DD"}`.
-- `/api/lab/v2/overview` expose `source` (alias `source_rundown`) avec `active`, `quota` et `sports`.
-- Le quota est mesuré via les en-têtes `X-Datapoints-*` renvoyés par l'API.
+### Endpoints
 
-La collecte est idempotente par `(fixtureId, date)` : relancer la même date écrase les observations correspondantes sans doubler le total.
+| Endpoint | Contenu |
+|---|---|
+| `GET {FLASHSCORE_FEED_HOST}/f_1_{offset}_3_en_1` | Matchs de la date (`offset` en jours, 0 = aujourd'hui), en-tête `x-fsign`. |
+| `GET {FLASHSCORE_FEED_HOST}/df_sui_1_{id}` | Résumé du match ; `AC÷1st Half¬IG÷x¬IH÷y` donne le score à la mi-temps. |
+| `GET {FLASHSCORE_ODDS_URL}?_hash=oce&eventId={id}&projectId=2&geoIpCode={pays}&geoIpSubdivisionCode={sub}` | Toutes les cotes de tous les bookmakers du pays. |
+
+Les cinq paramètres du GraphQL sont obligatoires. `geoIpCode=FR` renvoie les
+huit opérateurs ANJ (Betclic.fr, Winamax, Unibet.fr, Pmu, Betsson.fr,
+Bet365.fr, bwin.fr, NetBet.fr). Un `_hash` retiré renvoie `404 Query not
+stored` : c'est le point de fragilité principal.
+
+### Marchés collectés
+
+| Marché Lab | Source Flashscore |
+|---|---|
+| `1x2` | `HOME_DRAW_AWAY` / `FULL_TIME` |
+| `half-time` | `HOME_DRAW_AWAY` / `FIRST_HALF` |
+| `btts` | `BOTH_TEAMS_TO_SCORE` / `FULL_TIME` |
+| `over-under-1-5` | `OVER_UNDER` / `FULL_TIME`, ligne 1,5 |
+| `over-under-2-5` | `OVER_UNDER` / `FULL_TIME`, ligne 2,5 |
+| `over-under-3-5` | `OVER_UNDER` / `FULL_TIME`, ligne 3,5 |
+
+Un match n'est retenu que si **les six marchés ci-dessus** sont tous présents
+après agrégation : le Lab ne stocke pas de signature partielle. Les autres
+matchs sont comptés dans `ignores` dans le rapport de collecte.
+
+Flashscore publie aussi double chance, draw no bet, handicaps asiatique et
+européen, score exact, pair/impair et mi-temps/fin de match. Ces marchés ne sont
+pas encore stockés : le moteur de signature n'en consomme aucun, les ajouter
+serait une extension du contrat, pas un simple changement de source.
+
+### De plusieurs bookmakers à une cote par issue
+
+Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
+
+- chaque issue porte `odds` (toutes les cotes réelles), `consensusOdds` (la
+  médiane) et `oddsByBookmaker` (le détail nominatif) ;
+- `buildLabObservation` normalise et calcule la cote de clôture sur
+  `consensusOdds` ; la concordance inter-bookmakers continue de lire
+  `oddsByBookmaker` ;
+- un marché n'est créé que si **toutes** ses issues sont couvertes par au moins
+  un bookmaker. Sinon il reste absent, jamais complété artificiellement.
+
+### Score et idempotence
+
+- Le score final vient du feed (`AG`/`AH`, uniquement quand `AB=3`).
+- Le score mi-temps exige un appel `df_sui_1_{id}` par match terminé, fait
+  seulement si la cote mi-temps existe. Un échec laisse `homeHt`/`awayHt` à
+  `null` : le bloc `half-time` reste alors sans résultat, sans invention.
+- La collecte est idempotente par `(fixtureId, date)` : relancer la même date
+  écrase les observations correspondantes sans doubler le total.
+
+## Débit, rate limit et protection de l'IP
+
+C'est le point le plus sensible : Flashscore n'est pas une API publique.
+
+- **Appels séquentiels** : jamais de parallélisme.
+- **Rythme irrégulier** : le délai tiré avant chaque appel vaut entre 0,8× et
+  1,5× `FLASHSCORE_DELAY_MS` (1,5 s par défaut), et l'ordre des matchs d'un lot
+  est mélangé. Rien ne dessine un intervalle fixe, ni l'ordre du feed.
+- **Collecte par lots** : chaque passage ne tente qu'un lot de matchs par date
+  (taille tirée entre 0,6× et 1,4× `LAB_BATCH_SIZE`, 20 par défaut). Une
+  journée se répartit ainsi sur plusieurs passages de cron, étalée dans la
+  journée, au lieu d'un bloc de plusieurs centaines d'appels.
+- **Aucun plafond de compétitions ni de matchs** : tous les matchs à venir ou
+  terminés du feed sont tentés. Un match à venir coûte 1 appel (cotes), un match
+  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent les six marchés Lab sont
+  stockés.
+- **Durée** : une journée complète peut représenter plusieurs centaines de
+  matchs. Découpée en lots d'environ 20 matchs, elle s'étale sur la journée au
+  fil des crons (10 min) plutôt que sur un bloc continu de 20 à 40 minutes.
+- **429** : respect de `Retry-After`, sinon backoff exponentiel, deux tentatives
+  maximum.
+- **5xx** : même backoff, deux tentatives.
+- **403** : disjoncteur de 30 minutes. Toute collecte est refusée pendant ce
+  délai et la date n'est **pas** marquée comme collectée.
+- **Verrou d'exécution** : le cron et la route admin ne peuvent pas lancer deux
+  collectes en parallèle.
+- **Journal** : `source.calls`, `source.lastStatus`, `source.blockedUntil` sont
+  exposés par `/api/lab/v2/overview` et par les rapports de collecte.
 
 ## Collecte automatique et rattrapage
 
-Le Worker Cloudflare appelle `POST /api/cron/sync` toutes les 10 minutes. Cette route appelle maintenant `runLabCollection()` **avant** le flush KV :
+Le Worker Cloudflare appelle `POST /api/cron/sync` toutes les 10 minutes. Cette
+route appelle `runLabCollection()` **avant** le flush KV :
 
-- elle collecte le jour courant si `lab-meta.json` ne contient pas encore cette date ;
-- elle rattrape les jours manquants sur une fenêtre glissante de `LAB_BACKFILL_DAYS` jours (7 par défaut, 0–30) ;
-- elle enregistre `collectedDays` dans la méta pour éviter de recolliger les mêmes dates à chaque passage du cron ;
+- elle prélève **un lot du jour courant** à chaque passage (matchs à venir comme
+  terminés) et, s'il reste un jour passé incomplet, **un lot du plus ancien**
+  jour manquant sur la fenêtre `LAB_BACKFILL_DAYS` (3 par défaut, 0–30) ;
+- le jour courant n'est jamais marqué comme fait : il est repris depuis le
+  début du feed à chaque passage, ce qui rafraîchit les cotes des matchs à
+  venir et complète les scores une fois les matchs terminés ;
+- `labProgress` mémorise l'offset atteint pour chaque date partiellement
+  collectée ; une fois la date parcourue en entier, l'offset est oublié et le
+  jour courant repart de zéro au passage suivant ;
+- `collectedDays` ne reçoit qu'une date **passée et entièrement parcourue** ;
+- une collecte interrompue par un 403 n'ajoute pas la date à `collectedDays` :
+  le passage suivant la reprend après le disjoncteur ;
 - le flush Cloudflare KV qui suit rend les observations persistées immédiatement.
 
-Le garde-fou est basé sur les dates UTC. Une collecte manuelle avec `collect-rundown` met aussi à jour `collectedDays`, donc le cron ne reprend pas la même date.
+Le garde-fou est basé sur les dates UTC. Une collecte manuelle d'une date passée
+la marque terminée si elle a été parcourue en entier ; une collecte manuelle du
+jour courant ne la retire jamais de la file.
 
 ## Déclenchement manuel de la collecte
 
 ```bash
 # 1. Se connecter comme admin (POST /api/auth/admin/login avec le passcode)
-# 2. POST /api/lab/v2/collect-rundown  Authorization: Bearer <token>
+# 2. POST /api/lab/v2/collect-flashscore  Authorization: Bearer <token>
 #    {"date":"2026-11-29"}
 ```
 
-La route `/api/lab/v2/collect` (API-Football) et `/api/lab/v2/egress-ip` (proxy dédié) ont été retirées.
+La réponse expose `evenements`, `observations`, `ignores`, `appels`, `warnings`
+et `blocked`. Un 409 signifie qu'une collecte est déjà en cours, un 503 que
+`FLASHSCORE_ENABLED=0`.
 
 ## Limites assumées en Phase 1
 
-- Un snapshot par jour : l'axe variation est **ouverture → clôture**, jamais une trajectoire horaire.
-- Les signatures ne sont affichées avec statistiques qu'au-dessus de `LAB_MIN_SIGNATURE_N` (100 par défaut).
-- Les cellules marché × ligue sous `LAB_MIN_LEAGUE_N` (20) sont marquées « échantillon insuffisant » ; entre 20 et 100, « fiabilité faible ».
-- Les comparaisons de ligues utilisent une correction FDR et le nombre de tests explorés est affiché.
-- Le ROI est indicatif uniquement (cotes de clôture, pas de cote réellement obtenue).
-- L'intensité reste globale en v1 ; la segmentation par ligue n'est adoptée que si elle prouve un gain.
+- Un snapshot par date : l'axe variation est **ouverture → clôture**, jamais une
+  trajectoire horaire. Flashscore fournit `opening` et `value`, mais le stockage
+  actuel ne conserve qu'un point par jour.
+- Une seule cote agrégée par issue (médiane) : le détail par bookmaker reste
+  disponible dans `oddsByBookmaker` mais n'entre pas dans la cote de clôture.
+- Les signatures ne sont affichées avec statistiques qu'au-dessus de
+  `LAB_MIN_SIGNATURE_N` (100 par défaut).
+- Les cellules marché × ligue sous `LAB_MIN_LEAGUE_N` (20) sont marquées
+  « échantillon insuffisant » ; entre 20 et 100, « fiabilité faible ».
+- Les comparaisons de ligues utilisent une correction FDR et le nombre de tests
+  explorés est affiché.
+- Le ROI est indicatif uniquement (cotes de clôture, pas de cote réellement
+  obtenue).
+- Une journée complète peut durer 20–40 min : la collecte est assemblée en
+  mémoire et persistée à la fin. Un redémarrage du process pendant ce temps perd
+  le travail en cours ; la date n'est pas marquée collectée et sera reprise.
+- Sans plafond de matchs, `lab-observations.json` croît d'environ 1 Mo par jour
+  collecté. La valeur Cloudflare KV est limitée à 25 Mio : prévoir une purge ou
+  un archivage avant saturation.
+- **Source fragile** : requête persistée non documentée (`_hash`), CGU Flashscore
+  interdisant l'extraction automatisée. La collecte est donc lente, espacée et
+  interruptible ; elle doit rester une brique d'analyse interne, pas un service
+  public de redistribution des cotes.
 
 ## Tests
 
-`npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence des profils, Wilson/FDR/shrinkage, métriques, ROI), le client TheRundown (quota, sentinelles, collecte), les routes et la protection admin.
+`npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence
+des profils, Wilson/FDR/shrinkage, métriques, ROI), le client Flashscore
+(parseur de feed, score mi-temps, complétude des six marchés, agrégation,
+collecte sans plafond, 429/403, cote rejetée), les routes et la protection admin.

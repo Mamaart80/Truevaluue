@@ -11,7 +11,9 @@
     "build": "node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js site/modules/views/*.js site/modules/ui/*.js site-legacy/*.js site-legacy/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js site/modules/views/*.js site/modules/ui/*.js site-legacy/*.js site-legacy/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "test": "node --test",
-    "render:relink": "node scripts/render-relink.mjs"
+    "render:relink": "node scripts/render-relink.mjs",
+    "probe:sofascore": "node scripts/sofascore-probe.mjs",
+    "probe:flashscore": "node scripts/flashscore-probe.mjs"
   },
   "engines": {
     "node": ">=22.13.0"

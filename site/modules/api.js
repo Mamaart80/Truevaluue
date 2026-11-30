@@ -76,7 +76,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ actif, chat_id: chatId }),
     }),
-  // Laboratoire v2 — TheRundown (source unique).
+  // Laboratoire v2 — Flashscore (source unique).
   labOverview: () => requestLab('/overview'),
   labConfigurations: (params = {}) => requestLab(`/configurations?${new URLSearchParams(params)}`),
   labPerformance: (params = {}) => requestLab(`/performance?${new URLSearchParams(params)}`),

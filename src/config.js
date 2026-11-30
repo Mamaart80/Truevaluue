@@ -85,19 +85,28 @@ export function loadConfig() {
     polymarketUrl: env('POLYMARKET_URL') || 'https://gamma-api.polymarket.com',
   // Disponibilité légale variable selon les pays : permet de retirer les liens PM.
   showPmLinks: env('SHOW_PM_LINKS') !== '0',
-  // Laboratoire v2 — TheRundown (source unique, plan gratuit, sans IP dédiée).
-  theRundownKey: env('THERUNDOWN_API_KEY'),
-  theRundownUrl: env('THERUNDOWN_URL') || 'https://therundown.io',
-  theRundownAffiliates: env('THERUNDOWN_AFFILIATES') || '3,19,23',
-  theRundownMarkets: env('THERUNDOWN_MARKETS') || '1,3,4',
-  // Soccer TheRundown : 10 MLS, 11-17 ligues européennes/EURO, 18 FIFA,
-  // 19 J-League, 33 UEFA EL (sans événements), 34 Liga MX.
-  theRundownSports: (env('THERUNDOWN_SPORTS') || '10,11,12,13,14,15,16,17,18,19,33,34')
-    .split(',').map((x) => Number.parseInt(x.trim(), 10)).filter(Number.isFinite),
+  // Laboratoire v2 — Flashscore (feed x-fsign + GraphQL de cotes).
+  // Aucune clé : l'accès repose sur un en-tête statique et une géo donnée.
+  flashscoreEnabled: env('FLASHSCORE_ENABLED') !== '0',
+  flashscoreFeedHost:
+    env('FLASHSCORE_FEED_HOST') || 'https://local-global.flashscore.ninja/2/x/feed',
+  flashscoreOddsUrl: env('FLASHSCORE_ODDS_URL') || 'https://global.ds.lsapp.eu/odds/pq_graphql',
+  flashscoreFsign: env('FLASHSCORE_FSIGN'),
+  flashscoreOddsHash: env('FLASHSCORE_ODDS_HASH'),
+  flashscoreGeo: env('FLASHSCORE_GEO') || 'FR',
+  flashscoreSubdivision: env('FLASHSCORE_SUBDIVISION'),
+  flashscoreUserAgent: env('FLASHSCORE_UA'),
+  // Espacement des appels : seul garde-fou de débit, il n'y a plus de plafond
+  // de compétitions ni de matchs.
+  flashscoreDelayMs: envInt('FLASHSCORE_DELAY_MS', 1500),
+  flashscoreFetchHalfTime: env('FLASHSCORE_FETCH_HALF_TIME') !== '0',
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
   labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
-  labBackfillDays: envInt('LAB_BACKFILL_DAYS', 7),
+  labBackfillDays: envInt('LAB_BACKFILL_DAYS', 3),
+  // Taille moyenne d'un lot de collecte par passage de cron. Le client tire
+  // ensuite entre 0,6× et 1,4× pour que le débit reste irrégulier.
+  labBatchSize: envInt('LAB_BATCH_SIZE', 20),
   };
 }

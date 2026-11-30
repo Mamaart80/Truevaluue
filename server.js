@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import express from 'express';
 
 import { mapWithConcurrency } from './src/async.js';
-import { createTheRundownClient } from './src/theRundown.js';
+import { createFlashscoreClient } from './src/flashscore.js';
 import {
   balancedFlag,
   catalogue72,
@@ -241,7 +241,7 @@ export function createApp(sourcesOrCfg = null) {
     });
   sources.gapStore = gapStore;
 
-  // Laboratoire v2 : moteurs purs + Data Hub TheRundown (source unique).
+  // Laboratoire v2 : moteurs purs + Data Hub Flashscore (source unique).
   const labOptions = optionsWith({
     marginMethod: cfg.labMarginMethod,
     balancedThresholdPp: cfg.labBalancedThresholdPp,
@@ -256,8 +256,11 @@ export function createApp(sourcesOrCfg = null) {
     meta: readJsonFile(path.join(labDir, 'lab-meta.json'), { version: configurationVersion(labOptions) }),
   };
   sources.labStore = labStore;
+  // Empêche deux collectes simultanées (cron + route admin) : le débit est
+  // volontairement faible pour ne pas faire bannir l'IP par Flashscore.
+  let labRunInProgress = false;
   sources.lab = sources.lab || {
-    rundown: createTheRundownClient({ cfg, dataDir: labDir }),
+    flashscore: createFlashscoreClient({ cfg }),
     options: labOptions,
     version: configurationVersion(labOptions),
   };
@@ -313,8 +316,8 @@ export function createApp(sourcesOrCfg = null) {
     }
     if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
     const alertes = await runAlertTick();
-    // Collecte Lab v2 / TheRundown : le cron externe passe toutes les 10 min,
-    // mais le garde-fou `lastCollect` limite la collecte à une fois par jour.
+    // Collecte Lab v2 / Flashscore : le cron externe passe toutes les 10 min,
+    // mais le garde-fou `collectedDays` limite la collecte à une fois par date.
     let lab = null;
     try {
       lab = (await sources.runLabCollection?.()) || null;
@@ -1441,7 +1444,11 @@ export function createApp(sourcesOrCfg = null) {
           outcome,
           isFavorite: true,
           intensity: obs.intensity || null,
-          closingOdds: Number.isFinite(fav.odds?.[0]) ? fav.odds[0] : null,
+          closingOdds: Number.isFinite(fav.consensusOdds)
+            ? fav.consensusOdds
+            : Number.isFinite(fav.odds?.[0])
+            ? fav.odds[0]
+            : null,
         });
       }
     }
@@ -1455,12 +1462,12 @@ export function createApp(sourcesOrCfg = null) {
     labStore.meta = meta;
   };
 
-  const buildLabObservation = (odds, fixturesById, resultsById, options, source = 'therundown') => {
+  const buildLabObservation = (odds, fixturesById, resultsById, options, source = 'flashscore') => {
     const fixture = fixturesById.get(odds.fixtureId) || {};
     const result = resultsById.get(odds.fixtureId) || {};
     const markets = {};
     for (const [key, sides] of Object.entries(odds.markets || {})) {
-      const normalized = normalizeOdds(sides.map((s) => s.odds?.[0]), options);
+      const normalized = normalizeOdds(sides.map((s) => s.consensusOdds ?? s.odds?.[0]), options);
       markets[key] = sides.map((s, i) => ({
         label: s.label,
         odds: s.odds,
@@ -1553,69 +1560,134 @@ export function createApp(sourcesOrCfg = null) {
     return days;
   };
 
-  const collectLabDate = async (date) => {
-    const report = await sources.lab.rundown.collectDaily(date);
+  // Avancement des jours collectés par lots : `{ date: { offset, total } }`.
+  // Le jour courant reste volontairement toujours repris depuis le début.
+  const labProgress = () => {
+    const raw = labStore.meta?.labProgress;
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  };
+
+  const labOffsetFor = (date) => {
+    const entry = labProgress()[date];
+    const value = Number(entry?.offset);
+    return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+  };
+
+  // Taille de lot tirée autour de LAB_BATCH_SIZE : le débit ne dessine pas de
+  // motif régulier et une journée se répartit sur plusieurs passages de cron.
+  const labBatchSize = () => {
+    const configured = Number(cfg.labBatchSize);
+    const base = Number.isFinite(configured) ? Math.max(1, Math.min(200, Math.trunc(configured))) : 20;
+    return Math.max(1, Math.round(base * (0.6 + Math.random() * 0.8)));
+  };
+
+  const collectLabDate = async (date, { offset = 0, limit = 0 } = {}) => {
+    const report = await sources.lab.flashscore.collectDaily(date, { offset, limit });
     const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
     const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
-    const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'therundown'));
+    const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
     const merged = [...(labStore.observations || [])];
     for (const obs of built) {
       const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
       if (idx >= 0) merged[idx] = obs;
       else merged.push(obs);
     }
+    const today = new Date().toISOString().slice(0, 10);
+    // Un client sans pagination renvoie `complete: true` par défaut.
+    const complete = report.complete !== false;
+    const total = Number.isFinite(Number(report.total)) ? Number(report.total) : null;
+    const nextOffset = Number.isFinite(Number(report.nextOffset)) ? Math.trunc(Number(report.nextOffset)) : 0;
+    const progress = { ...labProgress() };
+    if (complete) delete progress[date];
+    else progress[date] = { offset: nextOffset, total, updatedAt: new Date().toISOString() };
+
     const collectedDays = [...labCollectedDays()];
-    if (!collectedDays.includes(date)) collectedDays.push(date);
-    collectedDays.sort();
+    // Une date passée n'est marquée terminée qu'une fois tous ses lots passés ;
+    // une collecte interrompue par un 403 reste à refaire. Le jour courant ne
+    // sort jamais de la file : il est repris à chaque passage pour rafraîchir
+    // les cotes et compléter les scores une fois les matchs terminés.
+    if (!report.blocked && complete && date < today && !collectedDays.includes(date)) {
+      collectedDays.push(date);
+      collectedDays.sort();
+    }
     labPersist(merged, {
       ...labStore.meta,
       version: sources.lab.version,
-      lastCollect: collectedDays.at(-1) || date,
+      lastCollect: report.blocked
+        ? labStore.meta?.lastCollect || null
+        : collectedDays.at(-1) || date,
       collectedDays,
-      collectedFrom: 'therundown',
+      labProgress: progress,
+      collectedFrom: 'flashscore',
       collectedAt: new Date().toISOString(),
-      quota: report.quota,
+      calls: report.calls,
+      blocked: report.blocked,
     });
     return { report, built, merged };
   };
 
   // Collecte quotidienne + rattrapage, appelée par /api/cron/sync.
-  // Le cron externe passe toutes les 10 min, mais `collectedDays` limite à une passe/jour.
+  // Chaque passage prélève un lot du jour courant (matchs à venir comme
+  // terminés) et, s'il reste un jour passé incomplet, un lot du plus ancien :
+  // la charge s'étale sur la journée au lieu d'épuiser le feed d'un coup.
   sources.runLabCollection = async () => {
-    if (!sources.lab.rundown?.enabled) return { skipped: 'THERUNDOWN_API_KEY non configurée' };
-    const configured = Number(cfg.labBackfillDays);
-    const windowDays = Number.isFinite(configured) ? Math.max(0, Math.min(30, configured)) : 7;
-    const collected = labCollectedDays();
-    const nowMs = Date.now();
-    const dates = [];
-    for (let i = windowDays - 1; i >= 0; i -= 1) {
-      const d = new Date(nowMs - i * 86400000).toISOString().slice(0, 10);
-      if (!collected.has(d)) dates.push(d);
-    }
-    if (!dates.length) {
-      return { skipped: 'déjà à jour', lastCollect: labStore.meta?.lastCollect || null };
-    }
-    const results = [];
-    for (const date of dates) {
-      try {
-        const { report, built, merged } = await collectLabDate(date);
-        results.push({
-          date,
-          evenements: report.events,
-          observations: built.length,
-          total: merged.length,
-          appels: report.calls,
-          warnings: report.warnings,
-        });
-      } catch (err) {
-        results.push({ date, error: err?.message || String(err) });
+    const client = sources.lab.flashscore;
+    if (!client?.enabled) return { skipped: 'Flashscore désactivé (FLASHSCORE_ENABLED=0)' };
+    if (labRunInProgress) return { skipped: 'collecte déjà en cours' };
+    labRunInProgress = true;
+    try {
+      const configured = Number(cfg.labBackfillDays);
+      const windowDays = Number.isFinite(configured) ? Math.max(0, Math.min(30, configured)) : 3;
+      const collected = labCollectedDays();
+      const nowMs = Date.now();
+      const today = new Date(nowMs).toISOString().slice(0, 10);
+      const missing = [];
+      // Du plus ancien au plus récent : les matchs les plus vieux sont les seuls
+      // dont la cote de clôture et le score mi-temps sont déjà définitifs.
+      for (let i = windowDays; i >= 1; i -= 1) {
+        const d = new Date(nowMs - i * 86400000).toISOString().slice(0, 10);
+        if (d !== today && !collected.has(d)) missing.push(d);
       }
+      const batch = labBatchSize();
+      const targets = missing.length ? [missing[0], today] : [today];
+      const results = [];
+      for (const date of targets) {
+        if (client.blocked?.()) {
+          results.push({ date, error: 'collecte suspendue après un 403' });
+          break;
+        }
+        try {
+          const { report, built, merged } = await collectLabDate(date, {
+            offset: labOffsetFor(date),
+            limit: batch,
+          });
+          results.push({
+            date,
+            evenements: report.events,
+            observations: built.length,
+            ignores: report.skipped,
+            total: merged.length,
+            appels: report.calls,
+            matchs: report.total ?? null,
+            suite: report.complete === false ? report.nextOffset : null,
+            termine: report.complete !== false,
+            warnings: report.warnings,
+            blocked: report.blocked,
+          });
+          if (report.blocked) break;
+        } catch (err) {
+          results.push({ date, error: err?.message || String(err) });
+          if (client.blocked?.()) break;
+        }
+      }
+      return {
+        dates: results,
+        lastCollect: labStore.meta?.lastCollect || null,
+        status: client.status?.() || null,
+      };
+    } finally {
+      labRunInProgress = false;
     }
-    return {
-      dates: results,
-      lastCollect: labStore.meta?.lastCollect || null,
-      quota: sources.lab.rundown.quota(),
-    };
   };
 
   app.get('/api/lab/v2/overview', (req, res) => {
@@ -1626,19 +1698,7 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, {
       ok: true,
       version: sources.lab.version,
-      source: {
-        nom: 'therundown',
-        active: Boolean(sources.lab.rundown?.enabled),
-        quota: sources.lab.rundown?.quota?.() || null,
-        sports: sources.lab.rundown?.sports || [],
-      },
-      // Alias conservé pour les anciens appels : même source unique.
-      source_rundown: {
-        nom: 'therundown',
-        active: Boolean(sources.lab.rundown?.enabled),
-        quota: sources.lab.rundown?.quota?.() || null,
-        sports: sources.lab.rundown?.sports || [],
-      },
+      source: sources.lab.flashscore?.status?.() || { nom: 'flashscore', active: false },
       observations: observations.length,
       couverture: coverage,
       signatures_completes: observations.filter((o) => o.signature?.complet).length,
@@ -1815,27 +1875,34 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
   });
 
-  // Collecte TheRundown (plan gratuit, IP partagée acceptée) : source unique du Lab v2.
-  app.post('/api/lab/v2/collect-rundown', requireAdmin, async (req, res) => {
+  // Collecte Flashscore : source unique du Lab v2.
+  app.post('/api/lab/v2/collect-flashscore', requireAdmin, async (req, res) => {
     const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
-    if (!sources.lab.rundown?.enabled) return sendError(req, res, 503, 'THERUNDOWN_API_KEY non configurée.');
+    if (!sources.lab.flashscore?.enabled) {
+      return sendError(req, res, 503, 'Flashscore désactivé (FLASHSCORE_ENABLED=0).');
+    }
+    if (labRunInProgress) return sendError(req, res, 409, 'Collecte déjà en cours.');
+    labRunInProgress = true;
     try {
       const { report, built, merged } = await collectLabDate(date);
       return sendJson(req, res, 200, {
         ok: true,
-        source: 'therundown',
+        source: 'flashscore',
         date,
         evenements: report.events,
         observations: built.length,
+        ignores: report.skipped,
         total: merged.length,
         appels: report.calls,
         warnings: report.warnings,
-        quota: report.quota,
+        blocked: report.blocked,
       });
     } catch (err) {
-      console.error('Collecte TheRundown impossible:', err?.message || err);
+      console.error('Collecte Flashscore impossible:', err?.message || err);
       return sendError(req, res, 502, err?.message || 'Collecte impossible.');
+    } finally {
+      labRunInProgress = false;
     }
   });
 

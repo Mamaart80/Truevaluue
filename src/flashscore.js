@@ -1,0 +1,540 @@
+// Data Hub — Flashscore (feed x-fsign + GraphQL de cotes).
+// Source unique du Laboratoire v2 : 1X2, résultat mi-temps, BTTS et Over/Under.
+//
+// Flashscore n'est pas une API publique : la collecte reste volontairement
+// lente. Les appels sont séquentiels, espacés d'un délai irrégulier autour de
+// `delayMs`, avec retry sur 429/5xx et un disjoncteur de 30 min sur 403 pour ne
+// jamais insister sur une IP déjà refusée. Tous les matchs du feed sont tentés,
+// par lots, et seuls ceux qui couvrent les six marchés Lab sont conservés.
+
+const DEFAULT_FEED_HOST = 'https://local-global.flashscore.ninja/2/x/feed';
+const DEFAULT_ODDS_URL = 'https://global.ds.lsapp.eu/odds/pq_graphql';
+const DEFAULT_FSIGN = 'SW9D1eZo';
+const DEFAULT_ODDS_HASH = 'oce';
+const DEFAULT_PROJECT_ID = 2;
+const DEFAULT_GEO = 'FR';
+const DEFAULT_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+// Marchés que le moteur Lab v2 consomme réellement. Un match n'est retenu que
+// si les six sont présents : sinon sa signature resterait incomplète.
+export const LAB_REQUIRED_MARKETS = Object.freeze([
+  '1x2',
+  'btts',
+  'half-time',
+  'over-under-1-5',
+  'over-under-2-5',
+  'over-under-3-5',
+]);
+
+const MAX_WARNINGS = 50;
+
+const RETRY_BASE_MS = 5_000;
+const BLOCK_MS = 30 * 60_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+
+const round = (v, d = 4) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null;
+
+
+function dayOffset(date, nowMs = Date.now()) {
+  const today = new Date(nowMs);
+  const utcToday = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const target = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(target.getTime())) throw new Error(`date invalide : ${date}`);
+  return Math.round((target.getTime() - utcToday) / 86_400_000);
+}
+
+function decimal(value) {
+  const n = Number.parseFloat(String(value));
+  return Number.isFinite(n) && n > 1 ? n : null;
+}
+
+function toInt(value) {
+  const n = Number.parseInt(String(value), 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Mélange de Fisher-Yates : rend l'ordre des appels non reproductible.
+function shuffled(items, random) {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+// Champs du feed : enregistrements par « ~ », champs par « ¬ », clé/valeur par « ÷ ».
+function feedFields(chunk) {
+  const fields = {};
+  for (const part of chunk.split('¬')) {
+    const i = part.indexOf('÷');
+    if (i > 0) fields[part.slice(0, i)] = part.slice(i + 1);
+  }
+  return fields;
+}
+
+/** Matchs d'une journée : id, compétition, statut, coup d'envoi, équipes, score final. */
+export function parseFeed(text = '') {
+  const matches = [];
+  let league = null;
+  let current = null;
+  for (const chunk of String(text).split('~')) {
+    if (!chunk) continue;
+    const fields = feedFields(chunk);
+    if (fields.ZA) {
+      league = fields.ZA.trim() || league;
+      if (!fields.AA) {
+        current = null;
+        continue;
+      }
+    }
+    if (fields.AA) {
+      current = {
+        id: fields.AA,
+        league,
+        status: fields.AB || null,
+        startTimestamp: toInt(fields.AD),
+        home: null,
+        away: null,
+        homeScore: null,
+        awayScore: null,
+      };
+      matches.push(current);
+    }
+    if (!current) continue;
+    if (fields.AE !== undefined) current.home = fields.AE;
+    if (fields.AF !== undefined) current.away = fields.AF;
+    if (fields.AB) current.status = fields.AB;
+    // AG/AH valent « 0 » sur les matchs à venir : on ne les retient que terminés.
+    if (current.status === '3') {
+      const home = toInt(fields.AG);
+      const away = toInt(fields.AH);
+      if (home !== null) current.homeScore = home;
+      if (away !== null) current.awayScore = away;
+    }
+  }
+  return matches;
+}
+
+/**
+ * Score de la première période, lu dans `df_sui_1_{id}` :
+ * `AC÷1st Half¬IG÷1¬IH÷0` = 1-0 à la mi-temps (vérifié sur les buts et leurs minutes).
+ */
+export function parseHalfTimeScore(text = '') {
+  for (const chunk of String(text).split('~')) {
+    if (!chunk) continue;
+    const fields = feedFields(chunk);
+    if (!fields.AC || !/1st half/i.test(fields.AC)) continue;
+    const home = toInt(fields.IG);
+    const away = toInt(fields.IH);
+    if (home !== null && away !== null) return { home, away };
+  }
+  return null;
+}
+
+function aggregateSides(perBookmaker, labels) {
+  const sides = [];
+  for (const label of labels) {
+    const oddsByBookmaker = {};
+    const values = [];
+    for (const [bookmaker, bucket] of perBookmaker) {
+      const value = bucket[label];
+      if (value === undefined) continue;
+      oddsByBookmaker[bookmaker] = value;
+      values.push(value);
+    }
+    if (!values.length) return null;
+    sides.push({
+      label,
+      // `odds[0]` reste une cote valide ; le moteur préfère `consensusOdds`.
+      odds: values,
+      consensusOdds: round(median(values)),
+      bookmaker: 'consensus',
+      bookmakers: values.length,
+      oddsByBookmaker,
+    });
+  }
+  return sides;
+}
+
+/**
+ * Transforme la réponse `findOddsByEventId` en marchés du Lab v2.
+ * Chaque issue est agrégée sur les bookmakers disponibles (médiane des cotes) :
+ * le moteur n'attend qu'une cote par issue, `oddsByBookmaker` garde le détail.
+ */
+export function normalizeOddsPayload(payload = {}) {
+  const data = payload?.data?.findOddsByEventId;
+  const entries = Array.isArray(data?.odds) ? data.odds : [];
+  const names = new Map(
+    (Array.isArray(data?.settings?.bookmakers) ? data.settings.bookmakers : []).map((b) => [
+      String(b?.bookmaker?.id),
+      b?.bookmaker?.name || `book-${b?.bookmaker?.id}`,
+    ])
+  );
+  const bookmakerName = (id) => names.get(String(id)) || `book-${id}`;
+
+  const collect = (bettingType, bettingScope, extract) => {
+    const perBookmaker = new Map();
+    for (const entry of entries) {
+      if (entry?.bettingType !== bettingType || entry?.bettingScope !== bettingScope) continue;
+      const sides = extract(entry);
+      if (!sides) continue;
+      const bookmaker = bookmakerName(entry.bookmakerId);
+      const bucket = perBookmaker.get(bookmaker) || {};
+      for (const [label, raw] of Object.entries(sides)) {
+        if (bucket[label] !== undefined) continue;
+        const value = decimal(raw);
+        if (value !== null) bucket[label] = value;
+      }
+      if (Object.keys(bucket).length) perBookmaker.set(bookmaker, bucket);
+    }
+    return perBookmaker;
+  };
+
+  // 1X2 : l'ordre est [domicile, extérieur, nul] et le nul n'a pas de participant.
+  // On s'appuie sur l'ordre des participants plutôt que sur les positions.
+  const hda = (entry) => {
+    const items = (entry.odds || []).filter((item) => item?.active !== false);
+    const withParticipant = items.filter((item) => item.eventParticipantId);
+    const draw = items.find((item) => !item.eventParticipantId);
+    if (withParticipant.length < 2 || !draw) return null;
+    return { 1: withParticipant[0].value, X: draw.value, 2: withParticipant[1].value };
+  };
+
+  const btts = (entry) => {
+    const items = (entry.odds || []).filter((item) => item?.active !== false);
+    const yes = items.find((item) => item.bothTeamsToScore === true);
+    const no = items.find((item) => item.bothTeamsToScore === false);
+    if (!yes || !no) return null;
+    return { Oui: yes.value, Non: no.value };
+  };
+
+  const totals = (line) => (entry) => {
+    const items = (entry.odds || []).filter(
+      (item) =>
+        item?.active !== false &&
+        Number.parseFloat(String(item?.handicap?.value)) === line
+    );
+    const over = items.find((item) => String(item.selection).toUpperCase() === 'OVER');
+    const under = items.find((item) => String(item.selection).toUpperCase() === 'UNDER');
+    if (!over || !under) return null;
+    return { Over: over.value, Under: under.value };
+  };
+
+  const markets = {};
+  const put = (key, sides) => {
+    if (sides) markets[key] = sides;
+  };
+  put('1x2', aggregateSides(collect('HOME_DRAW_AWAY', 'FULL_TIME', hda), ['1', 'X', '2']));
+  put('half-time', aggregateSides(collect('HOME_DRAW_AWAY', 'FIRST_HALF', hda), ['1', 'X', '2']));
+  put('btts', aggregateSides(collect('BOTH_TEAMS_TO_SCORE', 'FULL_TIME', btts), ['Oui', 'Non']));
+  for (const line of [1.5, 2.5, 3.5]) {
+    const key = `over-under-${String(line).replace('.', '-')}`;
+    put(key, aggregateSides(collect('OVER_UNDER', 'FULL_TIME', totals(line)), ['Over', 'Under']));
+  }
+
+  const bookmakers = names.size
+    ? [...names.values()]
+    : [...new Set(entries.map((entry) => bookmakerName(entry.bookmakerId)))];
+  return { markets, bookmakers, entries: entries.length };
+}
+
+/** Un match n'entre dans le Lab que si ses six marchés sont tous renseignés. */
+export function hasLabMarkets(markets = {}) {
+  return LAB_REQUIRED_MARKETS.every((key) => Array.isArray(markets[key]) && markets[key].length > 0);
+}
+
+export function createFlashscoreClient({
+  cfg = {},
+  fetchImpl = fetch,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = Date.now,
+} = {}) {
+  const enabled = cfg.flashscoreEnabled !== false;
+  const feedHost = String(cfg.flashscoreFeedHost || DEFAULT_FEED_HOST).replace(/\/+$/, '');
+  const oddsUrl = String(cfg.flashscoreOddsUrl || DEFAULT_ODDS_URL);
+  const fsign = cfg.flashscoreFsign || DEFAULT_FSIGN;
+  const oddsHash = cfg.flashscoreOddsHash || DEFAULT_ODDS_HASH;
+  const projectId = Number(cfg.flashscoreProjectId) || DEFAULT_PROJECT_ID;
+  const geo = String(cfg.flashscoreGeo || DEFAULT_GEO).toUpperCase();
+  const subdivision = String(cfg.flashscoreSubdivision || geo).toUpperCase();
+  const userAgent = cfg.flashscoreUserAgent || DEFAULT_UA;
+  const delayMs = Math.max(0, Number(cfg.flashscoreDelayMs ?? 1_500) || 0);
+  const retryBaseMs = Math.max(0, Number(cfg.flashscoreRetryBaseMs ?? RETRY_BASE_MS) || 0);
+  const fetchHalfTime = cfg.flashscoreFetchHalfTime !== false;
+  const random = typeof cfg.random === 'function' ? cfg.random : Math.random;
+
+  // Espacement irrégulier : attendre exactement `delayMs` entre chaque appel
+  // dessine un rythme d'automate. On tire à chaque fois entre 0,8× et 1,5×,
+  // donc jamais plus vite que 1,2 s avec le réglage par défaut.
+  const jitteredDelay = () => (delayMs > 0 ? Math.round(delayMs * (0.8 + random() * 0.7)) : 0);
+  const jitteredBackoff = (attempt) => Math.round(retryBaseMs * 2 ** attempt * (0.75 + random() * 0.5));
+
+  let lastCallAt = 0;
+  let calls = 0;
+  let lastStatus = null;
+  let blockedUntil = 0;
+
+  const isBlocked = () => blockedUntil > now();
+  const headers = () => ({
+    'User-Agent': userAgent,
+    Accept: '*/*',
+    'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+    Referer: 'https://www.flashscore.com/',
+  });
+
+  async function pace() {
+    const wait = jitteredDelay() - (now() - lastCallAt);
+    if (wait > 0) await sleepImpl(wait);
+  }
+
+  function retryDelay(res, attempt) {
+    const raw = res?.headers?.get?.('retry-after');
+    const seconds = Number.parseFloat(String(raw));
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(60_000, seconds * 1000);
+    return jitteredBackoff(attempt);
+  }
+
+  async function httpText(url, extraHeaders, label) {
+    for (let attempt = 0; attempt <= 2; attempt += 1) {
+      if (isBlocked()) {
+        throw new Error('Flashscore : collecte suspendue 30 min après un refus 403.');
+      }
+      await pace();
+      let res;
+      try {
+        res = await fetchImpl(url, { headers: { ...headers(), ...extraHeaders }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      } catch (error) {
+        lastCallAt = now();
+        calls += 1;
+        if (attempt < 2) {
+          await sleepImpl(jitteredBackoff(attempt));
+          continue;
+        }
+        const err = new Error(`Flashscore ${label} : réseau (${error?.message || error})`);
+        err.status = null;
+        throw err;
+      }
+      lastCallAt = now();
+      calls += 1;
+      lastStatus = res.status;
+      const text = await res.text();
+      if (res.status === 200) return text;
+
+      if (res.status === 401) {
+        const err = new Error('Flashscore : en-tête x-fsign refusé (401).');
+        err.status = 401;
+        throw err;
+      }
+      if (res.status === 403) {
+        blockedUntil = now() + BLOCK_MS;
+        const err = new Error('Flashscore : accès refusé (403), collecte suspendue 30 min.');
+        err.status = 403;
+        throw err;
+      }
+      if (res.status === 429 || res.status >= 500) {
+        if (attempt < 2) {
+          await sleepImpl(res.status === 429 ? retryDelay(res, attempt) : jitteredBackoff(attempt));
+          continue;
+        }
+        if (res.status === 429) blockedUntil = now() + BLOCK_MS;
+        const err = new Error(
+          res.status === 429
+            ? 'Flashscore : trop de requêtes (429), collecte suspendue 30 min.'
+            : `Flashscore ${label} : HTTP ${res.status}`
+        );
+        err.status = res.status;
+        throw err;
+      }
+      const err = new Error(`Flashscore ${label} : HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    const err = new Error(`Flashscore ${label} : échec après plusieurs tentatives.`);
+    err.status = null;
+    throw err;
+  }
+
+  const oddsEndpoint = (eventId) => {
+    const url = new URL(oddsUrl);
+    url.searchParams.set('_hash', oddsHash);
+    url.searchParams.set('eventId', eventId);
+    url.searchParams.set('projectId', String(projectId));
+    url.searchParams.set('geoIpCode', geo);
+    url.searchParams.set('geoIpSubdivisionCode', subdivision);
+    return url.toString();
+  };
+
+  function status() {
+    return {
+      nom: 'flashscore',
+      active: enabled,
+      geo,
+      subdivision,
+      delayMs,
+      calls,
+      lastStatus,
+      blocked: isBlocked(),
+      blockedUntil: isBlocked() ? new Date(blockedUntil).toISOString() : null,
+    };
+  }
+
+  /**
+   * Un lot de la journée : `offset`/`limit` permettent d'étaler la collecte
+   * sur plusieurs passages plutôt que d'épuiser le feed d'un coup.
+   * `nextOffset` et `complete` disent au serveur où reprendre.
+   */
+  async function collectDaily(date, { offset = 0, limit = 0 } = {}) {
+    if (!enabled) throw new Error('Flashscore désactivé (FLASHSCORE_ENABLED=0).');
+    const startCalls = calls;
+    const dayIndex = dayOffset(date, now());
+    const report = {
+      source: 'flashscore',
+      date,
+      calls: 0,
+      matches: 0,
+      total: 0,
+      offset: 0,
+      nextOffset: 0,
+      complete: true,
+      events: 0,
+      withOdds: 0,
+      skipped: 0,
+      noOdds: 0,
+      warningsOmitted: 0,
+      fixtureData: [],
+      resultData: [],
+      oddsData: [],
+      warnings: [],
+      blocked: false,
+    };
+
+    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, { 'x-fsign': fsign }, 'feed');
+    const matches = parseFeed(feed);
+    report.matches = matches.length;
+
+    // Aucun filtre de compétition ni plafond : tous les matchs à venir ou
+    // terminés sont tentés, puis seuls ceux qui couvrent les six marchés Lab
+    // sont conservés. Tri par coup d'envoi pour un curseur stable entre deux
+    // passages.
+    const sorted = matches
+      .filter((match) => match.status === '1' || match.status === '3')
+      .sort((a, b) => (a.startTimestamp || 0) - (b.startTimestamp || 0));
+    report.total = sorted.length;
+    const start = Math.max(0, Math.min(Math.trunc(Number(offset) || 0), report.total));
+    const span = Math.trunc(Number(limit) || 0);
+    const end = span > 0 ? Math.min(report.total, start + span) : report.total;
+    report.offset = start;
+    report.nextOffset = end;
+    report.complete = end >= report.total;
+
+    if (!sorted.length) {
+      report.warnings.push(matches.length ? 'aucun match à venir ou terminé' : 'feed vide pour cette date');
+      report.calls = calls - startCalls;
+      return report;
+    }
+    // Ordre de passage mélangé : deux lots ne suivent jamais le même ordre, et
+    // des matchs voisins du feed ne sont pas toujours appelés à la suite.
+    const selected = shuffled(sorted.slice(start, end), random);
+
+    const warn = (message) => {
+      if (report.warnings.length < MAX_WARNINGS) report.warnings.push(message);
+      else report.warningsOmitted += 1;
+    };
+
+    for (const match of selected) {
+      const fixture = {
+        id: match.id,
+        date: match.startTimestamp ? new Date(match.startTimestamp * 1000).toISOString() : null,
+        league: match.league,
+        home: match.home,
+        away: match.away,
+        status: match.status,
+        homeScore: match.status === '3' ? match.homeScore : null,
+        awayScore: match.status === '3' ? match.awayScore : null,
+        homeHt: null,
+        awayHt: null,
+      };
+      report.events += 1;
+
+      let payload;
+      try {
+        payload = JSON.parse(await httpText(oddsEndpoint(match.id), {}, 'cotes'));
+      } catch (error) {
+        if (error.status === 401 || error.status === 403) throw error;
+        report.noOdds += 1;
+        warn(`${match.id} : ${error.message}`);
+        report.fixtureData.push(fixture);
+        report.resultData.push(fixture);
+        if (isBlocked()) break;
+        continue;
+      }
+
+      const normalized = normalizeOddsPayload(payload);
+      if (!hasLabMarkets(normalized.markets)) {
+        report.skipped += 1;
+        if (report.skipped <= 5) {
+          warn(
+            `${match.id} : marchés Lab incomplets (${Object.keys(normalized.markets).join(', ') || 'aucun'})`
+          );
+        }
+        report.fixtureData.push(fixture);
+        report.resultData.push(fixture);
+        continue;
+      }
+
+      // Le score mi-temps exige un appel dédié : uniquement sur match terminé
+      // et si la cote mi-temps existe, pour ne pas doubler les appels inutilement.
+      if (match.status === '3' && fetchHalfTime && normalized.markets['half-time']) {
+        try {
+          const halfTime = parseHalfTimeScore(
+            await httpText(`${feedHost}/df_sui_1_${match.id}`, { 'x-fsign': fsign }, 'mi-temps')
+          );
+          if (halfTime) {
+            fixture.homeHt = halfTime.home;
+            fixture.awayHt = halfTime.away;
+          } else {
+            warn(`${match.id} : score mi-temps introuvable`);
+          }
+        } catch (error) {
+          if (error.status === 401 || error.status === 403) throw error;
+          warn(`${match.id} : mi-temps ${error.message}`);
+        }
+      }
+
+      report.fixtureData.push(fixture);
+      report.resultData.push(fixture);
+      report.oddsData.push({
+        fixtureId: match.id,
+        league: match.league,
+        updatedAt: new Date(now()).toISOString(),
+        markets: normalized.markets,
+        bookmakers: normalized.bookmakers,
+      });
+      report.withOdds += 1;
+    }
+
+    report.blocked = isBlocked();
+    report.calls = calls - startCalls;
+    return report;
+  }
+
+  return {
+    enabled,
+    geo,
+    subdivision,
+    delayMs,
+    status,
+    blocked: isBlocked,
+    collectDaily,
+  };
+}

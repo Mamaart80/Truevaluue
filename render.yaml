@@ -47,12 +47,19 @@ services:
         sync: false
       - key: SCRAPER_CONTACT
         sync: false
-      # Laboratoire v2 — TheRundown (à renseigner dans le dashboard Render).
-      - key: THERUNDOWN_API_KEY
-        sync: false
-      - key: THERUNDOWN_SPORTS
-        value: '10,11,12,13,14,15,16,17,18,19,33,34'
+      # Laboratoire v2 — Flashscore (aucune clé ; garde-fous de débit).
+      - key: FLASHSCORE_ENABLED
+        value: '1'
+        sync: true
+      - key: FLASHSCORE_GEO
+        value: FR
+        sync: true
+      - key: FLASHSCORE_DELAY_MS
+        value: '1500'
         sync: true
       - key: LAB_BACKFILL_DAYS
-        value: '7'
+        value: '3'
+        sync: true
+      - key: LAB_BATCH_SIZE
+        value: '20'
         sync: true

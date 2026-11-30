@@ -1,6 +1,6 @@
 # Truevalue
 
-- **But** : collecter et comparer les cotes football de 4 sources (Arbworld/Betfair, Polymarket, ESPN, SportScore), explorer les signatures de marché dans le Lab v2 (TheRundown) et publier une calibration empirique. **Outil d’analyse statistique, 18+, aucun gain garanti. Non affilié à Betfair ni Polymarket.**
+- **But** : collecter et comparer les cotes football de 4 sources (Arbworld/Betfair, Polymarket, ESPN, SportScore), explorer les signatures de marché dans le Lab v2 (Flashscore) et publier une calibration empirique. **Outil d’analyse statistique, 18+, aucun gain garanti. Non affilié à Betfair ni Polymarket.**
 - **Prérequis** : Node.js ≥ 20 et npm. `node:sqlite` est utilisé à partir de Node 22.5 ; un repli JSON lecture/écriture couvre les versions antérieures.
 - **Configuration** : copier `.env.example` vers `.env`. `ADMIN_PASSCODE` est obligatoire en production et protège l’ancienne interface sous `/legacy`. Voir la section conformité ci-dessous avant toute monétisation.
 - **Lancement** : `npm install` puis `npm start` (ou `npm run dev`) ; écoute sur `PORT` (3000 par défaut).
@@ -10,7 +10,7 @@
 
 - **Nouvelle interface** : `/` (Écarts · Bilan · Matchs · Lab v2), modules ES servis depuis `/modules/`.
 - **API v2** (snake_case, sans clé interne) : `/api/v2/ecarts`, `/api/v2/ecarts/:id`, `/api/v2/matchs`, `/api/v2/bilan`, `/api/v2/sources/status`, `/api/v2/alertes`.
-- **Lab v2** (TheRundown, source unique) : `/api/lab/v2/*` — voir [`docs/LAB_V2.md`](docs/LAB_V2.md).
+- **Lab v2** (Flashscore, source unique) : `/api/lab/v2/*` — voir [`docs/LAB_V2.md`](docs/LAB_V2.md).
 - **Anciennes routes `/api/*`** : toujours fonctionnelles, marquées `Deprecation`. Ancienne interface : `/legacy` (authentification Basic avec `ADMIN_PASSCODE` ou session admin).
 - Bot Telegram : `/start`, `/alertes`, `/stop` via `POST /api/billing/telegram-webhook` avec le secret `X-Telegram-Bot-Api-Secret-Token`.
 

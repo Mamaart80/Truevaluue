@@ -34,7 +34,7 @@ function observation(index = 0) {
       { at: '2026-11-19', market: '1x2', side: '1', probPct: 55 },
       { at: '2026-11-20', market: '1x2', side: '1', probPct: 60 },
     ],
-    source: 'therundown',
+    source: 'flashscore',
     capturedAt: new Date().toISOString(),
   };
 }
@@ -48,7 +48,8 @@ async function withApp(fn, setup) {
     storageBackend: 'local',
     adminPasscode: 'admin-test',
     cronSecret: 'cron-test',
-    theRundownKey: '', // indépendant de la clé réelle présente dans .env
+    flashscoreEnabled: false, // indépendant de la config réelle présente dans .env
+    labBackfillDays: 3,
   };
   const sources = createSources(cfg);
   sources.labStore = {
@@ -76,7 +77,7 @@ const get = async (base, p) => {
   return { status: res.status, body: await res.json() };
 };
 
-test('Lab v2 : vue générale expose version, couverture et quota', async () => {
+test('Lab v2 : vue générale expose version, couverture et source', async () => {
   await withApp(async (base) => {
     const r = await get(base, '/api/lab/v2/overview');
     assert.equal(r.status, 200);
@@ -84,7 +85,7 @@ test('Lab v2 : vue générale expose version, couverture et quota', async () => 
     assert.ok(r.body.version.startsWith('lab-v2-phase1'));
     assert.equal(r.body.observations, 2);
     assert.equal(r.body.couverture['1x2'], 2);
-    assert.equal(r.body.source.nom, 'therundown');
+    assert.equal(r.body.source.nom, 'flashscore');
     assert.equal(r.body.source.active, false);
   });
 });
@@ -123,9 +124,9 @@ test('Lab v2 : performance par marché et ligue, mouvements, convergences', asyn
   });
 });
 
-test('Lab v2 : ancienne collecte API-Football supprimée, TheRundown protégée et sans clé', async () => {
+test('Lab v2 : ancienne collecte API-Football supprimée, collecte Flashscore protégée et désactivable', async () => {
   await withApp(async (base) => {
-    const unauth = await fetch(`${base}/api/lab/v2/collect-rundown`, {
+    const unauth = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date: '2026-11-27' }),
@@ -143,19 +144,19 @@ test('Lab v2 : ancienne collecte API-Football supprimée, TheRundown protégée 
       body: JSON.stringify({ passcode: 'admin-test' }),
     });
     const token = (await login.json()).token;
-    const noRundownKey = await fetch(`${base}/api/lab/v2/collect-rundown`, {
+    const disabled = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ date: '2026-11-27' }),
     });
-    assert.equal(noRundownKey.status, 503);
+    assert.equal(disabled.status, 503);
     const overview = await get(base, '/api/lab/v2/overview');
-    assert.equal(overview.body.source_rundown.active, false);
+    assert.equal(overview.body.source.active, false);
   });
 });
 
-test('Lab v2 : la collecte TheRundown étiquette les observations et la méta', async () => {
-  const rundown = {
+test('Lab v2 : la collecte Flashscore étiquette les observations et la méta', async () => {
+  const flashscore = {
     enabled: true,
     sports: [11],
     quota: () => ({ remaining: 20000, used: 0, limit: 20000, period: 'daily', calls: 0 }),
@@ -179,7 +180,7 @@ test('Lab v2 : la collecte TheRundown étiquette les observations et la méta', 
         },
       };
       return {
-        source: 'therundown',
+        source: 'flashscore',
         date,
         events: 1,
         calls: 1,
@@ -198,27 +199,27 @@ test('Lab v2 : la collecte TheRundown étiquette les observations et la méta', 
       body: JSON.stringify({ passcode: 'admin-test' }),
     });
     const token = (await login.json()).token;
-    const res = await fetch(`${base}/api/lab/v2/collect-rundown`, {
+    const res = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ date: '2026-11-29' }),
     });
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.source, 'therundown');
+    assert.equal(body.source, 'flashscore');
     assert.equal(body.total, 3);
     const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
-    assert.equal(stored.filter((o) => o.source === 'therundown').length, 3);
+    assert.equal(stored.filter((o) => o.source === 'flashscore').length, 3);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
-    assert.equal(meta.collectedFrom, 'therundown');
+    assert.equal(meta.collectedFrom, 'flashscore');
   }, (sources) => {
-    sources.lab.rundown = rundown;
+    sources.lab.flashscore = flashscore;
   });
 });
 
-test('Lab v2 : le cron collecte le jour courant et rattrape les jours manquants', async () => {
+test('Lab v2 : le cron étale jour courant et jours manquants en lots', async () => {
   const collectedDates = [];
-  const rundown = {
+  const flashscore = {
     enabled: true,
     sports: [11],
     quota: () => ({ remaining: 20000, used: 0, limit: 20000, period: 'daily', calls: 0 }),
@@ -244,7 +245,7 @@ test('Lab v2 : le cron collecte le jour courant et rattrape les jours manquants'
         },
       };
       return {
-        source: 'therundown',
+        source: 'flashscore',
         date,
         events: 1,
         calls: 1,
@@ -257,17 +258,29 @@ test('Lab v2 : le cron collecte le jour courant et rattrape les jours manquants'
     },
   };
   await withApp(async (base, dir, sources) => {
-    const first = await sources.runLabCollection();
-    assert.equal(first.dates.length, 7);
-    assert.equal(collectedDates.length, 7);
-    const second = await sources.runLabCollection();
-    assert.equal(second.skipped, 'déjà à jour');
+    const today = new Date().toISOString().slice(0, 10);
+    for (let pass = 0; pass < 3; pass += 1) {
+      const run = await sources.runLabCollection();
+      assert.equal(run.dates.length, 2, 'un lot du jour courant + un lot du plus ancien jour manquant');
+      assert.equal(run.dates[1].date, today);
+      assert.ok(run.dates[0].date < today);
+    }
+    const pastDates = collectedDates.filter((d) => d !== today);
+    assert.equal(pastDates.length, 3);
+    assert.equal(new Set(pastDates).size, 3);
+    assert.equal(collectedDates.filter((d) => d === today).length, 3, 'le jour courant est repris à chaque passage');
+
+    const afterBackfill = await sources.runLabCollection();
+    assert.equal(afterBackfill.dates.length, 1);
+    assert.equal(afterBackfill.dates[0].date, today);
+
     const overview = await get(base, '/api/lab/v2/overview');
-    assert.equal(overview.body.observations, 9);
+    assert.equal(overview.body.observations, 6);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
-    assert.equal(meta.collectedDays.length, 7);
-    assert.equal(meta.collectedFrom, 'therundown');
+    assert.equal(meta.collectedDays.length, 3);
+    assert.ok(!meta.collectedDays.includes(today), 'le jour courant reste dans la file');
+    assert.equal(meta.collectedFrom, 'flashscore');
   }, (sources) => {
-    sources.lab.rundown = rundown;
+    sources.lab.flashscore = flashscore;
   });
 });
