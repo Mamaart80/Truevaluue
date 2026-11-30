@@ -4,8 +4,34 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f3f4f7">
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="Truevalue est un outil statistique qui compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.">
+<link rel="canonical" href="https://truevalue-zsw1.onrender.com/">
 <title>Truevalue — analyse statistique</title>
-<link rel="stylesheet" href="/style.css">
+<meta property="og:title" content="Truevalue — analyse statistique">
+<meta property="og:description" content="Truevalue est un outil statistique qui compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.">
+<meta property="og:url" content="https://truevalue-zsw1.onrender.com/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://truevalue-zsw1.onrender.com/og-image.svg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Truevalue — analyse statistique">
+<meta name="twitter:description" content="Truevalue est un outil statistique qui compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.">
+<meta name="twitter:image" content="https://truevalue-zsw1.onrender.com/og-image.svg">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<style>
+html{box-sizing:border-box}*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:#f3f4f7;color:#161a22;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:76px}
+.r{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#hd{position:sticky;top:0;background:#fff;border-bottom:1px solid #e2e5eb;padding:10px 16px;z-index:20}
+#hd h1{font-size:19px;margin:0}#hd p{margin:0;font-size:12px;color:#5b6372}
+#app{display:block;padding:12px 14px;max-width:560px;margin:0 auto}
+#nv{position:fixed;left:0;right:0;bottom:0;display:flex;background:#fff;border-top:1px solid #e2e5eb;padding:6px 0;z-index:20}
+#nv button{flex:1;text-align:center;font-size:11px;color:#5b6372;display:flex;flex-direction:column;align-items:center;gap:2px;background:none;border:0}
+#nv svg{width:22px;height:22px}
+</style>
+<link rel="stylesheet" href="/style.css" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="/style.css"></noscript>
 </head>
 <body>
 <header id="hd">
@@ -27,6 +53,12 @@
   <button type="button" data-tab="ma"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Matchs</button>
   <button type="button" data-tab="lv2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M10 19V9M16 19v-7M22 19V7"/></svg>Lab v2</button>
 </nav>
+<footer id="ft">
+  <a href="/about">À propos</a>
+  <a href="/contact">Contact</a>
+  <a href="/privacy">Confidentialité</a>
+  <a href="/terms">CGU</a>
+</footer>
 <div id="ov"></div>
 <section id="sh" role="dialog" aria-modal="true" aria-label="Détail de l'écart" tabindex="-1"></section>
 <div id="ts" role="status" aria-live="polite"></div>

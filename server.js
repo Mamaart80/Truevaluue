@@ -58,6 +58,7 @@ import { ALL_MARKETS, marketDef, parseMarketKey } from './src/market.js';
 import { MatchState } from './src/model.js';
 import { PolymarketBook } from './src/polymarket.js';
 import { createRateLimiter } from './src/rateLimit.js';
+import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 import { DEFAULT_PROPOSAL_PRESET } from './src/recommend.js';
 import { buildUserAgent, Scraper } from './src/scrape.js';
 import { competitionSlugs, findSportScoreMatch, SportScoreClient } from './src/sportscore.js';
@@ -81,6 +82,9 @@ const LEGACY_DIR = path.join(__dirname, 'site-legacy');
 const GZIP_JSON_MIN_BYTES = 1024;
 const DEFAULT_SPORTSCORE_SLUGS = ['italian-serie-c', 'greek-super-league-2'];
 const IS_PROD = process.env.NODE_ENV === 'production';
+// Mini App Telegram : pas d'indexation, et URL publique stable pour les
+// balises canoniques/OG et les fichiers de découverte.
+const PUBLIC_BASE_URL = 'https://truevalue-zsw1.onrender.com';
 
 function readJsonFile(file, fallback) {
   let raw;
@@ -2116,20 +2120,91 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   /* ---- ASSETS STATIQUES & SPA ---- */
+  // Mini App : pas d'indexation. On autorise l'iframe de Telegram Web dans la
+  // CSP (X-Frame-Options ne sait pas exprimer une liste d'origines).
+  const htmlHeaders = (res) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader(
+      'Content-Security-Policy',
+      "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    );
+  };
+
+  // Pages publiques factuelles : À propos, Contact, Confidentialité, CGU.
+  // Le HTML est généré par le module site/legal.js pour partager l'en-tête.
+  app.get(['/about', '/contact', '/privacy', '/terms'], (req, res) => {
+    const slug = req.path.replace(/^\//, '');
+    if (!LEGAL_PAGES.includes(slug)) return sendError(req, res, 404, 'Page introuvable.');
+    htmlHeaders(res);
+    res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=300' : 'no-cache');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(renderLegalPage(slug, PUBLIC_BASE_URL));
+  });
+
+  app.get('/.well-known/security.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
+    return res.status(200).send(
+      [
+        `Contact: https://t.me/truvaluebot`,
+        'Expires: 2027-11-30T00:00:00.000Z',
+        'Preferred-Languages: fr',
+        `Canonical: ${PUBLIC_BASE_URL}/.well-known/security.txt`,
+        '',
+      ].join('\n')
+    );
+  });
+
+  app.get('/llms.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
+    return res.status(200).send(
+      [
+        '# Truevalue',
+        '',
+        '> Outil d’analyse statistique des probabilités de marchés football, sous forme de Mini App Telegram. Site privé, non indexé, 18+, aucun gain garanti.',
+        '',
+        '## Pages publiques',
+        `- [À propos](${PUBLIC_BASE_URL}/about) : fonctionnement et sources de l’outil.`,
+        `- [Contact](${PUBLIC_BASE_URL}/contact) : contact via le bot Telegram.`,
+        `- [Confidentialité](${PUBLIC_BASE_URL}/privacy) : données stockées localement et traitement des sessions.`,
+        `- [CGU](${PUBLIC_BASE_URL}/terms) : conditions d’utilisation et avertissements.`,
+        '',
+      ].join('\n')
+    );
+  });
+
   app.get('/favicon.ico', (_req, res) => {
     res.status(204).end();
   });
 
+  for (const [route, file, type] of [
+    ['/favicon.svg', 'favicon.svg', 'image/svg+xml'],
+    ['/og-image.svg', 'og-image.svg', 'image/svg+xml'],
+  ]) {
+    app.get(route, (req, res) =>
+      sendAsset(req, res, `${type}; charset=utf-8`, getStaticAsset(path.join(SITE_DIR, file)))
+    );
+  }
+
   app.get(['/', '/index.html'], (req, res) => {
+    htmlHeaders(res);
     return sendAsset(req, res, 'text/html; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'index.html')));
   });
 
+  // En production on sert les assets minifiés générés par `npm run build:assets`
+  // (les sources restent lisibles et servies en développement/tests).
+  const prodAsset = (source, minified) =>
+    IS_PROD && fs.existsSync(path.join(SITE_DIR, minified)) ? minified : source;
+
   app.get('/app.js', (req, res) => {
-    return sendAsset(req, res, 'application/javascript; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'app.js')));
+    const file = prodAsset('app.js', 'app.min.js');
+    return sendAsset(req, res, 'application/javascript; charset=utf-8', getStaticAsset(path.join(SITE_DIR, file)));
   });
 
   app.get('/style.css', (req, res) => {
-    return sendAsset(req, res, 'text/css; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'style.css')));
+    const file = prodAsset('style.css', 'style.min.css');
+    return sendAsset(req, res, 'text/css; charset=utf-8', getStaticAsset(path.join(SITE_DIR, file)));
   });
 
   const serveJsModule = (dir, file, req, res) => {

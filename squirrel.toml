@@ -1,0 +1,23 @@
+# Configuration de l'audit squirrelscan (voir docs/AUDIT_WEBSITE.md).
+#
+# Truevalue est une Mini App Telegram : elle ne doit pas être indexée et son
+# intérêt n'est pas le référencement éditorial. Les règles désactivées ci-dessous
+# sont des choix explicites, documentés, et non des findings ignorés.
+
+[rules]
+disable = [
+  # Site privé : pas de robots.txt ni de sitemap.xml, noindex/X-Robots-Tag à la place.
+  "crawl/robots-txt",
+  "crawl/sitemap-exists",
+
+  # Telegram Web intègre la Mini App dans une iframe web.telegram.org :
+  # une CSP frame-ancestors ciblée est utilisée à la place de X-Frame-Options.
+  "security/x-frame-options",
+
+  # Interface applicative, pas un site éditorial : pas de seuil de 300 mots,
+  # pas de byline/date de publication, et un ratio texte/HTML bas par design.
+  "content/word-count",
+  "eeat/author-byline",
+  "eeat/content-dates",
+  "ax/token-weight",
+]

@@ -57,6 +57,53 @@ test('Phase 4 : la nouvelle interface est servie sans données d’exemple', asy
   }
 });
 
+test('Mini App : en-têtes privés, pages légales et fichiers de découverte', async () => {
+  const { app, dir } = makeApp();
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const home = await fetch(`${base}/`);
+    const html = await home.text();
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get('x-robots-tag') || '', /noindex/);
+    assert.match(home.headers.get('content-security-policy') || '', /frame-ancestors/);
+    assert.match(html, /<meta name="description" content="[^"]{120,160}"/);
+    assert.match(html, /<link rel="canonical" href="https:\/\/truevalue-zsw1\.onrender\.com\/"/);
+    assert.match(html, /rel="icon"/);
+    assert.match(html, /href="\/about"/);
+    assert.match(html, /href="\/contact"/);
+
+    for (const slug of ['about', 'contact', 'privacy', 'terms']) {
+      const res = await fetch(`${base}/${slug}`);
+      assert.equal(res.status, 200, `${slug} introuvable`);
+      assert.match(res.headers.get('x-robots-tag') || '', /noindex/);
+      const body = await res.text();
+      assert.ok(body.includes('<!doctype html>'));
+      assert.ok(body.includes('18+'));
+      assert.match(body, /<link rel="canonical" href="https:\/\/truevalue-zsw1\.onrender\.com\//);
+    }
+
+    const contact = await fetch(`${base}/contact`).then((r) => r.text());
+    assert.ok(contact.includes('https://t.me/truvaluebot'));
+
+    for (const [url, expected] of [
+      ['/.well-known/security.txt', /Contact: https:\/\/t\.me\/truvaluebot/],
+      ['/llms.txt', /Mini App Telegram/],
+      ['/favicon.svg', /<svg/],
+      ['/og-image.svg', /<svg/],
+    ]) {
+      const res = await fetch(`${base}${url}`);
+      assert.equal(res.status, 200, `${url} introuvable`);
+      assert.match(await res.text(), expected);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Phase 4 : /legacy est protégé par ADMIN_PASSCODE', async () => {
   const { app, dir } = makeApp();
   const server = await new Promise((resolve) => {

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Truevalue, analyse statistique">
+  <rect width="1200" height="630" fill="#161a22"/>
+  <rect x="0" y="0" width="1200" height="8" fill="#1f5fd1"/>
+  <g fill="#f3f4f7" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+    <text x="96" y="270" font-size="116" font-weight="700" letter-spacing="-2">Truevalue</text>
+    <text x="100" y="340" font-size="40" fill="#a2a9b8">Comparaison statistique des probabilités</text>
+  </g>
+  <g stroke="#7fa9f5" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M100 510l70-75 70 40 85-100 95 55 90-125 110 70 100-150"/>
+  </g>
+  <text x="100" y="590" font-size="30" fill="#a2a9b8" font-family="system-ui,-apple-system,Segoe UI,sans-serif">18+ · aucun gain garanti</text>
+</svg>
