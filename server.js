@@ -2124,9 +2124,11 @@ export function createApp(sourcesOrCfg = null) {
   // CSP (X-Frame-Options ne sait pas exprimer une liste d'origines).
   const htmlHeaders = (res) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    // `default-src 'self'` couvre les directives absentes ; la mini-app charge
+    // ses modules depuis la même origine. Telegram Web est autorisé à intégrer.
     res.setHeader(
       'Content-Security-Policy',
-      "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     );
   };
 
@@ -2155,6 +2157,19 @@ export function createApp(sourcesOrCfg = null) {
     );
   });
 
+  app.get('/AGENTS.md', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
+    return res.status(200).send(
+      [
+        '# Truevalue',
+        '',
+        'Mini App Telegram privée, non indexée. Pour comprendre l’outil et les règles d’audit, voir /llms.txt et /about.',
+        '',
+      ].join('\n')
+    );
+  });
+
   app.get('/llms.txt', (_req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=3600' : 'no-cache');
@@ -2178,12 +2193,13 @@ export function createApp(sourcesOrCfg = null) {
     res.status(204).end();
   });
 
-  for (const [route, file, type] of [
-    ['/favicon.svg', 'favicon.svg', 'image/svg+xml'],
-    ['/og-image.svg', 'og-image.svg', 'image/svg+xml'],
+  for (const [route, file, contentType] of [
+    ['/favicon.svg', 'favicon.svg', 'image/svg+xml; charset=utf-8'],
+    ['/og-image.svg', 'og-image.svg', 'image/svg+xml; charset=utf-8'],
+    ['/og-image.png', 'og-image.png', 'image/png'],
   ]) {
     app.get(route, (req, res) =>
-      sendAsset(req, res, `${type}; charset=utf-8`, getStaticAsset(path.join(SITE_DIR, file)))
+      sendAsset(req, res, contentType, getStaticAsset(path.join(SITE_DIR, file)))
     );
   }
 

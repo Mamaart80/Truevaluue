@@ -18,8 +18,8 @@ function escapeHtml(value) {
 
 const PAGES = {
   about: {
-    title: 'À propos — Truevalue',
-    description: 'Truevalue est un outil statistique qui compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.',
+    title: 'À propos de Truevalue — outil statistique 18+',
+    description: 'Découvrez Truevalue : mini-app Telegram de comparaison statistique Betfair/Polymarket, Lab v2 et suivi des résultats. Réservé aux majeurs, sans gain garanti.',
     intro: 'Truevalue est un outil d’analyse statistique proposé sous forme de mini-application Telegram. Il compare des probabilités observées sur Betfair (via Arbworld) et Polymarket, puis présente le suivi des résultats afin de montrer comment les écarts évoluent.',
     sections: [
       {
@@ -44,7 +44,7 @@ const PAGES = {
     ],
   },
   contact: {
-    title: 'Contact — Truevalue',
+    title: 'Nous contacter — Truevalue sur Telegram',
     description: 'Contactez Truevalue via le bot Telegram pour toute question sur cet outil statistique. Mini-app réservée aux majeurs, à but informatif, aucun gain garanti.',
     intro: 'Contactez l’administrateur via le bot Telegram pour toute question concernant Truevalue, son fonctionnement ou les présentes pages légales.',
     sections: [
@@ -64,7 +64,7 @@ const PAGES = {
     ],
   },
   privacy: {
-    title: 'Confidentialité — Truevalue',
+    title: 'Politique de confidentialité — Truevalue',
     description: 'Confidentialité de Truevalue : stockage local, initData Telegram vérifiée côté serveur, aucun analytics ni revente de données. Mini-app 18+, sans gain garanti.',
     intro: 'Cette page décrit les données utilisées par la mini-application Truevalue et la manière dont elles sont traitées. L’accès est réservé aux personnes majeures (18+).',
     sections: [
@@ -97,7 +97,7 @@ const PAGES = {
     ],
   },
   terms: {
-    title: 'CGU — Truevalue',
+    title: 'Conditions générales d’utilisation — Truevalue',
     description: 'CGU de Truevalue : outil statistique informatif, aucun gain garanti, pas de conseil en paris. Mini-app Telegram réservée aux 18 ans et plus.',
     intro: 'Les présentes conditions d’utilisation encadrent l’accès à Truevalue, mini-application de comparaison statistique réservée aux personnes majeures.',
     sections: [
@@ -172,7 +172,7 @@ export function renderLegalPage(slug, baseUrl = DEFAULT_BASE_URL) {
   const page = PAGES[slug] || PAGES.about;
   const base = escapeHtml(String(baseUrl).replace(/\/+$/, ''));
   const canonical = `${base}/${slug}`;
-  const image = `${base}/og-image.svg`;
+  const image = `${base}/og-image.png`;
 
   return `<!doctype html>
 <html lang="fr">
@@ -196,6 +196,13 @@ export function renderLegalPage(slug, baseUrl = DEFAULT_BASE_URL) {
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <style>${LEGAL_STYLE}</style>
+<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': slug === 'contact' ? 'ContactPage' : 'AboutPage',
+    name: page.title,
+    url: canonical,
+    description: page.description,
+  })}</script>
 </head>
 <body>
 <header id="hd">

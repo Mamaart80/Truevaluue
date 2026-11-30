@@ -93,10 +93,13 @@ test('Mini App : en-têtes privés, pages légales et fichiers de découverte', 
       ['/llms.txt', /Mini App Telegram/],
       ['/favicon.svg', /<svg/],
       ['/og-image.svg', /<svg/],
+      ['/og-image.png', null],
+      ['/AGENTS.md', /Truevalue/],
     ]) {
       const res = await fetch(`${base}${url}`);
       assert.equal(res.status, 200, `${url} introuvable`);
-      assert.match(await res.text(), expected);
+      if (expected) assert.match(await res.text(), expected);
+      else assert.equal(res.headers.get('content-type') || '', 'image/png');
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
