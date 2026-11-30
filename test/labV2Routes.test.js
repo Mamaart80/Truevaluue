@@ -596,3 +596,130 @@ test('Lab v2 : le cron étale jour courant et jours manquants en lots', async ()
     sources.lab.flashscore = flashscore;
   });
 });
+
+test('Lab v2 : /matches par défaut trie par date desc et expose les champs du match', async () => {
+  const side = (label, probPct) => ({ label, probPct, odds: [100 / probPct] });
+  const verified = observation(0, {
+    fixtureId: 'm-2',
+    date: '2026-11-21',
+    league: 'Ligue A',
+    home: 'Paris',
+    away: 'Lyon',
+    results: { homeScore: 2, awayScore: 1, homeHt: 1, awayHt: 0, resultVerified: true },
+    markets: {
+      '1x2': [side('1', 55), side('X', 25), side('2', 20)],
+      btts: [side('Oui', 60), side('Non', 40)],
+      'half-time': [side('1', 45), side('X', 30), side('2', 25)],
+    },
+    signature: { code: 'SIG-A', complet: true, coherent: true, flags: {}, version: 'v' },
+    intensity: 'equilibre',
+    capturedAt: '2026-11-21T12:00:00.000Z',
+  });
+  const unverified = observation(1, {
+    fixtureId: 'm-1',
+    date: '2026-11-20',
+    league: 'Ligue B',
+    home: 'Lille',
+    away: 'Nice',
+    results: { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: false },
+    markets: { btts: [side('Oui', 65), side('Non', 35)] },
+    signature: null,
+    intensity: null,
+    source: 'autre-source',
+    capturedAt: null,
+  });
+  const tie = observation(2, {
+    fixtureId: 'm-0',
+    date: '2026-11-20',
+    league: 'Ligue A',
+    home: 'Nantes',
+    away: 'Rennes',
+  });
+
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/matches');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ok, true);
+    assert.ok(r.body.version.startsWith('lab-v2-phase1'));
+    assert.equal(r.body.total, 2, 'les observations historiques sont masquées par défaut');
+    assert.deepEqual(r.body.dates, ['2026-11-21', '2026-11-20']);
+    assert.deepEqual(r.body.leagues, ['Ligue A']);
+    assert.deepEqual(r.body.matchs.map((m) => m.fixtureId), ['m-2', 'm-0']);
+
+    assert.deepEqual(r.body.matchs[0], {
+      fixtureId: 'm-2',
+      date: '2026-11-21',
+      league: 'Ligue A',
+      home: 'Paris',
+      away: 'Lyon',
+      score: '2-1',
+      miTemps: '1-0',
+      verified: true,
+      favori: { label: '1', probPct: 55 },
+      signature: 'SIG-A',
+      complet: true,
+      intensity: 'equilibre',
+      marches: 3,
+      source: 'flashscore',
+      capturedAt: '2026-11-21T12:00:00.000Z',
+    });
+
+    const tieRow = r.body.matchs[1];
+    assert.equal(tieRow.verified, null);
+    assert.deepEqual(tieRow.favori, { label: '1', probPct: 60 });
+    assert.equal(tieRow.marches, 3);
+
+    const all = await get(base, '/api/lab/v2/matches?source=all');
+    assert.equal(all.body.total, 3, 'source=all réintègre les observations historiques');
+    assert.deepEqual(all.body.leagues, ['Ligue A', 'Ligue B']);
+    assert.deepEqual(all.body.matchs.map((m) => m.fixtureId), ['m-2', 'm-1', 'm-0']);
+    const noScore = all.body.matchs[1];
+    assert.equal(noScore.score, null);
+    assert.equal(noScore.miTemps, null);
+    assert.equal(noScore.verified, false);
+    assert.equal(noScore.favori, null, 'favori nul sans marché 1x2');
+    assert.equal(noScore.signature, null);
+    assert.equal(noScore.complet, false);
+    assert.equal(noScore.marches, 1);
+    assert.equal(noScore.source, 'autre-source');
+    assert.equal(noScore.capturedAt, null);
+  }, (sources) => {
+    sources.labStore.observations = [verified, unverified, tie];
+  });
+});
+
+test('Lab v2 : /matches filtres date/ligue, tri asc et pagination défensive', async () => {
+  const rows = [];
+  for (let i = 1; i <= 4; i += 1) {
+    rows.push(observation(i, { fixtureId: `g-${i}`, date: '2026-11-20', league: 'Ligue A' }));
+  }
+  rows.push(observation(9, { fixtureId: 'h-1', date: '2026-11-21', league: 'Ligue A' }));
+  rows.push(observation(10, { fixtureId: 'h-2', date: '2026-11-20', league: 'Ligue B' }));
+
+  await withApp(async (base) => {
+    const query = new URLSearchParams({ date: '2026-11-20', league: 'Ligue A', tri: 'date-asc', limit: '2', offset: '1' });
+    const asc = await get(base, `/api/lab/v2/matches?${query}`);
+    assert.equal(asc.status, 200);
+    assert.equal(asc.body.total, 4, 'total compté après filtres mais avant pagination');
+    assert.deepEqual(asc.body.dates, ['2026-11-20']);
+    assert.deepEqual(asc.body.leagues, ['Ligue A']);
+    assert.deepEqual(asc.body.matchs.map((m) => m.fixtureId), ['g-2', 'g-3']);
+
+    const desc = await get(base, `/api/lab/v2/matches?${new URLSearchParams({ date: '2026-11-20', league: 'Ligue A', tri: 'date-desc', limit: '2', offset: '1' })}`);
+    assert.deepEqual(desc.body.matchs.map((m) => m.fixtureId), ['g-3', 'g-2']);
+
+    const clamp = await get(base, '/api/lab/v2/matches?date=2026-11-20&league=Ligue%20A&limit=999');
+    assert.equal(clamp.body.matchs.length, 4, 'limit ramené à 500');
+    assert.equal(clamp.body.matchs[0].fixtureId, 'g-4');
+
+    const defensive = await get(base, '/api/lab/v2/matches?limit=0&offset=-3');
+    assert.equal(defensive.body.total, 6);
+    assert.equal(defensive.body.matchs.length, 1, 'limit=0 ramené à 1 et offset négatif ramené à 0');
+    assert.equal(defensive.body.matchs[0].fixtureId, 'h-1');
+
+    const invalid = await get(base, '/api/lab/v2/matches?tri=nope&limit=abc&offset=abc');
+    assert.equal(invalid.body.matchs.length, 6, 'valeurs invalides retombent sur les défauts');
+  }, (sources) => {
+    sources.labStore.observations = rows;
+  });
+});

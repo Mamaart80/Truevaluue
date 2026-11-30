@@ -83,6 +83,7 @@ export const api = {
   labConvergences: () => requestLab('/convergences'),
   labContradictions: () => requestLab('/contradictions'),
   labMovements: () => requestLab('/movements'),
+  labMatches: (params = {}) => requestLab(`/matches?${new URLSearchParams(params)}`),
   labPatterns: () => requestLab('/patterns'),
   labCompare: (codes = []) => requestLab(`/compare?codes=${encodeURIComponent(codes.join(','))}`),
 };

@@ -170,6 +170,8 @@ test('Phase 4 : vocabulaire corrigé et appels v2 réels dans le code source', (
 test('Lab v2 : navigation interactive entre les vues et fiches détail', () => {
   const view = fs.readFileSync(path.join(ROOT, 'site/modules/views/labV2.js'), 'utf8');
   const app = fs.readFileSync(path.join(ROOT, 'site/app.js'), 'utf8');
+  const api = fs.readFileSync(path.join(ROOT, 'site/modules/api.js'), 'utf8');
+  const stateSrc = fs.readFileSync(path.join(ROOT, 'site/modules/state.js'), 'utf8');
   for (const marker of ['data-lv2-market', 'data-lv2-detail', 'data-lv2-code', 'data-lv2-remove', 'data-lab-query', 'openLabDetail']) {
     assert.ok(view.includes(marker), `${marker} absent du Lab v2`);
   }
@@ -177,4 +179,15 @@ test('Lab v2 : navigation interactive entre les vues et fiches détail', () => {
     assert.ok(app.includes(marker), `${marker} non géré par l’application`);
   }
   assert.ok(view.includes('id="lv2-list"'));
+  // Onglet « Matchs » : filtres, chargement et clé de fiche détail stable.
+  for (const marker of ['data-lab-match-filter', "['matchs', 'Matchs']", 'matchs: () => matchs(d)', 'fixtureId}|${row.date}']) {
+    assert.ok(view.includes(marker), `${marker} absent de la vue Matchs`);
+  }
+  for (const marker of ['labMatchTri', 'labMatches', 'labMatchFilter']) {
+    assert.ok(app.includes(marker), `${marker} non géré par l’application`);
+  }
+  for (const marker of ['labMatchTri', 'labMatchDate', 'labMatchLeague']) {
+    assert.ok(stateSrc.includes(marker), `${marker} absent de l’état`);
+  }
+  assert.ok(api.includes('labMatches'), 'labMatches absent du client API');
 });

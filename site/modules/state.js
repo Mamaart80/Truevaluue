@@ -37,6 +37,10 @@ export const state = {
   labFiltres: { ...DEFAULT_LAB_FILTRES },
   labQuery: '',
   labShowAll: false,
+  labMatchTri: 'date-desc',
+  labMatchDate: 'all',
+  labMatchLeague: 'all',
+  labMatchSource: 'flashscore',
   loading: false,
   error: null,
   isTelegram: false,
@@ -72,6 +76,13 @@ export function removeLabCompare(code) {
 
 export function resetLabFiltres() {
   state.labFiltres = { ...DEFAULT_LAB_FILTRES };
+}
+
+export function resetLabMatchFiltres() {
+  state.labMatchTri = 'date-desc';
+  state.labMatchDate = 'all';
+  state.labMatchLeague = 'all';
+  state.labMatchSource = 'flashscore';
 }
 
 export function markOnboardingDone() {

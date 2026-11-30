@@ -2065,6 +2065,75 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
   });
 
+  // Lecture paginée des observations : route en lecture seule, aucun score n'est
+  // recalculé ni inventé (les scores viennent exclusivement des observations).
+  app.get('/api/lab/v2/matches', (req, res) => {
+    const tri = String(req.query?.tri) === 'date-asc' ? 'date-asc' : 'date-desc';
+    const dateFilter = String(req.query?.date || 'all');
+    const leagueFilter = String(req.query?.league || 'all');
+    // Les observations historiques d'avant la migration ont une autre source
+    // (`therundown`) et des signatures partielles : on ne les affiche que sur
+    // demande explicite pour ne pas mélanger deux jeux de données.
+    const sourceFilter = String(req.query?.source || 'flashscore');
+    const parsedLimit = Number.parseInt(String(req.query?.limit), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
+    const parsedOffset = Number.parseInt(String(req.query?.offset), 10);
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+
+    const filtered = (labStore.observations || []).filter((o) => {
+      if (dateFilter !== 'all' && String(o.date || '').slice(0, 10) !== dateFilter) return false;
+      if (leagueFilter !== 'all' && (o.league || '?') !== leagueFilter) return false;
+      if (sourceFilter !== 'all' && (o.source || 'flashscore') !== 'flashscore') return false;
+      return true;
+    });
+
+    const sign = tri === 'date-asc' ? 1 : -1;
+    const compare = (a, b) => (a < b ? -sign : a > b ? sign : 0);
+    const sorted = [...filtered].sort((a, b) => {
+      const byDate = compare(String(a.date || '').slice(0, 10), String(b.date || '').slice(0, 10));
+      if (byDate !== 0) return byDate;
+      return compare(String(a.fixtureId ?? ''), String(b.fixtureId ?? ''));
+    });
+
+    const dates = [...new Set(filtered.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))]
+      .sort()
+      .reverse();
+    const leagues = [...new Set(filtered.map((o) => o.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const sourceNames = [...new Set((labStore.observations || []).map((o) => o.source || 'flashscore'))].sort();
+
+    const matchs = sorted.slice(offset, offset + limit).map((o) => {
+      const r = o.results || {};
+      return {
+        fixtureId: String(o.fixtureId ?? ''),
+        date: String(o.date || '').slice(0, 10),
+        league: o.league || '?',
+        home: o.home || null,
+        away: o.away || null,
+        score: Number.isFinite(r.homeScore) && Number.isFinite(r.awayScore) ? `${r.homeScore}-${r.awayScore}` : null,
+        miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
+        verified: r.resultVerified ?? null,
+        favori: favoriteOf(o.markets?.['1x2'] || []),
+        signature: o.signature?.code || null,
+        complet: Boolean(o.signature?.complet),
+        intensity: o.intensity || null,
+        marches: LAB_MARKETS.filter((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s?.probPct))).length,
+        source: o.source || 'flashscore',
+        capturedAt: o.capturedAt || null,
+      };
+    });
+
+    return sendJson(req, res, 200, {
+      ok: true,
+      version: sources.lab.version,
+      total: filtered.length,
+      dates,
+      leagues,
+      sources: sourceNames,
+      source: sourceFilter,
+      matchs,
+    });
+  });
+
   // Collecte Flashscore : source unique du Lab v2.
   app.post('/api/lab/v2/collect-flashscore', requireAdmin, async (req, res) => {
     const date = String(req.body?.date || req.query?.date || '').slice(0, 10);

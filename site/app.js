@@ -1,5 +1,5 @@
 import { api, authenticateTelegram } from './modules/api.js';
-import { state, toggleFollow, addLabCompare, removeLabCompare, resetLabFiltres } from './modules/state.js';
+import { state, toggleFollow, addLabCompare, removeLabCompare, resetLabFiltres, resetLabMatchFiltres } from './modules/state.js';
 import { initSheet, openSheet, closeSheet } from './modules/ui/sheet.js';
 import { toast } from './modules/ui/toast.js';
 import { esc, FOOT } from './modules/ui/format.js';
@@ -10,6 +10,15 @@ import { renderLabV2, openLabDetail, refreshLabList } from './modules/views/labV
 
 let currentDetail = null;
 let searchTimer = null;
+
+// Change d'onglet du Lab : les filtres de la vue quittée ne doivent jamais
+// rester actifs quand on y revient depuis une autre vue.
+function setLabVue(vue) {
+  if (state.labVue === 'matchs' && vue !== 'matchs') resetLabMatchFiltres();
+  state.labVue = vue;
+  state.labQuery = '';
+  state.labShowAll = false;
+}
 
 function applyTheme(tg) {
   const root = document.documentElement;
@@ -78,6 +87,7 @@ async function load() {
         convergences: () => api.labConvergences(),
         contradictions: () => api.labContradictions(),
         movements: () => api.labMovements(),
+        matchs: () => api.labMatches({ tri: state.labMatchTri, date: state.labMatchDate, league: state.labMatchLeague, source: state.labMatchSource, limit: 200 }),
         patterns: () => api.labPatterns(),
         compare: () => api.labCompare(state.labCompare),
       };
@@ -101,6 +111,7 @@ function go(tab) {
     state.originTab = state.tab;
   }
   if (tab !== 'lv2') {
+    resetLabMatchFiltres();
     state.labQuery = '';
     state.labShowAll = false;
   }
@@ -184,35 +195,28 @@ document.addEventListener('click', async (e) => {
     return render();
   }
   if (b.dataset.lv2) {
-    state.labVue = b.dataset.lv2;
-    state.labQuery = '';
-    state.labShowAll = false;
+    setLabVue(b.dataset.lv2);
     return load();
   }
   if (b.dataset.lv2Compare) {
     const code = b.dataset.lv2Compare;
     if (!addLabCompare(code) && !state.labCompare.includes(code)) toast('Le comparateur est limité à 6 codes.');
     closeSheet();
-    state.labQuery = '';
-    state.labShowAll = false;
-    state.labVue = 'compare';
+    setLabVue('compare');
     return load();
   }
   if (b.dataset.lv2Code) {
     closeSheet();
     resetLabFiltres();
+    setLabVue('configurations');
     state.labQuery = b.dataset.lv2Code;
-    state.labShowAll = false;
-    state.labVue = 'configurations';
     return load();
   }
   if (b.dataset.lv2Market) {
     closeSheet();
     resetLabFiltres();
     state.labFiltres.market = b.dataset.lv2Market;
-    state.labQuery = '';
-    state.labShowAll = false;
-    state.labVue = b.dataset.lv2View || 'configurations';
+    setLabVue(b.dataset.lv2View || 'configurations');
     return load();
   }
   if (b.dataset.lv2Detail) return openLabDetail(b.dataset.lv2Detail);
@@ -270,6 +274,14 @@ document.addEventListener('change', (e) => {
     state.labFiltres[filter] = e.target.value;
     return load();
   }
+  const matchFilter = e.target?.dataset?.labMatchFilter;
+  if (matchFilter === 'tri') state.labMatchTri = e.target.value;
+  else if (matchFilter === 'date') state.labMatchDate = e.target.value;
+  else if (matchFilter === 'league') state.labMatchLeague = e.target.value;
+  else if (matchFilter === 'source') state.labMatchSource = e.target.value;
+  else return;
+  state.labShowAll = false;
+  load();
 });
 
 document.addEventListener('input', (e) => {

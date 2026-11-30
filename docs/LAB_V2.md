@@ -19,7 +19,7 @@ bookmakers le permettent.
 | Data Hub | `src/flashscore.js` | Feed de la date (`x-fsign`), cotes par match (GraphQL `_hash=oce`), agrégation des bookmakers en une cote par issue, score mi-temps, throttling et disjoncteur anti-ban. |
 | Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
 | API | `server.js` (`/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
-| UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues reliées, recherche locale et fiches détail. |
+| UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 9 vues reliées, recherche locale et fiches détail. |
 
 Le stockage persistant ajoute deux fichiers dans Cloudflare KV :
 `lab-observations.json` et `lab-meta.json`, écrits en JSON compact. Chaque
@@ -42,6 +42,22 @@ L'UI est un tableau de bord navigable, pas une suite d'écrans isolés :
 
 Les réponses `/api/lab/v2/convergences`, `contradictions` et `movements`
 exposent `code` pour permettre ce lien vers la configuration correspondante.
+
+### Vue « Matchs »
+
+`GET /api/lab/v2/matches` expose une liste **compacte** des matchs enregistrés :
+date, compétition, équipes, score final et score mi-temps (ou `null` tant que le
+match n'est pas terminé), favori 1X2, signature, nombre de marchés et statut de
+vérification du résultat (`verified` : `true` / `false` / `null`). Les filtres
+`date`, `league` et le tri `tri=date-desc|date-asc` sont appliqués côté serveur,
+avec `limit`/`offset` bornés. Les observations historiques d'avant la migration
+(`source` autre que `flashscore`, signatures partielles) sont masquées par défaut :
+`source=all` les réintègre. Aucune valeur absente n'est inventée : un score
+inconnu s'affiche « en attente ».
+
+L'onglet « Matchs » réutilise la recherche et la pagination des autres vues ;
+la fiche détail s'appuie sur la clé stable `fixtureId|date`, donc elle reste
+correcte même avec des filtres actifs.
 
 ## Variables d'environnement
 

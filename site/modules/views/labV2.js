@@ -4,6 +4,7 @@ import { esc, f1, pct, pval, int, bar, sourceBanner, FOOT, skeleton, errorState 
 
 const VUES = [
   ['general', 'Général'],
+  ['matchs', 'Matchs'],
   ['configurations', 'Configurations'],
   ['performance', 'Performance'],
   ['convergences', 'Convergences'],
@@ -63,6 +64,7 @@ function general(d) {
   </div>
   <div class="cd"><div class="mt">Explorer les données</div>
     <div class="gr" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      ${quickCard('Matchs', int(d.observations), 'matchs', 'Voir les matchs enregistrés')}
       ${quickCard('Signatures', int(d.signatures_completes), 'configurations', 'Voir les configurations')}
       ${quickCard('Marchés', int(Object.keys(coverage).length), 'performance', 'Voir la performance')}
       ${quickCard('Motifs', '—', 'patterns', 'Tester les signatures')}
@@ -78,13 +80,56 @@ function general(d) {
   </div>`;
 }
 
+function verifiedTag(verified) {
+  if (verified === true) return '<span class="tag ok">vérifié</span>';
+  if (verified === false) return '<span class="tag wa">en désaccord</span>';
+  return '<span class="tag ac">non vérifié</span>';
+}
+
+function matchCard(m, i) {
+  const signature = typeof m.signature === 'string' ? m.signature : m.signature?.code;
+  const complet = m.complet ?? m.signature?.complet;
+  const score = m.score
+    ? `<span class="tag ok" style="font-size:15px">${esc(m.score)}</span>`
+    : '<span class="tag wa">score en attente</span>';
+  const fav = m.favori;
+  return `<div class="rw" style="display:block">
+    <div class="r"><b>${esc(m.home || '—')} – ${esc(m.away || '—')}</b>${score}${detailButton('matchs', m, i)}</div>
+    <div class="sm">${esc(m.date || '—')} · ${esc(m.league || '—')} · MT ${esc(m.miTemps || '—')} · ${int(m.marches)} marché(s) · ${verifiedTag(m.verified)}</div>
+    ${fav ? bar(`${fav.label} (favori)`, fav.probPct, 'var(--ac)', pct(fav.probPct)) : ''}
+    <div class="sm">Signature ${esc(signature || '—')}${complet ? ' · complète' : ''}</div>
+  </div>`;
+}
+
+function matchs(d) {
+  const found = d.matchs || [];
+  const rows = found.filter(matchQuery);
+  const page = withPage(rows);
+  const limitNote = found.length < (d.total || 0) ? ' · 200 premiers affichés, affinez les filtres' : '';
+  return `<div class="cd">
+    ${selectFilter('data-lab-match-filter', 'tri', 'Tri', [['date-desc', 'Date ↓'], ['date-asc', 'Date ↑']], state.labMatchTri)}
+    ${selectFilter('data-lab-match-filter', 'date', 'Date', [['all', 'Toutes les dates'], ...(d.dates || []).map((v) => [v, v])], state.labMatchDate)}
+    ${selectFilter('data-lab-match-filter', 'league', 'Ligue', [['all', 'Toutes les ligues'], ...(d.leagues || []).map((v) => [v, v])], state.labMatchLeague)}
+    ${selectFilter('data-lab-match-filter', 'source', 'Source', [['flashscore', 'Flashscore'], ['all', 'Toutes (historique inclus)']], state.labMatchSource)}
+    <input data-lab-query="1" type="search" value="${esc(state.labQuery)}" placeholder="Rechercher une équipe, une ligue, une signature…" aria-label="Rechercher dans les matchs du Lab v2" style="margin-top:8px">
+    <div class="sm" style="margin-top:8px">${int(d.total)} match(s)${limitNote}</div>
+  </div>
+  <div class="cd"><div class="mt">Matchs enregistrés</div>
+    <div>${page.visible.length ? page.visible.map(matchCard).join('') : '<div class="empty">Aucun match pour ces filtres.</div>'}
+    ${page.more}</div>
+  </div>`;
+}
+
+function selectFilter(attr, key, label, values, current) {
+  return `<label class="sm" style="display:inline-block;margin-right:8px">${esc(label)}
+    <select ${attr}="${esc(key)}" style="font:inherit;color:inherit;background:var(--bg);border:.5px solid var(--bd);border-radius:10px;padding:4px">
+      ${values.map(([v, l]) => `<option value="${esc(v)}"${String(current) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+    </select></label>`;
+}
+
 function filters(d) {
   const f = state.labFiltres;
-  const sel = (name, values, current) =>
-    `<label class="sm" style="display:inline-block;margin-right:8px">${name}
-      <select data-lab-filter="${name}" style="font:inherit;color:inherit;background:var(--bg);border:.5px solid var(--bd);border-radius:10px;padding:4px">
-        ${values.map(([v, l]) => `<option value="${esc(v)}"${String(current) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}
-      </select></label>`;
+  const sel = (name, values, current) => selectFilter('data-lab-filter', name, name, values, current);
   return `<div class="cd">${sel('balanced', [['all', 'Tous drapeaux'], ['1', 'Équilibrés'], ['0', 'Non équilibrés']], f.balanced)}
     ${sel('intensity', [['all', 'Toutes intensités'], ['equilibre', 'Équilibre'], ['faible', 'Faible'], ['moderee', 'Modérée'], ['forte', 'Forte'], ['extreme', 'Extrême']], f.intensity)}
     ${sel('market', [['all', 'Tous marchés'], ...MARKETS], f.market)}
@@ -115,6 +160,7 @@ export function detailKey(kind, row, index) {
   if (kind === 'markets') return row?.marche || row?.market || row?.['marché'] || `i${index}`;
   if (kind === 'cells') return row ? `${row.market}||${row.league}` : `i${index}`;
   if (kind === 'movements') return row ? `${row.fixtureId}|${row.market}|${row.side}` : `i${index}`;
+  if (kind === 'matchs') return row ? `${row.fixtureId}|${row.date}` : `i${index}`;
   return row?.fixtureId ?? `i${index}`;
 }
 
@@ -231,6 +277,7 @@ function contentFor(d) {
     convergences: () => listView('Convergences (accord entre bookmakers)', d.items || [], ['convergences', 'neutrals', 'contradictions'], 'convergences'),
     contradictions: () => listView('Contradictions', d.items || [], ['contradictions', 'profil_incoherent'], 'contradictions'),
     movements: () => movements(d),
+    matchs: () => matchs(d),
     patterns: () => patterns(d),
     compare: () => compare(d),
   }[state.labVue] || general)();
@@ -280,6 +327,7 @@ function detailSource(d, kind) {
   if (kind === 'cells') return d.par_ligue_et_marche?.cells || [];
   if (kind === 'patterns') return (d.motifs || []).map((x) => ({ ...x, kind: 'motif' }));
   if (kind === 'compare') return d.comparaison || [];
+  if (kind === 'matchs') return d.matchs || [];
   return d.items || [];
 }
 
