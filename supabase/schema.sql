@@ -17,6 +17,13 @@ comment on table public.app_state is
 
 alter table public.app_state enable row level security;
 
+-- Depuis 2026-10-30 les nouvelles tables public ne sont plus exposées
+-- automatiquement à l'API Data : accorder explicitement l'accès au rôle
+-- service_role (utilisé par la clé secrète du serveur). Aucun grant à anon
+-- ni authenticated : le client navigateur ne peut pas atteindre cette table.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.app_state to service_role;
+
 -- Aucune politique anon/authenticated : seul le service_role (serveur) y accède.
 -- Si tu veux lire les données depuis le dashboard Supabase avec la clé anon,
 -- ajoute une politique SELECT explicite, mais jamais sur service_role.

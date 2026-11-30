@@ -31,7 +31,7 @@ test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async
   const cfg = {
     storageBackend: 'supabase',
     supabaseUrl: 'https://project.supabase.co/',
-    supabaseServiceKey: 'service-role-key',
+    supabaseServiceKey: 'eyJlegacy-service-role-jwt',
   };
   const store = createSupabaseStorage({ cfg, fetchImpl });
   assert.equal(store.enabled, true);
@@ -43,8 +43,8 @@ test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async
   assert.ok(fs.existsSync(path.join(dir, 'observations.json')));
   assert.equal(fs.existsSync(path.join(dir, 'gap_snapshots.json')), false);
   assert.ok(calls[0].url.endsWith('/rest/v1/app_state?select=key,raw,value'));
-  assert.equal(calls[0].options.headers.apikey, 'service-role-key');
-  assert.equal(calls[0].options.headers.Authorization, 'Bearer service-role-key');
+  assert.equal(calls[0].options.headers.apikey, 'eyJlegacy-service-role-jwt');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer eyJlegacy-service-role-jwt');
 
   // Rien n'a changé depuis l'hydratation : aucune écriture.
   const flushed = await store.flush(dir);
@@ -67,6 +67,27 @@ test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async
   const third = await store.flush(dir);
   assert.deepEqual(third.saved, [], 'le même contenu ne repart pas');
   assert.equal(SUPABASE_FILES.length, 6);
+});
+
+test('Supabase : clé secrète sb_secret_... (apikey uniquement, pas de Bearer)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-supabase-secret-'));
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (options.method === 'POST') return { ok: true, status: 201 };
+    return { ok: true, status: 200, json: async () => [] };
+  };
+  const store = createSupabaseStorage({
+    cfg: {
+      storageBackend: 'supabase',
+      supabaseUrl: 'https://p.supabase.co',
+      supabaseServiceKey: 'sb_secret_abc123',
+    },
+    fetchImpl,
+  });
+  await store.hydrate(dir);
+  assert.equal(calls[0].options.headers.apikey, 'sb_secret_abc123');
+  assert.equal(calls[0].options.headers.Authorization, undefined);
 });
 
 test('Supabase : backend local et variables manquantes', async () => {

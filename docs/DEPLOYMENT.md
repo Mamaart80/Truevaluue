@@ -39,7 +39,7 @@ Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS
    ```bash
    node scripts/supabase-import.mjs
    ```
-4. Renseigner `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY` dans Render (dashboard) et, pour les tests locaux, dans `.env` (gitignoré).
+4. Renseigner `SUPABASE_URL` et `SUPABASE_SECRET_KEY` (clé `sb_secret_...`, ou l'ancienne `service_role` en legacy) dans Render (dashboard) et, pour les tests locaux, dans `.env` (gitignoré). Le serveur envoie la clé dans le header `apikey` ; pour une clé JWT legacy il ajoute aussi `Authorization: Bearer`.
 
 ## Secrets à fournir
 

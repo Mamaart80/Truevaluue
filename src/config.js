@@ -68,7 +68,9 @@ export function loadConfig() {
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
   supabaseUrl: env('SUPABASE_URL'),
-  supabaseServiceKey: env('SUPABASE_SERVICE_ROLE_KEY'),
+  // Nouvelle clé secrète (sb_secret_...) recommandée ; l'ancien service_role
+  // reste accepté pour la compatibilité (dépréciation annoncée pour 2027).
+  supabaseServiceKey: env('SUPABASE_SECRET_KEY') || env('SUPABASE_SERVICE_ROLE_KEY'),
   cloudflareAccountId: env('CLOUDFLARE_ACCOUNT_ID'),
   cloudflareKvNamespaceId: env('CLOUDFLARE_KV_NAMESPACE_ID'),
   cloudflareApiToken: env('CLOUDFLARE_API_TOKEN'),

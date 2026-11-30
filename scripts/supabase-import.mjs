@@ -18,9 +18,11 @@ for (const line of readFileSync(new URL('../.env', import.meta.url), 'utf8').spl
 
 /* global process, console, fetch */
 const url = String(process.env.SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/+$/, '');
-const key = process.env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
+const key =
+  process.env.SUPABASE_SECRET_KEY || env.SUPABASE_SECRET_KEY ||
+  process.env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !key) {
-  console.error('SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY sont requis dans .env ou l’environnement.');
+  console.error('SUPABASE_URL et SUPABASE_SECRET_KEY (ou SUPABASE_SERVICE_ROLE_KEY) sont requis dans .env ou l’environnement.');
   process.exit(1);
 }
 
@@ -46,7 +48,7 @@ for (const file of SUPABASE_FILES) {
     method: 'POST',
     headers: {
       apikey: key,
-      Authorization: `Bearer ${key}`,
+      ...(String(key).startsWith('eyJ') ? { Authorization: `Bearer ${key}` } : {}),
       'Content-Type': 'application/json',
       Accept: 'application/json',
       Prefer: 'resolution=merge-duplicates,return=minimal',

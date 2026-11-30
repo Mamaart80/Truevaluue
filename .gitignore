@@ -5,6 +5,8 @@ node_modules/
 data/*.db
 data/*.db-*
 data/gap_snapshots.json
+data/lab-*.json
+data/store-meta.json
 .cache/
 .config/
 .local/

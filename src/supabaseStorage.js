@@ -39,9 +39,12 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
   const synced = new Map();
   const digest = (body) => crypto.createHash('sha256').update(body).digest('hex');
 
+  // Les clés secrètes (sb_secret_...) vont dans le header `apikey`. Les
+  // anciennes clés service_role sont des JWT et acceptent aussi Bearer.
+  const isLegacyJwt = String(key).startsWith('eyJ');
   const headers = () => ({
     apikey: key,
-    Authorization: `Bearer ${key}`,
+    ...(isLegacyJwt ? { Authorization: `Bearer ${key}` } : {}),
     Accept: 'application/json',
     'Content-Type': 'application/json',
   });
