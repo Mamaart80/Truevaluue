@@ -68,7 +68,11 @@ test('Mini App : en-têtes privés, pages légales et fichiers de découverte', 
     const html = await home.text();
     assert.equal(home.status, 200);
     assert.match(home.headers.get('x-robots-tag') || '', /noindex/);
-    assert.match(home.headers.get('content-security-policy') || '', /frame-ancestors/);
+    const csp = home.headers.get('content-security-policy') || '';
+    assert.match(csp, /frame-ancestors/);
+    assert.match(csp, /script-src 'self' https:\/\/telegram\.org/, 'SDK Telegram doit rester chargeable');
+    assert.match(html, /<link rel="stylesheet" href="\/style\.css">/, 'CSS synchrone : pas d’attribut onload bloqué par la CSP');
+    assert.ok(!html.includes('onload='), 'aucun gestionnaire inline (bloqué par script-src)');
     assert.match(html, /<meta name="description" content="[^"]{120,160}"/);
     assert.match(html, /<link rel="canonical" href="https:\/\/truevalue-zsw1\.onrender\.com\/"/);
     assert.match(html, /rel="icon"/);
