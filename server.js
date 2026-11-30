@@ -41,7 +41,7 @@ import {
   verifyTelegramInitData,
 } from './src/auth.js';
 import { CalibrationStore } from './src/calibration.js';
-import { createCloudflareStorage } from './src/cloudflareStorage.js';
+import { createSupabaseStorage } from './src/supabaseStorage.js';
 import { buildComparison } from './src/compare.js';
 import { buildConfigurations, buildSignals, SIGNAL_PRESETS } from './src/configurations.js';
 import { loadConfig } from './src/config.js';
@@ -248,7 +248,7 @@ export function createSources(cfg = loadConfig()) {
       }
     ),
     calibration: new CalibrationStore(path.join(dataDir, 'observations.json'), {
-      forceJson: cfg.storageBackend === 'cloudflare',
+      forceJson: cfg.storageBackend === 'supabase',
     }),
   };
 }
@@ -300,8 +300,8 @@ export function createApp(sourcesOrCfg = null) {
   };
 
   // Stockage distant (Render n'a pas de disque persistant en plan gratuit).
-  const cloudflare = sources.cloudflare || createCloudflareStorage({ cfg });
-  sources.cloudflare = cloudflare;
+  const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
+  sources.remoteStorage = remoteStorage;
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
@@ -358,7 +358,7 @@ export function createApp(sourcesOrCfg = null) {
     } catch (err) {
       lab = { error: err?.message || String(err) };
     }
-    const stockage = await cloudflare.flush(path.dirname(calibration.filePath));
+    const stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
     return {
       recorded,
       recorded_signals: recordedSignals,
@@ -732,13 +732,13 @@ export function createApp(sourcesOrCfg = null) {
     }
     const update = req.body || {};
     // Le stockage Render n'a pas de disque persistant : toute mutation d'état
-    // (abonnement aux alertes, paiement) doit être poussée dans KV immédiatement.
+    // (abonnement aux alertes, paiement) doit être poussée dans Supabase immédiatement.
     const flushState = async () => {
-      if (!cloudflare.enabled) return;
+      if (!remoteStorage.enabled) return;
       try {
-        await cloudflare.flush(path.dirname(calibration.filePath));
+        await remoteStorage.flush(path.dirname(calibration.filePath));
       } catch (err) {
-        console.error('Flush KV après webhook impossible:', err?.message || err);
+        console.error('Flush Supabase après webhook impossible:', err?.message || err);
       }
     };
     // Les commandes /start, /alertes et /stop fonctionnent même si les paiements sont
@@ -2085,11 +2085,11 @@ export function createApp(sourcesOrCfg = null) {
       // Sur Render (sans disque persistant), sans flush immédiat les données
       // seraient perdues à côté d'un redémarrage avant le prochain cron.
       let stockage = null;
-      if (cloudflare.enabled) {
+      if (remoteStorage.enabled) {
         try {
-          stockage = await cloudflare.flush(path.dirname(calibration.filePath));
+          stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
         } catch (err) {
-          console.error('Flush KV après collecte Lab impossible:', err?.message || err);
+          console.error('Flush Supabase après collecte Lab impossible:', err?.message || err);
           stockage = { error: err?.message || String(err) };
         }
       }
@@ -2300,15 +2300,15 @@ export async function startServer(
     throw new Error('ADMIN_PASSCODE doit être défini pour démarrer en production.');
   }
 
-  // Render gratuit : pas de disque persistant. On hydrate depuis Cloudflare KV
+  // Render gratuit : pas de disque persistant. On hydrate depuis Supabase
   // avant de construire les stores, puis on-force le mode JSON.
-  if (sources.cfg?.storageBackend === 'cloudflare') {
-    const cloudflare = createCloudflareStorage({ cfg: sources.cfg });
-    sources.cloudflare = cloudflare;
-    if (cloudflare.enabled) {
+  if (sources.cfg?.storageBackend === 'supabase') {
+    const remoteStorage = createSupabaseStorage({ cfg: sources.cfg });
+    sources.remoteStorage = remoteStorage;
+    if (remoteStorage.enabled) {
       const dataDir = path.dirname(sources.calibration.filePath);
-      const hydrated = await cloudflare.hydrate(dataDir);
-      console.log(`Cloudflare KV : ${hydrated.loaded.length} fichier(s) hydraté(s).`);
+      const hydrated = await remoteStorage.hydrate(dataDir);
+      console.log(`Supabase : ${hydrated.loaded.length} fichier(s) hydraté(s).`);
       sources.calibration = new CalibrationStore(path.join(dataDir, 'observations.json'), {
         forceJson: true,
       });
@@ -2317,8 +2317,9 @@ export async function startServer(
         filePath: path.join(dataDir, 'gap_snapshots.json'),
         reportError: (ok, operation, err) => sources.calibration._recordPersistence?.(ok, operation, err),
       });
+      // Les fichiers Lab sont relus au moment de createApp (voir sources.labStore).
     } else {
-      console.warn(`Cloudflare KV inactif — variables manquantes : ${cloudflare.missing.join(', ')}`);
+      console.warn(`Supabase inactif — variables manquantes : ${remoteStorage.missing.join(', ')}`);
     }
   }
 
@@ -2360,8 +2361,8 @@ export async function startServer(
               sportscore: sources.sportscore,
               cfg: sources.cfg,
             });
-            if (sources.cloudflare?.enabled) {
-              await sources.cloudflare.flush(path.dirname(sources.calibration.filePath));
+            if (sources.remoteStorage?.enabled) {
+              await sources.remoteStorage.flush(path.dirname(sources.calibration.filePath));
             }
           } catch (err) {
             console.error('Erreur synchronisation automatique:', err);

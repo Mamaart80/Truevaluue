@@ -65,8 +65,10 @@ export function loadConfig() {
   alertMaxAgeS: envInt('ALERT_MAX_AGE_S', 600),
   alertDailyCap: envInt('ALERT_DAILY_CAP', 10),
   sourceStaleSecs: envInt('SOURCE_STALE_SECS', 600),
-  // Déploiement : stockage distant Cloudflare KV et cron externe.
+  // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
+  supabaseUrl: env('SUPABASE_URL'),
+  supabaseServiceKey: env('SUPABASE_SERVICE_ROLE_KEY'),
   cloudflareAccountId: env('CLOUDFLARE_ACCOUNT_ID'),
   cloudflareKvNamespaceId: env('CLOUDFLARE_KV_NAMESPACE_ID'),
   cloudflareApiToken: env('CLOUDFLARE_API_TOKEN'),

@@ -6,71 +6,99 @@ import test from 'node:test';
 
 import { createApp } from '../server.js';
 import { CalibrationStore } from '../src/calibration.js';
-import { createCloudflareStorage } from '../src/cloudflareStorage.js';
+import { createSupabaseStorage, SUPABASE_FILES } from '../src/supabaseStorage.js';
 
-test('Cloudflare KV : hydratation et sauvegarde des fichiers sans dépendance', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-cf-'));
+test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-supabase-'));
   const calls = [];
+  // Deux fichiers seulement sont présents dans la base ; flush ne doit
+  // réenvoyer que ceux qui ont changé depuis l'hydratation.
+  const present = {
+    'observations.json': '[]\n',
+    'signal_history.json': '[]\n',
+  };
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url, options });
-    if (options.method === 'PUT') return { ok: true, status: 200 };
-    if (['gap_snapshots.json', 'lab-observations.json', 'lab-meta.json'].some((f) => url.includes(f))) {
-      return { ok: false, status: 404 };
-    }
-    return { ok: true, status: 200, text: async () => '[]\n' };
+    if (options.method === 'POST') return { ok: true, status: 201 };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => Object.entries(present).map(([key, raw]) => ({
+        key, raw, value: JSON.parse(raw),
+      })),
+    };
   };
   const cfg = {
-    storageBackend: 'cloudflare',
-    cloudflareAccountId: 'acc',
-    cloudflareKvNamespaceId: 'ns',
-    cloudflareApiToken: 'token',
+    storageBackend: 'supabase',
+    supabaseUrl: 'https://project.supabase.co/',
+    supabaseServiceKey: 'service-role-key',
   };
-  const store = createCloudflareStorage({ cfg, fetchImpl });
+  const store = createSupabaseStorage({ cfg, fetchImpl });
   assert.equal(store.enabled, true);
-  assert.equal(store.backend, 'cloudflare_kv');
+  assert.equal(store.backend, 'supabase');
   assert.deepEqual(store.missing, []);
 
   const hydrated = await store.hydrate(dir);
-  assert.equal(hydrated.loaded.length, 3);
+  assert.deepEqual(hydrated.loaded, ['observations.json', 'signal_history.json']);
   assert.ok(fs.existsSync(path.join(dir, 'observations.json')));
   assert.equal(fs.existsSync(path.join(dir, 'gap_snapshots.json')), false);
+  assert.ok(calls[0].url.endsWith('/rest/v1/app_state?select=key,raw,value'));
+  assert.equal(calls[0].options.headers.apikey, 'service-role-key');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer service-role-key');
 
-  // Rien n'a changé depuis l'hydratation : aucune écriture KV (quota gratuit).
+  // Rien n'a changé depuis l'hydratation : aucune écriture.
   const flushed = await store.flush(dir);
   assert.deepEqual(flushed.saved, []);
-  assert.deepEqual(flushed.skipped, ['observations.json', 'signal_history.json', 'store-meta.json']);
-  assert.ok(calls.every((c) => c.url.includes('/accounts/acc/storage/kv/namespaces/ns/values/')));
-  assert.ok(calls.every((c) => c.options.headers.Authorization === 'Bearer token'));
+  assert.deepEqual(flushed.skipped, ['observations.json', 'signal_history.json']);
 
   // Seul le fichier modifié est réenvoyé, une seule fois.
   fs.writeFileSync(path.join(dir, 'store-meta.json'), '{"savedAt":"2026-11-30"}\n', 'utf8');
-  const putsBefore = calls.filter((c) => c.options.method === 'PUT').length;
+  const putsBefore = calls.filter((c) => c.options.method === 'POST').length;
   const second = await store.flush(dir);
   assert.deepEqual(second.saved, ['store-meta.json']);
   assert.deepEqual(second.skipped, ['observations.json', 'signal_history.json']);
-  assert.equal(calls.filter((c) => c.options.method === 'PUT').length, putsBefore + 1);
+  assert.equal(calls.filter((c) => c.options.method === 'POST').length, putsBefore + 1);
+  const put = calls.filter((c) => c.options.method === 'POST').at(-1);
+  assert.match(put.options.headers.Prefer, /merge-duplicates/);
+  assert.deepEqual(JSON.parse(put.options.body), {
+    key: 'store-meta.json', value: { savedAt: '2026-11-30' }, raw: '{"savedAt":"2026-11-30"}\n',
+  });
 
   const third = await store.flush(dir);
   assert.deepEqual(third.saved, [], 'le même contenu ne repart pas');
+  assert.equal(SUPABASE_FILES.length, 6);
 });
 
-test('Cloudflare KV : backend local et variables manquantes', async () => {
-  const disabled = createCloudflareStorage({ cfg: { storageBackend: 'local' } });
+test('Supabase : backend local et variables manquantes', async () => {
+  const disabled = createSupabaseStorage({ cfg: { storageBackend: 'local' } });
   assert.equal(disabled.enabled, false);
   assert.deepEqual(disabled.missing, []);
-  const incomplete = createCloudflareStorage({ cfg: { storageBackend: 'cloudflare' } });
+  const incomplete = createSupabaseStorage({ cfg: { storageBackend: 'supabase' } });
   assert.equal(incomplete.enabled, false);
-  assert.ok(incomplete.missing.includes('CLOUDFLARE_API_TOKEN'));
-  assert.equal((await incomplete.flush('/tmp')).saved.length, 0);
+  assert.ok(incomplete.missing.includes('SUPABASE_URL'));
+  assert.ok(incomplete.missing.includes('SUPABASE_SERVICE_ROLE_KEY'));
+  const result = await incomplete.flush('/tmp');
+  assert.equal(result.saved.length, 0);
+  assert.ok((await incomplete.hydrate('/tmp')).reason.includes('config manquante'));
 });
 
-test('Cron Render : secret X-Cron-Secret, sync puis flush KV', async () => {
+test('Supabase : erreur HTTP remontée au flush', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-supabase-err-'));
+  fs.writeFileSync(path.join(dir, 'observations.json'), '[]\n', 'utf8');
+  const store = createSupabaseStorage({
+    cfg: { storageBackend: 'supabase', supabaseUrl: 'https://p.supabase.co', supabaseServiceKey: 'k' },
+    fetchImpl: async () => ({ ok: false, status: 500, text: async () => 'boom' }),
+  });
+  await assert.rejects(() => store.flush(dir), /Supabase put observations.json: HTTP 500 boom/);
+});
+
+test('Cron Render : secret X-Cron-Secret, sync puis flush Supabase', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-cron-'));
   const cfg = {
     port: 0,
     adminPasscode: 'test-admin-secret-123',
     cronSecret: 'cron-secret-test',
-    storageBackend: 'cloudflare',
+    storageBackend: 'supabase',
     syncMode: 'external',
     // Aucune collecte réelle pendant le test du cron : ni Flashscore, ni
     // recoupement ESPN/SportScore (les sources injectées sont des stubs).
@@ -78,7 +106,7 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush KV', async () => {
     labVerifyResults: false,
   };
   const flushed = [];
-  const cloudflare = {
+  const remoteStorage = {
     enabled: true,
     flush: async (dataDir) => {
       flushed.push(dataDir);
@@ -88,7 +116,7 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush KV', async () => {
   const app = createApp({
     cfg,
     calibration: new CalibrationStore(path.join(dir, 'observations.json')),
-    cloudflare,
+    remoteStorage,
     scraper: {
       fetch: async () => ({ rows: [], error: null, ageSeconds: 0 }),
       cached: () => null,

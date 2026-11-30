@@ -12,7 +12,7 @@ function calibrationWith(heartbeats) {
 
 function statusWith(heartbeats) {
   return buildSourcesStatus({
-    cfg: { sourceStaleSecs: 600, storageBackend: 'cloudflare', syncMode: 'external' },
+    cfg: { sourceStaleSecs: 600, storageBackend: 'supabase', syncMode: 'external' },
     scraper: { cached: () => null },
     polymarket: { cache: new Map() },
     espn: { cache: new Map() },

@@ -1,0 +1,117 @@
+// Stockage distant (Supabase / Postgres) pour un déploiement Render sans disque
+// persistant. Aucune dépendance runtime : uniquement fetch + node:fs.
+//
+// Chaque fichier JSON du serveur est une ligne de la table `app_state` :
+//   key   text PRIMARY KEY
+//   value jsonb          -- contenu parsé
+//   raw   text           -- octets exacts, pour une hydratation sans reformattage
+//
+// La clé `service_role` reste côté serveur : elle n'est jamais exposée au client.
+// Les secrets sont lus depuis la config (eux-mêmes issus de .env / Render).
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const SUPABASE_FILES = Object.freeze([
+  'observations.json',
+  'signal_history.json',
+  'store-meta.json',
+  'gap_snapshots.json',
+  'lab-observations.json',
+  'lab-meta.json',
+]);
+
+export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
+  const url = String(cfg.supabaseUrl || '').replace(/\/+$/, '');
+  const key = cfg.supabaseServiceKey || null;
+  const enabled = cfg.storageBackend === 'supabase' && Boolean(url && key);
+  const restUrl = `${url}/rest/v1/app_state`;
+
+  const missing = [];
+  if (cfg.storageBackend === 'supabase') {
+    if (!url) missing.push('SUPABASE_URL');
+    if (!key) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  }
+
+  // Empreinte du dernier contenu connu : un fichier inchangé n'est pas
+  // réécrit. Évite d'user inutilement la bande passante et les écritures.
+  const synced = new Map();
+  const digest = (body) => crypto.createHash('sha256').update(body).digest('hex');
+
+  const headers = () => ({
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  });
+
+  const check = async (res, operation, rowKey) => {
+    if (res.ok) return true;
+    if (res.status === 404 && operation === 'get') return false;
+    const text = typeof res.text === 'function' ? await res.text() : '';
+    throw new Error(`Supabase ${operation} ${rowKey}: HTTP ${res.status} ${text.slice(0, 200)}`);
+  };
+
+  return {
+    enabled,
+    missing,
+    backend: enabled ? 'supabase' : 'local',
+    async hydrate(dataDir) {
+      const loaded = [];
+      if (!enabled) {
+        return { loaded, reason: missing.length ? `config manquante: ${missing.join(', ')}` : 'backend local' };
+      }
+      const res = await fetchImpl(`${restUrl}?select=key,raw,value`, { headers: headers() });
+      await check(res, 'get', 'app_state');
+      const rows = await res.json();
+      const byKey = new Map((Array.isArray(rows) ? rows : []).map((row) => [row.key, row]));
+      for (const file of SUPABASE_FILES) {
+        const row = byKey.get(file);
+        if (!row) continue;
+        const text = typeof row.raw === 'string' ? row.raw : JSON.stringify(row.value ?? null);
+        const target = path.join(dataDir, file);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, text, 'utf8');
+        synced.set(file, digest(text));
+        loaded.push(file);
+      }
+      return { loaded };
+    },
+    async flush(dataDir) {
+      const saved = [];
+      const skipped = [];
+      if (!enabled) {
+        return { saved, skipped, reason: missing.length ? `config manquante: ${missing.join(', ')}` : 'backend local' };
+      }
+      for (const file of SUPABASE_FILES) {
+        const target = path.join(dataDir, file);
+        if (!fs.existsSync(target)) continue;
+        const body = fs.readFileSync(target, 'utf8');
+        const hash = digest(body);
+        if (synced.get(file) === hash) {
+          skipped.push(file);
+          continue;
+        }
+        let value;
+        try {
+          value = JSON.parse(body);
+        } catch {
+          // Un JSON invalide ne doit pas être poussé : on le signale et on
+          // continue pour ne pas bloquer la synchronisation des autres clés.
+          console.warn(`Supabase flush: JSON invalide pour ${file}`);
+          continue;
+        }
+        const res = await fetchImpl(restUrl, {
+          method: 'POST',
+          headers: { ...headers(), Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify({ key: file, value, raw: body }),
+        });
+        await check(res, 'put', file);
+        synced.set(file, hash);
+        saved.push(file);
+      }
+      return { saved, skipped };
+    },
+  };
+}

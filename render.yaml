@@ -18,7 +18,7 @@ services:
       - key: PORT
         value: 8080
       - key: STORAGE_BACKEND
-        value: cloudflare
+        value: supabase
       - key: SYNC_MODE
         value: external
       - key: SYNC_INTERVAL_SECS
@@ -37,11 +37,9 @@ services:
         sync: false
       - key: CRON_SECRET
         sync: false
-      - key: CLOUDFLARE_ACCOUNT_ID
+      - key: SUPABASE_URL
         sync: false
-      - key: CLOUDFLARE_KV_NAMESPACE_ID
-        sync: false
-      - key: CLOUDFLARE_API_TOKEN
+      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: SPORTSCORE_API_KEY
         sync: false

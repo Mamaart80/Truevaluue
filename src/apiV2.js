@@ -319,9 +319,9 @@ export function buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore,
     stockage: {
       backend: cfg?.storageBackend || 'local',
       mode_cron: cfg?.syncMode || 'internal',
-      cloudflare_kv: cfg?.storageBackend === 'cloudflare'
+      supabase: cfg?.storageBackend === 'supabase'
         ? {
-            actif: Boolean(cfg?.cloudflareAccountId && cfg?.cloudflareKvNamespaceId && cfg?.cloudflareApiToken),
+            actif: Boolean(cfg?.supabaseUrl && cfg?.supabaseServiceKey),
           }
         : null,
     },
