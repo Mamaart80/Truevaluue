@@ -14,6 +14,13 @@ export function pct(value) {
   return typeof value === 'number' && Number.isFinite(value) ? `${f1(value)} %` : '—';
 }
 
+// p-valeurs et q-valeurs : trois décimales utiles, seuil de significativité explicite.
+export function pval(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  if (value < 0.001) return '< 0,001';
+  return value.toFixed(3).replace('.', ',');
+}
+
 export function int(value) {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.round(value).toLocaleString('fr-FR')

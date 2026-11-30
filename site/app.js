@@ -1,5 +1,5 @@
 import { api, authenticateTelegram } from './modules/api.js';
-import { state, toggleFollow } from './modules/state.js';
+import { state, toggleFollow, addLabCompare, removeLabCompare, resetLabFiltres } from './modules/state.js';
 import { initSheet, openSheet, closeSheet } from './modules/ui/sheet.js';
 import { toast } from './modules/ui/toast.js';
 import { esc, FOOT } from './modules/ui/format.js';
@@ -49,7 +49,10 @@ function render() {
   document.getElementById('app').innerHTML = view();
   const activeTab = state.tab === 'lv2' ? state.originTab : state.tab;
   document.querySelectorAll('#nv button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.tab === activeTab);
+    const active = b.dataset.tab === activeTab;
+    b.classList.toggle('on', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
 }
 
@@ -96,6 +99,10 @@ async function load() {
 function go(tab) {
   if (tab === 'lv2' && state.tab !== 'lv2') {
     state.originTab = state.tab;
+  }
+  if (tab !== 'lv2') {
+    state.labQuery = '';
+    state.labShowAll = false;
   }
   state.tab = tab;
   window.scrollTo(0, 0);
@@ -178,34 +185,43 @@ document.addEventListener('click', async (e) => {
   }
   if (b.dataset.lv2) {
     state.labVue = b.dataset.lv2;
+    state.labQuery = '';
+    state.labShowAll = false;
     return load();
   }
   if (b.dataset.lv2Compare) {
     const code = b.dataset.lv2Compare;
-    if (!state.labCompare.includes(code)) state.labCompare.push(code);
+    if (!addLabCompare(code) && !state.labCompare.includes(code)) toast('Le comparateur est limité à 6 codes.');
     closeSheet();
+    state.labQuery = '';
+    state.labShowAll = false;
     state.labVue = 'compare';
     return load();
   }
   if (b.dataset.lv2Code) {
     closeSheet();
+    resetLabFiltres();
     state.labQuery = b.dataset.lv2Code;
+    state.labShowAll = false;
     state.labVue = 'configurations';
     return load();
   }
   if (b.dataset.lv2Market) {
     closeSheet();
+    resetLabFiltres();
     state.labFiltres.market = b.dataset.lv2Market;
+    state.labQuery = '';
+    state.labShowAll = false;
     state.labVue = b.dataset.lv2View || 'configurations';
     return load();
   }
   if (b.dataset.lv2Detail) return openLabDetail(b.dataset.lv2Detail);
   if (b.dataset.lv2Remove) {
-    state.labCompare = state.labCompare.filter((c) => c !== b.dataset.lv2Remove);
+    removeLabCompare(b.dataset.lv2Remove);
     return load();
   }
   if (b.dataset.lv2Reset) {
-    state.labFiltres = { balanced: 'all', intensity: 'all', market: 'all', minN: 100 };
+    resetLabFiltres();
     state.labQuery = '';
     state.labShowAll = false;
     return load();

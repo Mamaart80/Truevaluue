@@ -22,10 +22,13 @@ bookmakers le permettent.
 | UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 8 vues reliées, recherche locale et fiches détail. |
 
 Le stockage persistant ajoute deux fichiers dans Cloudflare KV :
-`lab-observations.json` et `lab-meta.json`. Chaque observation porte
-`source: 'flashscore'` et la méta porte `collectedFrom: 'flashscore'`. Les
-valeurs absentes restent `null` / « échantillon insuffisant » : aucune cote n'est
-inventée.
+`lab-observations.json` et `lab-meta.json`, écrits en JSON compact. Chaque
+observation porte `source: 'flashscore'` et la méta porte
+`collectedFrom: 'flashscore'`. Les valeurs absentes restent `null` /
+« échantillon insuffisant » : aucune cote n'est inventée. Le flush KV compare
+une empreinte du contenu et n'envoie que les fichiers modifiés depuis
+l'hydratation : le quota gratuit de Workers KV (1 000 écritures par jour) ne
+part pas en six uploads toutes les 10 minutes.
 
 ## Navigation et interactivité
 
@@ -53,6 +56,7 @@ LAB_MIN_SIGNATURE_N=100
 LAB_MIN_LEAGUE_N=20
 LAB_BACKFILL_DAYS=3
 LAB_BATCH_SIZE=20
+LAB_VERIFY_RESULTS=1
 ```
 
 Variables facultatives de diagnostic : `FLASHSCORE_FEED_HOST`,
@@ -111,10 +115,18 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
 
 - Le score final vient du feed (`AG`/`AH`, uniquement quand `AB=3`).
 - Le score mi-temps exige un appel `df_sui_1_{id}` par match terminé, fait
-  seulement si la cote mi-temps existe. Un échec laisse `homeHt`/`awayHt` à
-  `null` : le bloc `half-time` reste alors sans résultat, sans invention.
+  seulement si la cote mi-temps existe. Le résumé donne aussi le score de la
+  deuxième période : la somme des deux périodes est comparée au score du feed
+  (`scoreVerified`). Un échec laisse `homeHt`/`awayHt` à `null` : le bloc
+  `half-time` reste alors sans résultat, sans invention.
+- **Recoupement indépendant** (`LAB_VERIFY_RESULTS=1`) : les matchs terminés
+  sont comparés avec ESPN puis SportScore (les mêmes sources que la calibration
+  du site). `results.resultVerified` vaut `true` (accord), `false` (désaccord)
+  ou `null` (source indisponible, non vérifié). Les observations en désaccord
+  sont **exclues des métriques** plutôt que de fausser Brier/log-loss/calibration.
 - La collecte est idempotente par `(fixtureId, date)` : relancer la même date
-  écrase les observations correspondantes sans doubler le total.
+  remplace l'observation, mais **conserve l'historique de ses snapshots**
+  (ouverture/clôture de chaque passage) pour la vue Mouvements.
 
 ## Débit, rate limit et protection de l'IP
 
@@ -140,6 +152,9 @@ C'est le point le plus sensible : Flashscore n'est pas une API publique.
 - **5xx** : même backoff, deux tentatives.
 - **403** : disjoncteur de 30 minutes. Toute collecte est refusée pendant ce
   délai et la date n'est **pas** marquée comme collectée.
+- **Cotes toutes en échec** : si tous les matchs d'un lot échouent côté cotes
+  (hash retiré, 5xx en série), la journée n'est pas marquée collectée et le lot
+  est retenté au même offset au passage suivant, au lieu de figer un trou.
 - **Verrou d'exécution** : le cron et la route admin ne peuvent pas lancer deux
   collectes en parallèle.
 - **Journal** : `source.calls`, `source.lastStatus`, `source.blockedUntil` sont
@@ -153,20 +168,21 @@ route appelle `runLabCollection()` **avant** le flush KV :
 - elle prélève **un lot du jour courant** à chaque passage (matchs à venir comme
   terminés) et, s'il reste un jour passé incomplet, **un lot du plus ancien**
   jour manquant sur la fenêtre `LAB_BACKFILL_DAYS` (3 par défaut, 0–30) ;
-- le jour courant n'est jamais marqué comme fait : il est repris depuis le
-  début du feed à chaque passage, ce qui rafraîchit les cotes des matchs à
-  venir et complète les scores une fois les matchs terminés ;
+- le jour courant n'est jamais marqué comme fait : ses lots s'enchaînent au fil
+  des passages, et le curseur revient à zéro une fois la journée parcourue, ce
+  qui rafraîchit les cotes des matchs à venir et complète les scores ;
 - `labProgress` mémorise l'offset atteint pour chaque date partiellement
   collectée ; une fois la date parcourue en entier, l'offset est oublié et le
   jour courant repart de zéro au passage suivant ;
 - `collectedDays` ne reçoit qu'une date **passée et entièrement parcourue** ;
-- une collecte interrompue par un 403 n'ajoute pas la date à `collectedDays` :
-  le passage suivant la reprend après le disjoncteur ;
+- une collecte interrompue par un 403 ou dont toutes les cotes ont échoué
+  n'ajoute pas la date à `collectedDays` : le passage suivant la reprend (après
+  le disjoncteur, ou au même offset) ;
 - le flush Cloudflare KV qui suit rend les observations persistées immédiatement.
 
 Le garde-fou est basé sur les dates UTC. Une collecte manuelle d'une date passée
-la marque terminée si elle a été parcourue en entier ; une collecte manuelle du
-jour courant ne la retire jamais de la file.
+la marque terminée si elle a été parcourue en entier et que les cotes ont
+répondu ; une collecte manuelle du jour courant ne la retire jamais de la file.
 
 ## Déclenchement manuel de la collecte
 
@@ -176,15 +192,23 @@ jour courant ne la retire jamais de la file.
 #    {"date":"2026-11-29"}
 ```
 
-La réponse expose `evenements`, `observations`, `ignores`, `appels`, `warnings`
-et `blocked`. Un 409 signifie qu'une collecte est déjà en cours, un 503 que
-`FLASHSCORE_ENABLED=0`.
+La réponse expose `evenements`, `observations`, `ignores`, `cotes_echouees`,
+`verification`, `total`, `appels`, `matchs`, `suite`, `termine`, `warnings`,
+`blocked` et `stockage`. Un 409 signifie qu'une collecte est déjà en cours, un
+503 que `FLASHSCORE_ENABLED=0`, un 400 que la date n'est pas une date calendaire
+valide.
+
+Comme le cron, la route ne traite **qu'un lot** (`LAB_BATCH_SIZE`) à partir du
+curseur `labProgress` : `suite` donne l'offset suivant et `termine` indique que
+la journée est parcourue. Le flush Cloudflare KV est déclenché immédiatement
+après la collecte, sinon les données resteraient sur le disque volatile de Render.
 
 ## Limites assumées en Phase 1
 
-- Un snapshot par date : l'axe variation est **ouverture → clôture**, jamais une
-  trajectoire horaire. Flashscore fournit `opening` et `value`, mais le stockage
-  actuel ne conserve qu'un point par jour.
+- L'axe variation est **ouverture → clôture** (les cotes `opening` et `value`
+  sont toutes deux stockées), avec un snapshot par passage de collecte. Il n'y
+  a pas de trajectoire intraday : Flashscore ne fournit pas d'horodatage des
+  mouvements.
 - Une seule cote agrégée par issue (médiane) : le détail par bookmaker reste
   disponible dans `oddsByBookmaker` mais n'entre pas dans la cote de clôture.
 - Les signatures ne sont affichées avec statistiques qu'au-dessus de
@@ -198,9 +222,11 @@ et `blocked`. Un 409 signifie qu'une collecte est déjà en cours, un 503 que
 - Une journée complète peut durer 20–40 min : la collecte est assemblée en
   mémoire et persistée à la fin. Un redémarrage du process pendant ce temps perd
   le travail en cours ; la date n'est pas marquée collectée et sera reprise.
-- Sans plafond de matchs, `lab-observations.json` croît d'environ 1 Mo par jour
-  collecté. La valeur Cloudflare KV est limitée à 25 Mio : prévoir une purge ou
-  un archivage avant saturation.
+- Volume constaté le 29/11/2026 : 950 matchs, lot de 20 en ~40 s et 27 appels,
+  6 matchs retenus (les 6 marchés couvrent ~30 % du feed). En JSON compact,
+  comptez ~4 Ko par observation, soit ~130 Ko pour une trentaine de matchs
+  retenus par jour : la valeur Cloudflare KV de 25 Mio laisse plusieurs mois,
+  mais il faudra une vraie base (ou une purge) avant saturation.
 - **Source fragile** : requête persistée non documentée (`_hash`), CGU Flashscore
   interdisant l'extraction automatisée. La collecte est donc lente, espacée et
   interruptible ; elle doit rester une brique d'analyse interne, pas un service

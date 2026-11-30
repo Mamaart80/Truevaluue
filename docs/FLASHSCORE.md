@@ -126,8 +126,10 @@ et couvrent tous les types de marchés.
 2. **Pas de filtre** : impossible de demander un seul bookmaker ou un seul
    marché ; chaque appel renvoie tout le tableau (56 Ko à 755 Ko selon le pays
    et le match). Pour 231 matchs français, compter ~20 Mo par collecte.
-3. **Pas d'historique** : uniquement ouverture + cote courante, sans horodatage
-   des mouvements. Un snapshot par collecte, pas de trajectoire.
+3. **Pas d'historique intraday** : uniquement ouverture + cote courante, sans
+   horodatage des mouvements. Le Lab conserve un snapshot par passage (phase
+   `opening` puis `close`), donc une trajectoire ouverture → clôture, mais pas
+   de courbe horaire.
 4. **Requête persistée non documentée** : le hash `_hash=oce` peut être retiré
    ou remplacé lors d'un déploiement Flashscore, sans annonce.
 5. **Cotes live** : présentes via `hasLiveBettingOffers` et `active` quand le
@@ -165,6 +167,10 @@ agrège les bookmakers en une médiane par issue et conserve le détail dans
 | Marchés requis | les 6 marchés Lab, sinon le match est écarté (`ignores`) |
 | Retry 429/5xx | `Retry-After` puis backoff, 2 tentatives |
 | 403 | disjoncteur 30 min, date non marquée collectée |
+| Cotes toutes en échec | date non marquée, lot retenté au même offset |
+| Cote d'ouverture | `opening` agrégé en `openingOdds` par issue (médiane) |
+| Identité des équipes | mapping domicile/extérieur du payload quand il existe, sinon ordre du feed |
+| Cohérence du score | somme des périodes de `df_sui_1_{id}` comparée aux champs `AG`/`AH` |
 | Parallélisme cron/admin | verrou d'exécution |
 | Journées collectées automatiquement | J0 (jour courant) et J-1 à J-`LAB_BACKFILL_DAYS` (3) |
 | Lots par passage de cron | 1 pour J0 + 1 pour le plus ancien jour manquant |

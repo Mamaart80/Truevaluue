@@ -39,7 +39,10 @@ export function configurationVersion(options = {}) {
     balancedThresholdPp: o.balancedThresholdPp,
     minSignatureN: o.minSignatureN,
     minLeagueN: o.minLeagueN,
+    lowReliabilityMaxN: o.lowReliabilityMaxN,
     wilsonZ: o.wilsonZ,
+    calibrationBuckets: o.calibrationBuckets,
+    shrinkageStrength: o.shrinkageStrength,
   });
   return `${LAB_CONFIG_VERSION}:${createHash('sha256').update(payload).digest('hex').slice(0, 12)}`;
 }
@@ -238,7 +241,14 @@ export function extendedStates(issue, balanced) {
 export function variationFromSnapshots(snapshots = [], market = null, side = null) {
   const usable = snapshots
     .filter((s) => s && (!market || s.market === market) && (!side || s.side === side) && Number.isFinite(s.probPct))
-    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    // L'ouverture précède toujours la clôture, même si les deux points portent
+    // le même `at` (une seule collecte). Les snapshots historiques sans phase
+    // restent triés par date, derrière l'ouverture.
+    .sort(
+      (a, b) =>
+        (a.phase === 'opening' ? 0 : 1) - (b.phase === 'opening' ? 0 : 1) ||
+        String(a.at).localeCompare(String(b.at))
+    );
   if (usable.length < 2) return null;
   const open = usable[0].probPct;
   const close = usable.at(-1).probPct;
@@ -295,12 +305,14 @@ export function twoProportionPValue(k1, n1, k2, n2) {
   // approximation normale, queue supérieure symétrisée
   const erf = Math.abs(z) / Math.SQRT2;
   const t = 1 / (1 + 0.3275911 * erf);
-  const approx =
-    1 -
+  // A&S 26.2.17 : 1 - P(t)*exp(-erf²) approxime erf(|z|/√2), c'est-à-dire la
+  // probabilité *intérieure*. La queue bilatérale (la p-value) est le complément,
+  // que l'on calcule directement pour éviter une annulation numérique.
+  const tail =
     ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
-      t *
-      Math.exp(-erf * erf);
-  return round(approx, 4);
+    t *
+    Math.exp(-erf * erf);
+  return round(tail, 4);
 }
 
 /**

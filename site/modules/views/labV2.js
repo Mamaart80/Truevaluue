@@ -1,6 +1,6 @@
 import { state } from '../state.js';
 import { openSheet } from '../ui/sheet.js';
-import { esc, f1, pct, int, bar, sourceBanner, FOOT, skeleton, errorState } from '../ui/format.js';
+import { esc, f1, pct, pval, int, bar, sourceBanner, FOOT, skeleton, errorState } from '../ui/format.js';
 
 const VUES = [
   ['general', 'Général'],
@@ -32,11 +32,10 @@ function header() {
   return `<div class="r" style="margin-bottom:10px"><div class="mt" style="font-size:18px">Laboratoire v2</div>
     <button type="button" class="ch" data-tab="${esc(state.originTab || 'ec')}">← Retour</button></div>
   <div class="seg" style="margin-bottom:10px">${VUES.map(([v, label]) =>
-    `<button type="button" class="ch${state.labVue === v ? ' on' : ''}" data-lv2="${v}">${label}</button>`
+    `<button type="button" aria-pressed="${state.labVue === v ? 'true' : 'false'}" class="ch${state.labVue === v ? ' on' : ''}" data-lv2="${v}">${label}</button>`
   ).join('')}</div>
   ${sourceBanner(state.data.sources?.sources)}
-  <div class="sm" style="margin-bottom:10px">Version : <b>${esc(d.version || '—')}</b> · source unique : Flashscore.
-    <button type="button" class="ch" data-lv2="general" style="margin-left:6px">Tableau de bord</button></div>`;
+  <div class="sm" style="margin-bottom:10px">Version : <b>${esc(d.version || '—')}</b> · source unique : Flashscore.</div>`;
 }
 
 function quickCard(label, value, vue, hint) {
@@ -48,7 +47,7 @@ function quickCard(label, value, vue, hint) {
 function general(d) {
   const src = d.source || {};
   const coverage = d.couverture || {};
-  const total = Math.max(1, int(d.observations) || 0);
+  const total = Math.max(1, Number(d.observations) || 0);
   return `<div class="cd"><div class="mt">Vue générale</div>
     <div class="gr" style="margin-top:8px">
       <div><span class="sm">Observations</span><b>${int(d.observations)}</b></div>
@@ -102,32 +101,41 @@ function matchQuery(row) {
   return JSON.stringify(row || {}).toLocaleLowerCase('fr').includes(q);
 }
 
-function withPage(rows, kind) {
+function withPage(rows) {
   const visible = state.labShowAll ? rows : rows.slice(0, PAGE_SIZE);
   const more = rows.length > PAGE_SIZE
     ? `<button type="button" class="btn sc" data-lv2-more>${state.labShowAll ? 'Afficher moins' : `Afficher les ${int(rows.length - PAGE_SIZE)} autres`}</button>`
     : '';
-  return { visible, more, kind };
+  return { visible, more };
 }
 
-function detailButton(kind, index, label = 'Détail') {
-  return `<button type="button" class="ch" data-lv2-detail="${kind}:${index}">${label}</button>`;
+// Clé stable : l'index de la liste filtrée ne doit pas désigner une autre ligne.
+export function detailKey(kind, row, index) {
+  if (kind === 'configurations' || kind === 'patterns' || kind === 'compare') return row?.code ?? `i${index}`;
+  if (kind === 'markets') return row?.marche || row?.market || row?.['marché'] || `i${index}`;
+  if (kind === 'cells') return row ? `${row.market}||${row.league}` : `i${index}`;
+  if (kind === 'movements') return row ? `${row.fixtureId}|${row.market}|${row.side}` : `i${index}`;
+  return row?.fixtureId ?? `i${index}`;
 }
 
-function rowActions(kind, index, code) {
-  return `<div class="r" style="margin-top:6px">${detailButton(kind, index)}
+function detailButton(kind, row, index) {
+  return `<button type="button" class="ch" data-lv2-detail="${esc(`${kind}:${detailKey(kind, row, index)}`)}">Détail</button>`;
+}
+
+function rowActions(kind, row, index, code) {
+  return `<div class="r" style="margin-top:6px">${detailButton(kind, row, index)}
     ${code ? `<button type="button" class="ch" data-lv2-compare="${esc(code)}">Comparer</button>` : ''}</div>`;
 }
 
 function configurations(d) {
   const rows = (d.configurations || []).filter(matchQuery);
-  const page = withPage(rows, 'configurations');
+  const page = withPage(rows);
   return filters(d) + `<div class="cd"><div class="mt">Signatures observées</div>
     <div>${page.visible.length ? page.visible.map((s, i) => `<div class="rw" style="display:block">
       <div class="r"><b>${esc(s.code)}</b><span class="tag ${s.statut === 'exploitable' ? 'ok' : 'wa'}">${esc(s.statut)}</span></div>
       <div class="sm">n=${int(s.n)} · ${esc(s.complete ? 'complète' : 'partielle')} · ${esc(s.periode?.min || '—')} → ${esc(s.periode?.max || '—')} · favori confirmé ${int(s.favori_confirmations)} · taux ${pct(s.taux)} · IC [${f1(s.ic95?.[0])} ; ${f1(s.ic95?.[1])}]</div>
       <div class="sm">Drapeaux : ${Object.entries(s.flags || {}).filter(([, v]) => v !== null).map(([k, v]) => `${esc(k)}=${v ? 'oui' : 'non'}`).join(' · ') || '—'}</div>
-      ${rowActions('configurations', i, s.code)}
+      ${rowActions('configurations', s, i, s.code)}
     </div>`).join('') : '<div class="empty">Aucune configuration pour ces filtres.</div>'}
     ${page.more}</div>
   </div>`;
@@ -135,35 +143,37 @@ function configurations(d) {
 
 function performance(d) {
   const warning = d.avertissement ? `<div class="bn warn" role="status">${esc(d.avertissement)}</div>` : '';
-  const markets = Object.entries(d.par_marche || {}).filter(([, m]) => matchQuery({ market: m.marche || '', ...m }));
+  const markets = Object.entries(d.par_marche || {}).filter(([key, m]) => matchQuery({ market: key, ...m }));
   const cells = (d.par_ligue_et_marche?.cells || []).filter(matchQuery);
+  const cellPage = withPage(cells);
   const roi = d.roi_indicatif || {};
   return warning + `<div class="cd"><div class="mt">Performance par marché</div>
     <div>${markets.length ? markets.map(([key, m], i) => `<div class="rw" style="display:block">
       <div class="r"><b>${esc(key)}</b><span class="tag ${m.status === 'exploitable' ? 'ok' : 'wa'}">${esc(m.status)}</span></div>
       <div class="sm">n=${int(m.n)} · favori ${esc(m.favorite || '—')} · taux ${pct(m.taux)} · IC [${f1(m.ic95?.[0])} ; ${f1(m.ic95?.[1])}] · Brier ${f1(m.brier)} · log-loss ${f1(m.logloss)} · base ${pct(m.baseRate)}</div>
       <div class="sm">Calibration : ${(m.calibration || []).map((b) => `${esc(b.tranche)} ${pct(b.annoncePct)}→${pct(b.observePct)} (n=${int(b.n)})`).join(' · ') || '—'}</div>
-      ${rowActions('markets', i)}
+      ${rowActions('markets', { ...m, marche: key }, i)}
       <button type="button" class="ch" data-lv2-market="${esc(key)}" data-lv2-view="configurations">Voir les configurations</button>
     </div>`).join('') : '<div class="empty">Aucune donnée réglée.</div>'}</div>
   </div>
   <div class="cd"><div class="mt">Marché × ligue</div>
     <div class="sm">Seuil minimal ${int(d.par_ligue_et_marche?.minLeagueN)} matchs · ${int(d.par_ligue_et_marche?.testsExplored)} test(s) · FDR appliquée.</div>
-    ${cells.slice(0, 40).map((c, i) => `<div class="rw" style="display:block"><div><b>${esc(c.market)} · ${esc(c.league)}</b>
-      <div class="sm">n=${int(c.n)} · ${esc(c.status)} · taux ${pct(c.taux)} · q=${f1(c.qValue)}${c.significant ? ' · significatif' : ''}</div></div>
-      ${detailButton('cells', i)}</div>`).join('') || '<div class="empty">Aucune cellule au-dessus du seuil.</div>'}
+    ${cellPage.visible.map((c, i) => `<div class="rw" style="display:block"><div><b>${esc(c.market)} · ${esc(c.league)}</b>
+      <div class="sm">n=${int(c.n)} · ${esc(c.status)} · taux ${pct(c.taux)} · q=${pval(c.qValue)}${c.significant ? ' · significatif' : ''}</div></div>
+      ${detailButton('cells', c, i)}</div>`).join('') || '<div class="empty">Aucune cellule au-dessus du seuil.</div>'}
+    ${cellPage.more}</div>
   </div>
   <div class="cd"><div class="mt">ROI indicatif</div><div class="sm">${int(roi.staked)} pari(s) simulé(s) · ${pct(roi.roiPct)} · ${esc(roi.avertissement || '')}</div></div>`;
 }
 
 function listView(title, items, keys, kind) {
   const rows = items.filter(matchQuery);
-  const page = withPage(rows, kind);
+  const page = withPage(rows);
   return `<div class="cd"><div class="mt">${esc(title)}</div>
     <div>${page.visible.length ? page.visible.map((i, idx) => `<div class="rw" style="display:block">
-      <div class="r"><b>${esc(i.home || '—')} – ${esc(i.away || '—')}</b>${detailButton(kind, idx)}</div>
-      <div class="sm">${esc(i.league || '')} · ${esc(String(i.date || '').slice(0, 10))} · ${keys.map((k) => `${esc(k)} ${int(i[k])}`).join(' · ')}</div>
-      ${rowActions(kind, idx, i.code)}
+      <div class="r"><b>${esc(i.home || '—')} – ${esc(i.away || '—')}</b>${detailButton(kind, i, idx)}</div>
+      <div class="sm">${esc(i.league || '')} · ${esc(String(i.date || '').slice(0, 10))} · ${keys.map((k) => `${esc(k)} ${typeof i[k] === 'boolean' ? (i[k] ? 'oui' : 'non') : int(i[k])}`).join(' · ')}</div>
+      ${rowActions(kind, i, idx, i.code)}
     </div>`).join('') : '<div class="empty">Aucun élément pour cette recherche.</div>'}
     ${page.more}</div>
   </div>`;
@@ -171,12 +181,12 @@ function listView(title, items, keys, kind) {
 
 function movements(d) {
   const rows = (d.items || []).filter(matchQuery);
-  const page = withPage(rows, 'movements');
+  const page = withPage(rows);
   return `<div class="cd"><div class="mt">Mouvements ouverture → clôture</div>
     <div>${page.visible.length ? page.visible.map((i, idx) => `<div class="rw" style="display:block">
-      <div class="r"><b>${esc(i.home || '—')} – ${esc(i.away || '—')}</b>${detailButton('movements', idx)}</div>
+      <div class="r"><b>${esc(i.home || '—')} – ${esc(i.away || '—')}</b>${detailButton('movements', i, idx)}</div>
       <div class="sm">${esc(labelOf(i.market))} · ${esc(i.side)} · ${esc(i.state)} · ${pct(i.openPct)} → ${pct(i.closePct)} (${f1(i.deltaPp)} pts, ${int(i.snapshots)} snapshots)</div>
-      ${rowActions('movements', idx, i.code)}
+      ${rowActions('movements', i, idx, i.code)}
     </div>`).join('') : '<div class="empty">Au moins deux snapshots sont nécessaires par match.</div>'}
     ${page.more}</div>
   </div>`;
@@ -184,28 +194,32 @@ function movements(d) {
 
 function patterns(d) {
   const rows = (d.motifs || []).filter(matchQuery);
+  const page = withPage(rows);
   const warning = d.avertissement ? `<div class="bn warn" role="status">${esc(d.avertissement)} · ${int(d.testsExplored)} test(s) exploré(s).</div>` : '';
   return warning + `<div class="cd"><div class="mt">Motifs candidats</div>
-    <div>${rows.length ? rows.map((m, i) => `<div class="rw" style="display:block">
+    <div>${page.visible.length ? page.visible.map((m, i) => `<div class="rw" style="display:block">
       <div class="r"><b>${esc(m.code)}</b><span class="tag ${m.significant ? 'ok' : 'wa'}">${m.significant ? 'significatif' : 'à confirmer'}</span></div>
-      <div class="sm">n=${int(m.n)} · réussites ${int(m.hits)} · taux ${pct(m.taux)} · p=${f1(m.p)} · q=${f1(m.qValue)}</div>
-      ${rowActions('patterns', i, m.code)}
+      <div class="sm">n=${int(m.n)} · réussites ${int(m.hits)} · taux ${pct(m.taux)} · p=${pval(m.p)} · q=${pval(m.qValue)}</div>
+      ${rowActions('patterns', m, i, m.code)}
       <button type="button" class="ch" data-lv2-code="${esc(m.code)}">Voir la configuration</button>
-    </div>`).join('') : '<div class="empty">Aucun motif avec un échantillon suffisant.</div>'}</div>
+    </div>`).join('') : '<div class="empty">Aucun motif avec un échantillon suffisant.</div>'}
+    ${page.more}</div>
   </div>`;
 }
 
 function compare(d) {
   const codes = state.labCompare || [];
   const rows = (d.comparaison || []).filter(matchQuery);
+  const page = withPage(rows);
   return `<div class="cd"><div class="mt">Comparateur</div>
     <div class="sm">Sélection : ${codes.length ? codes.map((c) => `<button type="button" class="lv2-chip" data-lv2-remove="${esc(c)}">${esc(c)} ✕</button>`).join(' ') : 'aucune'}</div>
-    <div id="lv2-list" style="margin-top:8px">${rows.length ? rows.map((c, i) => `<div class="rw" style="display:block">
-      <div class="r"><b>${esc(c.code)}</b>${detailButton('compare', i)}</div>
+    <div id="lv2-compare-list" style="margin-top:8px">${page.visible.length ? page.visible.map((c, i) => `<div class="rw" style="display:block">
+      <div class="r"><b>${esc(c.code)}</b>${detailButton('compare', c, i)}</div>
       <div class="sm">n=${int(c.n)} · favori ${esc(c.favori || '—')} · taux ${pct(c.taux_confirmation)}</div>
-      ${rowActions('compare', i, c.code)}
+      ${rowActions('compare', c, i, c.code)}
       <button type="button" class="ch" data-lv2-code="${esc(c.code)}">Voir la configuration</button>
-    </div>`).join('') : '<div class="empty">Ajoutez des configurations depuis l’onglet Configurations ou une fiche détail.</div>'}</div>
+    </div>`).join('') : '<div class="empty">Ajoutez des configurations depuis l’onglet Configurations ou une fiche détail.</div>'}
+    ${page.more}</div>
   </div>`;
 }
 
@@ -229,7 +243,23 @@ function content() {
 
 export function refreshLabList() {
   const target = document.getElementById('lv2-list');
-  if (target && state.data.lv2) target.innerHTML = contentFor(state.data.lv2);
+  if (!target || !state.data.lv2) return;
+  // La recherche est dans le conteneur remplacé : garder le focus et le curseur.
+  const active = document.activeElement;
+  const keepFocus = active?.dataset?.labQuery !== undefined;
+  const value = keepFocus ? active.value : null;
+  const start = keepFocus ? active.selectionStart : null;
+  const end = keepFocus ? active.selectionEnd : null;
+  target.innerHTML = contentFor(state.data.lv2);
+  if (!keepFocus) return;
+  const input = target.querySelector('[data-lab-query]');
+  if (!input) return;
+  if (value !== null) input.value = value;
+  input.focus();
+  if (typeof start === 'number' && typeof end === 'number') {
+    try { input.setSelectionRange(start, end); } catch { // Certains navigateurs limitent les champs de recherche.
+    }
+  }
 }
 
 function kv(value, path = '', depth = 0) {
@@ -246,7 +276,7 @@ function kv(value, path = '', depth = 0) {
 
 function detailSource(d, kind) {
   if (kind === 'configurations') return (d.configurations || []).map((x) => ({ ...x, kind: 'configuration' }));
-  if (kind === 'markets') return Object.entries(d.par_marche || {}).map(([key, x]) => ({ marché: key, ...x }));
+  if (kind === 'markets') return Object.entries(d.par_marche || {}).map(([key, x]) => ({ ...x, marche: key }));
   if (kind === 'cells') return d.par_ligue_et_marche?.cells || [];
   if (kind === 'patterns') return (d.motifs || []).map((x) => ({ ...x, kind: 'motif' }));
   if (kind === 'compare') return d.comparaison || [];
@@ -254,13 +284,18 @@ function detailSource(d, kind) {
 }
 
 export function openLabDetail(ref) {
-  const [kind, rawIndex] = String(ref || '').split(':');
-  const index = Number.parseInt(rawIndex, 10);
-  const d = state.data.lv2 || {};
-  const item = detailSource(d, kind)[index];
+  const raw = String(ref || '');
+  const sep = raw.indexOf(':');
+  const kind = sep === -1 ? raw : raw.slice(0, sep);
+  const key = sep === -1 ? '' : raw.slice(sep + 1);
+  const source = detailSource(state.data.lv2 || {}, kind);
+  const byKey = new Map(source.map((row, i) => [detailKey(kind, row, i), row]));
+  // Les anciens réglages utilisaient un index numérique : on les garde lisibles.
+  const index = Number.parseInt(key, 10);
+  const item = byKey.get(key) ?? (/^\d+$/.test(key) ? source[index] : undefined);
   if (!item) return;
   const code = item.code || item.signature?.code || null;
-  const title = `${LABELS[state.labVue] || 'Lab v2'} · ${item.home ? `${item.home} – ${item.away}` : code || item.marché || 'Détail'}`;
+  const title = `${LABELS[state.labVue] || 'Lab v2'} · ${item.home ? `${item.home} – ${item.away}` : code || item.marche || item.market || 'Détail'}`;
   openSheet(`<div class="r"><div class="mt" style="font-size:17px">${esc(title)}</div>
     <button type="button" class="ch" data-sheet-close="1">Fermer</button></div>
     <div class="sm" style="margin:6px 0 10px">Détail complet de l’élément sélectionné. Aucune valeur absente n’est inventée.</div>
@@ -269,11 +304,10 @@ export function openLabDetail(ref) {
       ${code ? `<button type="button" class="btn sc" data-lv2-code="${esc(code)}">Voir la configuration</button>
       <button type="button" class="btn sc" data-lv2-compare="${esc(code)}">Ajouter au comparateur</button>` : ''}
     </div>
-    ${FOOT}`);
+    ${FOOT}`, { label: `Détail Lab v2 · ${title}` });
 }
 
 export function renderLabV2() {
   if (state.loading) return skeleton();
-  if (state.error) return errorState(state.error);
-  return header() + content() + FOOT;
+  return header() + (state.error ? errorState(state.error) : content() + FOOT);
 }

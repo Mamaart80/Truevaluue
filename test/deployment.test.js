@@ -35,10 +35,23 @@ test('Cloudflare KV : hydratation et sauvegarde des fichiers sans dépendance', 
   assert.ok(fs.existsSync(path.join(dir, 'observations.json')));
   assert.equal(fs.existsSync(path.join(dir, 'gap_snapshots.json')), false);
 
+  // Rien n'a changé depuis l'hydratation : aucune écriture KV (quota gratuit).
   const flushed = await store.flush(dir);
-  assert.deepEqual(flushed.saved, ['observations.json', 'signal_history.json', 'store-meta.json'].filter((f) => fs.existsSync(path.join(dir, f))));
+  assert.deepEqual(flushed.saved, []);
+  assert.deepEqual(flushed.skipped, ['observations.json', 'signal_history.json', 'store-meta.json']);
   assert.ok(calls.every((c) => c.url.includes('/accounts/acc/storage/kv/namespaces/ns/values/')));
   assert.ok(calls.every((c) => c.options.headers.Authorization === 'Bearer token'));
+
+  // Seul le fichier modifié est réenvoyé, une seule fois.
+  fs.writeFileSync(path.join(dir, 'store-meta.json'), '{"savedAt":"2026-11-30"}\n', 'utf8');
+  const putsBefore = calls.filter((c) => c.options.method === 'PUT').length;
+  const second = await store.flush(dir);
+  assert.deepEqual(second.saved, ['store-meta.json']);
+  assert.deepEqual(second.skipped, ['observations.json', 'signal_history.json']);
+  assert.equal(calls.filter((c) => c.options.method === 'PUT').length, putsBefore + 1);
+
+  const third = await store.flush(dir);
+  assert.deepEqual(third.saved, [], 'le même contenu ne repart pas');
 });
 
 test('Cloudflare KV : backend local et variables manquantes', async () => {
@@ -59,6 +72,10 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush KV', async () => {
     cronSecret: 'cron-secret-test',
     storageBackend: 'cloudflare',
     syncMode: 'external',
+    // Aucune collecte réelle pendant le test du cron : ni Flashscore, ni
+    // recoupement ESPN/SportScore (les sources injectées sont des stubs).
+    flashscoreEnabled: false,
+    labVerifyResults: false,
   };
   const flushed = [];
   const cloudflare = {
@@ -101,6 +118,7 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush KV', async () => {
     const body = await ok.json();
     assert.equal(body.ok, true);
     assert.deepEqual(body.stockage, { saved: ['observations.json'] });
+    assert.ok(body.lab?.skipped, 'le cron ne doit pas lancer de collecte Flashscore réelle');
     assert.equal(flushed.length, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));

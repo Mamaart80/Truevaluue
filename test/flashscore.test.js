@@ -181,7 +181,8 @@ test('Flashscore : collecte J-1 avec cotes, score final et mi-temps', async () =
   assert.equal(report.withOdds, 3);
   assert.equal(report.skipped, 0);
   assert.equal(report.calls, 6, 'feed + 3 cotes + 2 scores mi-temps');
-  assert.deepEqual(report.warnings, []);
+  // La somme des périodes (1-0 puis 1-1) confirme evt1 (2-1) mais pas evt2 (1-1).
+  assert.deepEqual(report.warnings, ['evt2 : score feed et somme des périodes divergents']);
   assert.equal(calls.filter((url) => url.includes('df_sui')).length, 2);
   assert.equal(calls.filter((url) => url.includes('geoIpCode=FR')).length, 3);
 
@@ -190,6 +191,8 @@ test('Flashscore : collecte J-1 avec cotes, score final et mi-temps', async () =
   assert.equal(finished.awayScore, 1);
   assert.equal(finished.homeHt, 1);
   assert.equal(finished.awayHt, 0);
+  assert.equal(finished.scoreVerified, true, 'les deux périodes redonnent le score du feed');
+  assert.equal(report.fixtureData.find((f) => f.id === 'evt2').scoreVerified, false);
 
   const upcoming = report.fixtureData.find((f) => f.id === 'evt3');
   assert.equal(upcoming.homeScore, null);
@@ -256,6 +259,238 @@ test('Flashscore : une cote rejetée est signalée sans interrompre la date', as
   assert.equal(report.noOdds, 3);
   assert.equal(report.warnings.length, 3);
   assert.match(report.warnings[0], /HTTP 400/);
+});
+
+test('Flashscore : statut 2 (en direct) connu du parseur mais jamais collecté', async () => {
+  const feed = [
+    'ZA÷ENGLAND: Premier League¬ZEE÷abc',
+    'AA÷upcoming¬AD÷1796000000¬AB÷1¬AE÷Home¬AF÷Away¬AG÷0¬AH÷0',
+    'AA÷live¬AD÷1796003600¬AB÷2¬AE÷Live H¬AF÷Live A¬AG÷2¬AH÷1',
+    'AA÷done¬AD÷1796007200¬AB÷3¬AE÷Done H¬AF÷Done A¬AG÷3¬AH÷0',
+  ].join('~') + '~';
+  const parsed = parseFeed(feed);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[1].status, '2');
+  assert.equal(parsed[1].homeScore, null, 'un score en direct jamais considéré comme définitif');
+
+  const fetchImpl = async (url) => {
+    if (url.includes('/f_1_')) return response(feed);
+    if (url.includes('df_sui')) return response(SUI);
+    if (url.includes('pq_graphql')) return response(JSON.stringify(payload()));
+    return response('', 404);
+  };
+  const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
+  assert.equal(report.total, 2, 'le match en direct est exclu de la collecte');
+  assert.equal(report.events, 2);
+  assert.deepEqual(report.oddsData.map((o) => o.fixtureId).sort(), ['done', 'upcoming']);
+});
+
+test('Flashscore : feed vide et feed sans match à venir/terminé', async () => {
+  const empty = await createFlashscoreClient({
+    cfg: baseCfg,
+    fetchImpl: async (url) => (url.includes('/f_1_') ? response('') : response('', 404)),
+  }).collectDaily('2026-11-30');
+  assert.match(empty.warnings[0], /feed vide/);
+  assert.equal(empty.events, 0);
+
+  const liveOnly = await createFlashscoreClient({
+    cfg: baseCfg,
+    fetchImpl: async (url) =>
+      url.includes('/f_1_')
+        ? response('ZA÷LIVE¬ZEE÷x~AA÷live¬AB÷2¬AE÷H¬AF÷A~')
+        : response('', 404),
+  }).collectDaily('2026-11-30');
+  assert.match(liveOnly.warnings[0], /aucun match à venir ou terminé/);
+  assert.equal(liveOnly.events, 0);
+});
+
+test('Flashscore : 401 immédiat, 5xx réessayé puis exception réseau', async () => {
+  const unauthorized = createFlashscoreClient({
+    cfg: baseCfg,
+    fetchImpl: async () => response('', 401),
+  });
+  await assert.rejects(() => unauthorized.collectDaily('2026-11-30'), /401/);
+  assert.equal(unauthorized.status().lastStatus, 401);
+
+  let feedAttempts = 0;
+  const flaky = createFlashscoreClient({
+    cfg: baseCfg,
+    fetchImpl: async (url) => {
+      if (url.includes('/f_1_')) {
+        feedAttempts += 1;
+        if (feedAttempts < 3) return response('', 500);
+        return response(FEED);
+      }
+      if (url.includes('df_sui')) return response(SUI);
+      if (url.includes('pq_graphql')) return response(JSON.stringify(payload()));
+      return response('', 404);
+    },
+  });
+  const report = await flaky.collectDaily('2026-11-30');
+  assert.equal(feedAttempts, 3, 'deux 5xx puis une réponse 200');
+  assert.equal(report.withOdds, 3);
+  assert.equal(flaky.status().calls, 8, '3 feed + 3 cotes + 2 mi-temps');
+
+  let attempts = 0;
+  const offline = createFlashscoreClient({
+    cfg: baseCfg,
+    fetchImpl: async () => {
+      attempts += 1;
+      throw new Error('ECONNRESET');
+    },
+  });
+  await assert.rejects(() => offline.collectDaily('2026-11-30'), /réseau/);
+  assert.equal(attempts, 3, 'trois tentatives avant d’abandonner');
+});
+
+test('Flashscore : fetchHalfTime=false ne demande aucun score de mi-temps', async () => {
+  const { fetchImpl, calls } = fakeFetch();
+  const client = createFlashscoreClient({
+    cfg: { ...baseCfg, flashscoreFetchHalfTime: false },
+    fetchImpl,
+  });
+  const report = await client.collectDaily('2026-11-30');
+  assert.equal(calls.filter((url) => url.includes('df_sui')).length, 0);
+  assert.equal(report.calls, 4, 'feed + 3 cotes uniquement');
+  assert.equal(report.fixtureData.find((f) => f.id === 'evt1').homeHt, null);
+  assert.deepEqual(report.warnings, []);
+});
+
+test('Flashscore : offset et limite bornés aux matchs réellement disponibles', async () => {
+  const { fetchImpl } = fakeFetch();
+  const client = createFlashscoreClient({ cfg: baseCfg, fetchImpl });
+
+  const negative = await client.collectDaily('2026-11-30', { offset: -12, limit: 2 });
+  assert.equal(negative.offset, 0);
+  assert.equal(negative.events, 2);
+
+  const beyond = await client.collectDaily('2026-11-30', { offset: 99, limit: 5 });
+  assert.equal(beyond.offset, 3, 'le curseur est ramené à la fin du feed');
+  assert.equal(beyond.events, 0);
+  assert.equal(beyond.complete, true);
+  assert.equal(beyond.nextOffset, 3);
+});
+
+test('Flashscore : le journal de warnings plafonne à 50 entrées', async () => {
+  const chunks = ['ZA÷LEAGUE¬ZEE÷lg'];
+  for (let i = 0; i < 55; i += 1) {
+    chunks.push(`AA÷evt${i}¬AD÷${1796000000 + i}¬AB÷3¬AE÷H${i}¬AF÷A${i}¬AG÷1¬AH÷0`);
+  }
+  const feed = chunks.join('~') + '~';
+  const fetchImpl = async (url) => {
+    if (url.includes('/f_1_')) return response(feed);
+    if (url.includes('pq_graphql')) return response('', 400);
+    return response(SUI);
+  };
+  const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
+  assert.equal(report.events, 55);
+  assert.equal(report.noOdds, 55);
+  assert.equal(report.warnings.length, 50);
+  assert.equal(report.warningsOmitted, 5);
+});
+
+test('Flashscore : une cote inactive retire le marché et le match', async () => {
+  const sparse = payload();
+  for (const entry of sparse.data.findOddsByEventId.odds) {
+    if (entry.bettingType !== 'HOME_DRAW_AWAY' || entry.bettingScope !== 'FULL_TIME') continue;
+    for (const item of entry.odds) if (item.eventParticipantId) item.active = false;
+  }
+  const fetchImpl = async (url) => {
+    if (url.includes('/f_1_')) return response(FEED);
+    if (url.includes('pq_graphql')) return response(JSON.stringify(sparse));
+    return response(SUI);
+  };
+  const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
+  assert.equal(report.skipped, 3);
+  assert.equal(report.withOdds, 0);
+  assert.equal(report.oddsData.length, 0);
+  assert.match(report.warnings[0], /marchés Lab incomplets/);
+});
+
+test('Flashscore : médiane sur un nombre impair de bookmakers', () => {
+  const third = payload();
+  const data = third.data.findOddsByEventId;
+  data.settings.bookmakers.push({ bookmaker: { id: 999, name: 'Third' } });
+  for (const [type, scope, values] of [
+    ['HOME_DRAW_AWAY', 'FULL_TIME', [2.4, 3.9, 5.0]],
+    ['HOME_DRAW_AWAY', 'FIRST_HALF', [2.8, 2.3, 4.4]],
+  ]) {
+    data.odds.push({
+      bookmakerId: 999,
+      bettingType: type,
+      bettingScope: scope,
+      odds: [
+        item(values[0], { eventParticipantId: 'H' }),
+        item(values[2], { eventParticipantId: 'A' }),
+        item(values[1]),
+      ],
+    });
+  }
+  data.odds.push({
+    bookmakerId: 999,
+    bettingType: 'BOTH_TEAMS_TO_SCORE',
+    bettingScope: 'FULL_TIME',
+    odds: [item(1.9, { bothTeamsToScore: true }), item(2.1, { bothTeamsToScore: false })],
+  });
+  for (const line of [1.5, 2.5, 3.5]) {
+    data.odds.push({
+      bookmakerId: 999,
+      bettingType: 'OVER_UNDER',
+      bettingScope: 'FULL_TIME',
+      odds: [
+        item(1.9, { selection: 'OVER', handicap: { value: String(line) } }),
+        item(2.1, { selection: 'UNDER', handicap: { value: String(line) } }),
+      ],
+    });
+  }
+  const markets = normalizeOddsPayload(third).markets;
+  assert.equal(hasLabMarkets(markets), true);
+  assert.deepEqual(markets['1x2'].map((s) => s.label), ['1', 'X', '2']);
+  assert.equal(markets['1x2'][0].bookmakers, 3);
+  assert.equal(markets['1x2'][0].consensusOdds, 2, 'médiane de 2.0, 1.9 et 2.4');
+  assert.equal(markets['1x2'][1].consensusOdds, 3.5, 'médiane de 3.2, 3.5 et 3.9');
+});
+
+test('Flashscore : date invalide et score mi-temps absent', async () => {
+  const client = createFlashscoreClient({ cfg: baseCfg, fetchImpl: async () => response(FEED) });
+  await assert.rejects(() => client.collectDaily('2026-99-99'), /date invalide/);
+  await assert.rejects(() => client.collectDaily('hier'), /date invalide/);
+  assert.equal(parseHalfTimeScore(''), null);
+  assert.equal(parseHalfTimeScore('AC÷1st Half¬IG÷1'), null);
+  assert.equal(parseHalfTimeScore('AC÷1st Half¬IH÷0'), null);
+  assert.equal(parseHalfTimeScore('AC÷2nd Half¬IG÷1¬IH÷1'), null);
+});
+
+test('Flashscore : domicile/extérieur explicites malgré un ordre inversé', () => {
+  const reversed = () => {
+    const p = payload();
+    const data = p.data.findOddsByEventId;
+    data.eventParticipants = [
+      { id: 'A', away: true },
+      { id: 'H', home: true },
+    ];
+    for (const entry of data.odds) {
+      if (entry.bettingType !== 'HOME_DRAW_AWAY' || entry.bettingScope !== 'FULL_TIME') continue;
+      // Ordre inversé : extérieur, nul, domicile.
+      entry.odds = [
+        item(entry.bookmakerId === 141 ? 4.0 : 4.4, { eventParticipantId: 'A' }),
+        item(entry.bookmakerId === 141 ? 3.2 : 3.5),
+        item(entry.bookmakerId === 141 ? 2.0 : 1.9, { eventParticipantId: 'H' }),
+      ];
+    }
+    return p;
+  };
+  const { markets } = normalizeOddsPayload(reversed());
+  assert.deepEqual(markets['1x2'].map((s) => s.label), ['1', 'X', '2']);
+  assert.equal(markets['1x2'][0].consensusOdds, 1.95, 'le domicile reste le libellé 1');
+  assert.equal(markets['1x2'][2].consensusOdds, 4.2, 'l’extérieur reste le libellé 2');
+
+  const byRole = reversed();
+  byRole.data.findOddsByEventId.eventParticipants = [
+    { participantId: 'A', role: 'away' },
+    { participantId: 'H', role: 'home' },
+  ];
+  assert.equal(normalizeOddsPayload(byRole).markets['1x2'][0].consensusOdds, 1.95);
 });
 
 test('Flashscore : un match sans les six marchés est écarté sans appel mi-temps', async () => {

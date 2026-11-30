@@ -46,13 +46,21 @@ import { buildComparison } from './src/compare.js';
 import { buildConfigurations, buildSignals, SIGNAL_PRESETS } from './src/configurations.js';
 import { loadConfig } from './src/config.js';
 import { enrich, fixtureKey, parseKickoff, round2 } from './src/enrich.js';
-import { DEFAULT_LEAGUES, EspnResultsClient, LEAGUES, VALID_LEAGUE_SLUGS } from './src/espn.js';
+import {
+  DEFAULT_LEAGUES,
+  EspnResultsClient,
+  findEspnMatch,
+  LEAGUES,
+  slugForCompetition,
+  VALID_LEAGUE_SLUGS,
+} from './src/espn.js';
 import { ALL_MARKETS, marketDef, parseMarketKey } from './src/market.js';
+import { MatchState } from './src/model.js';
 import { PolymarketBook } from './src/polymarket.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { DEFAULT_PROPOSAL_PRESET } from './src/recommend.js';
 import { buildUserAgent, Scraper } from './src/scrape.js';
-import { competitionSlugs, SportScoreClient } from './src/sportscore.js';
+import { competitionSlugs, findSportScoreMatch, SportScoreClient } from './src/sportscore.js';
 import * as th from './src/thresholds.js';
 
 import {
@@ -75,16 +83,38 @@ const DEFAULT_SPORTSCORE_SLUGS = ['italian-serie-c', 'greek-super-league-2'];
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 function readJsonFile(file, fallback) {
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    raw = fs.readFileSync(file, 'utf8');
   } catch {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // Un fichier tronqué par un arrêt brutal ne doit pas être confondu avec
+    // un fichier absent : on le signale au lieu de perdre silencieusement l'état.
+    console.warn(`JSON illisible, utilisation de la valeur par défaut: ${file}`);
     return fallback;
   }
 }
 
-function writeJsonFile(file, value) {
+function writeJsonFile(file, value, { compact = false } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  const body = compact ? JSON.stringify(value) : JSON.stringify(value, null, 2);
+  // Écriture atomique : un crash pendant l'écriture ne laisse pas un JSON
+  // tronqué qui serait remplacé par un tableau vide au prochain démarrage.
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${body}\n`, 'utf8');
+  fs.renameSync(temp, file);
+}
+
+function validIsoDate(value) {
+  const s = String(value ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 function loadStaticAsset(filePath) {
@@ -1431,6 +1461,9 @@ export function createApp(sourcesOrCfg = null) {
     const records = [];
     for (const obs of list || []) {
       for (const market of LAB_MARKETS) {
+        // Un score désaccordé avec ESPN/SportScore est exclu des métriques :
+        // mieux vaut un échantillon plus petit qu'une performance erronée.
+        if (obs?.results?.resultVerified === false) continue;
         const sides = obs?.markets?.[market] || [];
         const fav = favoriteOf(sides);
         const outcome = labOutcomeFor(market, obs?.results || {});
@@ -1455,9 +1488,14 @@ export function createApp(sourcesOrCfg = null) {
     return records;
   };
 
-  const labPersist = (observations, meta) => {
-    writeJsonFile(labStore.observationsPath, observations);
-    writeJsonFile(labStore.metaPath, meta);
+  // Le fichier d'observations peut peser plusieurs Mo : inutile de le réécrire
+  // quand un lot n'a rien produit. Le Lab écrit en JSON compact, car ce sont
+  // ces deux fichiers qui occupent l'essentiel de la valeur KV (25 Mio max).
+  const labPersist = (observations, meta, { observationsChanged = true } = {}) => {
+    if (observationsChanged) {
+      writeJsonFile(labStore.observationsPath, observations, { compact: true });
+    }
+    writeJsonFile(labStore.metaPath, meta, { compact: true });
     labStore.observations = observations;
     labStore.meta = meta;
   };
@@ -1521,12 +1559,25 @@ export function createApp(sourcesOrCfg = null) {
       else concordance.contradictions += 1;
       void key;
     }
-    const snapshots = LAB_MARKETS.filter((k) => markets[k]?.length)
-      .map((k) => {
-        const fav = favoriteOf(markets[k]);
-        return fav ? { at: odds.updatedAt || new Date().toISOString(), market: k, side: fav.label, probPct: fav.probPct } : null;
-      })
-      .filter(Boolean);
+    // Ouverture et clôture sont deux points distincts, même quand ils viennent
+    // du même passage de collecte. Les snapshots historiques sont conservés par
+    // `collectLabDate` pour que la vue Mouvements ait une vraie trajectoire.
+    const capturedAt = odds.updatedAt || new Date().toISOString();
+    const snapshots = [];
+    for (const key of LAB_MARKETS) {
+      const sides = markets[key] || [];
+      if (!sides.length) continue;
+      const opening = normalizeOdds(sides.map((s) => s.openingOdds), options);
+      const hasOpening =
+        opening.complete && sides.some((s) => Number.isFinite(s.openingOdds) && s.openingOdds !== s.consensusOdds);
+      for (const [i, s] of sides.entries()) {
+        if (!Number.isFinite(s.probPct)) continue;
+        if (hasOpening && Number.isFinite(opening.values[i])) {
+          snapshots.push({ at: capturedAt, phase: 'opening', market: key, side: s.label, probPct: opening.values[i] });
+        }
+        snapshots.push({ at: capturedAt, phase: 'close', market: key, side: s.label, probPct: s.probPct });
+      }
+    }
     return {
       fixtureId: odds.fixtureId,
       date: fixture.date || result.date || null,
@@ -1538,6 +1589,9 @@ export function createApp(sourcesOrCfg = null) {
         awayScore: result.awayScore ?? null,
         homeHt: result.homeHt ?? null,
         awayHt: result.awayHt ?? null,
+        // `true` : recoupé avec ESPN/SportScore ; `false` : désaccord ;
+        // `null` : source indépendante indisponible (non vérifié, pas faux).
+        resultVerified: result.scoreVerified ?? null,
       },
       markets,
       signature,
@@ -1550,13 +1604,20 @@ export function createApp(sourcesOrCfg = null) {
   };
 
   const labCollectedDays = () => {
+    const raw = labStore.meta?.collectedDays;
     const days = new Set(
-      (Array.isArray(labStore.meta?.collectedDays) ? labStore.meta.collectedDays : [])
+      (Array.isArray(raw) ? raw : [])
         .map((d) => String(d).slice(0, 10))
         .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
     );
-    const last = String(labStore.meta?.lastCollect || '').slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(last)) days.add(last);
+    // `lastCollect` ne prouve pas qu'une journée est terminée (un lot partiel ou
+    // une panne de cotes le renseigne aussi). Il ne sert de repli que pour une
+    // méta antérieure à `collectedDays`, sinon il transformerait une journée
+    // incomplète en journée « déjà faite » et son curseur serait perdu.
+    if (!Array.isArray(raw)) {
+      const last = String(labStore.meta?.lastCollect || '').slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(last)) days.add(last);
+    }
     return days;
   };
 
@@ -1581,49 +1642,150 @@ export function createApp(sourcesOrCfg = null) {
     return Math.max(1, Math.round(base * (0.6 + Math.random() * 0.8)));
   };
 
+  // Recoupement indépendant : Flashscore fournit les cotes ET les scores, donc
+  // une erreur de score se propagerait silencieusement dans toutes les métriques.
+  // On compare les matchs terminés avec ESPN puis SportScore (déjà utilisés par
+  // la calibration du site principal). Une source indisponible laisse le champ
+  // à `null` : « non vérifié » n'est jamais présenté comme « vérifié ».
+  const verifyLabResults = async (observations, date) => {
+    const finished = observations.filter(
+      (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore)
+    );
+    if (!finished.length) return { verified: 0, conflicts: 0, unchecked: 0 };
+    const espnEvents = [];
+    const ssEvents = [];
+    try {
+      if (cfg.espnEnabled !== false && sources.espn) {
+        const slugs = new Set(finished.map((o) => slugForCompetition(o.league)).filter(Boolean));
+        if (slugs.size) {
+          const res = await sources.espn.many([...slugs], date.replace(/-/g, ''), 4);
+          espnEvents.push(...(res.events || []));
+        }
+      }
+    } catch (err) {
+      console.warn(`Vérification ESPN du Lab impossible: ${err?.message || err}`);
+    }
+    try {
+      if (!cfg.sportscoreDisabled && sources.sportscore) {
+        const requests = new Map();
+        for (const o of finished) {
+          for (const slug of competitionSlugs(o.league)) requests.set(`${date}|${slug}`, [date, slug]);
+        }
+        if (requests.size) {
+          const res = await sources.sportscore.many([...requests.values()], 4);
+          ssEvents.push(...(res.events || []));
+        }
+      }
+    } catch (err) {
+      console.warn(`Vérification SportScore du Lab impossible: ${err?.message || err}`);
+    }
+    let verified = 0;
+    let conflicts = 0;
+    for (const obs of observations) {
+      if (!finished.includes(obs)) continue;
+      const slug = slugForCompetition(obs.league);
+      const event =
+        (slug ? findEspnMatch(obs.home, obs.away, obs.date, slug, espnEvents) : null) ||
+        (!cfg.sportscoreDisabled ? findSportScoreMatch(obs.home, obs.away, obs.date, obs.league, ssEvents) : null);
+      if (!event || event.state !== MatchState.Finished) {
+        obs.results.resultVerified = null;
+        continue;
+      }
+      const agree = event.home_score === obs.results.homeScore && event.away_score === obs.results.awayScore;
+      obs.results.resultVerified = agree;
+      if (agree) verified += 1;
+      else conflicts += 1;
+    }
+    return { verified, conflicts, unchecked: finished.length - verified - conflicts };
+  };
+
   const collectLabDate = async (date, { offset = 0, limit = 0 } = {}) => {
     const report = await sources.lab.flashscore.collectDaily(date, { offset, limit });
     const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
     const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
     const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
+    const verification = cfg.labVerifyResults === false
+      ? { verified: 0, conflicts: 0, unchecked: 0 }
+      : await verifyLabResults(built, date);
     const merged = [...(labStore.observations || [])];
+    // Index `fixtureId|date` : l'ancien `findIndex` relançait une comparaison
+    // linéaire pour chaque observation, soit un coût quadratique à chaque lot.
+    const mergedIndex = new Map(merged.map((obs, i) => [`${obs.fixtureId}|${obs.date}`, i]));
     for (const obs of built) {
-      const idx = merged.findIndex((x) => x.fixtureId === obs.fixtureId && x.date === obs.date);
-      if (idx >= 0) merged[idx] = obs;
-      else merged.push(obs);
+      const key = `${obs.fixtureId}|${obs.date}`;
+      const idx = mergedIndex.get(key);
+      if (idx !== undefined) {
+        // On garde l'historique des snapshots : la clôture d'un passage devient
+        // l'ouverture du suivant et la vue Mouvements peut reconstituer une
+        // trajectoire réelle au lieu d'un unique point écrasé.
+        const snapshotKey = (s) => `${s.at}|${s.phase || 'close'}|${s.market}|${s.side}`;
+        const seen = new Set((merged[idx].snapshots || []).map(snapshotKey));
+        obs.snapshots = [
+          ...(merged[idx].snapshots || []),
+          ...obs.snapshots.filter((s) => !seen.has(snapshotKey(s))),
+        ];
+        merged[idx] = obs;
+      } else {
+        mergedIndex.set(key, merged.length);
+        merged.push(obs);
+      }
     }
     const today = new Date().toISOString().slice(0, 10);
     // Un client sans pagination renvoie `complete: true` par défaut.
     const complete = report.complete !== false;
     const total = Number.isFinite(Number(report.total)) ? Number(report.total) : null;
     const nextOffset = Number.isFinite(Number(report.nextOffset)) ? Math.trunc(Number(report.nextOffset)) : 0;
+    const startOffset = Number.isFinite(Number(report.offset)) ? Math.trunc(Number(report.offset)) : 0;
+    // Toutes les cotes en échec = panne (hash retiré, 5xx en série), pas une
+    // journée sans prix : la date ne doit pas être marquée terminée, sinon ses
+    // observations seraient perdues sans nouvelle tentative.
+    const events = Number(report.events) || 0;
+    const noOdds = Number(report.noOdds) || 0;
+    const cotesIndisponibles = events > 0 && noOdds >= events;
     const progress = { ...labProgress() };
-    if (complete) delete progress[date];
-    else progress[date] = { offset: nextOffset, total, updatedAt: new Date().toISOString() };
+    if (complete && !cotesIndisponibles) delete progress[date];
+    else {
+      progress[date] = {
+        offset: cotesIndisponibles ? startOffset : nextOffset,
+        total,
+        updatedAt: new Date().toISOString(),
+      };
+    }
 
-    const collectedDays = [...labCollectedDays()];
+    // Une journée déjà close qui se fait refuser (403) ou dont toutes les
+    // cotes échouent lors d'une relance redevient à collecter, sinon le
+    // rattrapage ne la reprendrait jamais.
+    const collectedDays = [...labCollectedDays()].filter(
+      (d) => !(d === date && (report.blocked || cotesIndisponibles))
+    );
     // Une date passée n'est marquée terminée qu'une fois tous ses lots passés ;
     // une collecte interrompue par un 403 reste à refaire. Le jour courant ne
     // sort jamais de la file : il est repris à chaque passage pour rafraîchir
     // les cotes et compléter les scores une fois les matchs terminés.
-    if (!report.blocked && complete && date < today && !collectedDays.includes(date)) {
+    if (!report.blocked && complete && !cotesIndisponibles && date < today && !collectedDays.includes(date)) {
       collectedDays.push(date);
       collectedDays.sort();
     }
-    labPersist(merged, {
-      ...labStore.meta,
-      version: sources.lab.version,
-      lastCollect: report.blocked
-        ? labStore.meta?.lastCollect || null
-        : collectedDays.at(-1) || date,
-      collectedDays,
-      labProgress: progress,
-      collectedFrom: 'flashscore',
-      collectedAt: new Date().toISOString(),
-      calls: report.calls,
-      blocked: report.blocked,
-    });
-    return { report, built, merged };
+    labPersist(
+      merged,
+      {
+        ...labStore.meta,
+        version: sources.lab.version,
+        lastCollect:
+          report.blocked || cotesIndisponibles
+            ? labStore.meta?.lastCollect || null
+            : collectedDays.at(-1) || date,
+        collectedDays,
+        labProgress: progress,
+        collectedFrom: 'flashscore',
+        collectedAt: new Date().toISOString(),
+        calls: report.calls,
+        blocked: report.blocked,
+        resultVerification: verification,
+      },
+      { observationsChanged: built.length > 0 }
+    );
+    return { report, built, merged, verification };
   };
 
   // Collecte quotidienne + rattrapage, appelée par /api/cron/sync.
@@ -1657,7 +1819,7 @@ export function createApp(sourcesOrCfg = null) {
           break;
         }
         try {
-          const { report, built, merged } = await collectLabDate(date, {
+          const { report, built, merged, verification } = await collectLabDate(date, {
             offset: labOffsetFor(date),
             limit: batch,
           });
@@ -1666,6 +1828,8 @@ export function createApp(sourcesOrCfg = null) {
             evenements: report.events,
             observations: built.length,
             ignores: report.skipped,
+            cotes_echouees: report.noOdds || 0,
+            resultVerification: verification,
             total: merged.length,
             appels: report.calls,
             matchs: report.total ?? null,
@@ -1703,6 +1867,9 @@ export function createApp(sourcesOrCfg = null) {
       couverture: coverage,
       signatures_completes: observations.filter((o) => o.signature?.complet).length,
       profils_incoherents: observations.filter((o) => o.signature?.coherent === false).length,
+      resultats_verifies: observations.filter((o) => o.results?.resultVerified === true).length,
+      resultats_conflicts: observations.filter((o) => o.results?.resultVerified === false).length,
+      resultats_non_verifies: observations.filter((o) => o.results?.resultVerified == null).length,
       periode: period.length ? { min: period[0], max: period.at(-1) } : null,
       seuils: labOptions,
     });
@@ -1726,9 +1893,17 @@ export function createApp(sourcesOrCfg = null) {
       byCode.get(code).push(obs);
     }
     const configurations = [...byCode.entries()]
+      // `minN` est un vrai filtre : on ne remonte pas les signatures dont
+      // l'échantillon est trop petit pour être interprété.
+      .filter(([, items]) => items.length >= minN)
       .map(([code, items]) => {
         const dates = items.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
-        const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore));
+        const played = items.filter(
+          (o) =>
+            Number.isFinite(o.results?.homeScore) &&
+            Number.isFinite(o.results?.awayScore) &&
+            o.results?.resultVerified !== false
+        );
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
         const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
         return {
@@ -1740,7 +1915,9 @@ export function createApp(sourcesOrCfg = null) {
           favori_confirmations: hits,
           taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null,
           ic95: ic,
-          statut: items.length < minN ? 'échantillon insuffisant' : 'exploitable',
+          joues: played.length,
+          resultats_verifies: played.filter((o) => o.results?.resultVerified === true).length,
+          statut: played.length === 0 ? 'aucun résultat' : played.length < minN ? 'échantillon insuffisant' : 'exploitable',
         };
       })
       .sort((a, b) => b.n - a.n);
@@ -1823,7 +2000,12 @@ export function createApp(sourcesOrCfg = null) {
 
   app.get('/api/lab/v2/patterns', (req, res) => {
     const records = labRecords();
-    const globalRate = marketMetrics(records.filter((r) => r.market === '1x2'), { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? 50;
+    // Le taux de référence et son effectif doivent venir du MÊME ensemble :
+    // précédemment le taux était calculé sur 1X2 seul mais le dénominateur
+    // comptait les six marchés, ce qui divisait la variance par ~6 et
+    // fabriquait de la significativité.
+    const base = records.filter((r) => r.market === '1x2');
+    const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? 50;
     const byCode = new Map();
     for (const o of labStore.observations || []) {
       if (!o.signature?.code) continue;
@@ -1831,11 +2013,15 @@ export function createApp(sourcesOrCfg = null) {
       byCode.get(o.signature.code).push(o);
     }
     const candidates = [...byCode.entries()]
-      .filter(([, items]) => items.length >= labOptions.minSignatureN)
+      .filter(
+        ([, items]) =>
+          items.filter((o) => Number.isFinite(o.results?.homeScore) && o.results?.resultVerified !== false).length >=
+          labOptions.minSignatureN
+      )
       .map(([code, items]) => {
-        const played = items.filter((o) => Number.isFinite(o.results?.homeScore));
+        const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && o.results?.resultVerified !== false);
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
-        const p = twoProportionPValue(hits, played.length, (globalRate / 100) * records.length, records.length);
+        const p = twoProportionPValue(hits, played.length, Math.round((globalRate / 100) * base.length), base.length);
         return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
       });
     const fdr = fdrAdjust(candidates.map((c) => c.p));
@@ -1878,14 +2064,31 @@ export function createApp(sourcesOrCfg = null) {
   // Collecte Flashscore : source unique du Lab v2.
   app.post('/api/lab/v2/collect-flashscore', requireAdmin, async (req, res) => {
     const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
+    if (!validIsoDate(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
     if (!sources.lab.flashscore?.enabled) {
       return sendError(req, res, 503, 'Flashscore désactivé (FLASHSCORE_ENABLED=0).');
     }
     if (labRunInProgress) return sendError(req, res, 409, 'Collecte déjà en cours.');
     labRunInProgress = true;
     try {
-      const { report, built, merged } = await collectLabDate(date);
+      // Même cadence que le cron : un lot par appel, avec reprise sur le
+      // curseur enregistré. Une collecte manuelle ne bloque plus le process
+      // pendant 20–40 min et ne repart pas de zéro après un lot partiel.
+      const { report, built, merged, verification } = await collectLabDate(date, {
+        offset: labOffsetFor(date),
+        limit: labBatchSize(),
+      });
+      // Sur Render (sans disque persistant), sans flush immédiat les données
+      // seraient perdues à côté d'un redémarrage avant le prochain cron.
+      let stockage = null;
+      if (cloudflare.enabled) {
+        try {
+          stockage = await cloudflare.flush(path.dirname(calibration.filePath));
+        } catch (err) {
+          console.error('Flush KV après collecte Lab impossible:', err?.message || err);
+          stockage = { error: err?.message || String(err) };
+        }
+      }
       return sendJson(req, res, 200, {
         ok: true,
         source: 'flashscore',
@@ -1893,10 +2096,16 @@ export function createApp(sourcesOrCfg = null) {
         evenements: report.events,
         observations: built.length,
         ignores: report.skipped,
+        cotes_echouees: report.noOdds || 0,
+        resultVerification: verification,
         total: merged.length,
         appels: report.calls,
+        matchs: report.total ?? null,
+        suite: report.complete === false ? report.nextOffset : null,
+        termine: report.complete !== false,
         warnings: report.warnings,
         blocked: report.blocked,
+        stockage,
       });
     } catch (err) {
       console.error('Collecte Flashscore impossible:', err?.message || err);

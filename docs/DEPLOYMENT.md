@@ -14,7 +14,7 @@ Render Web Service (plan gratuit, Node >= 20)
         └──> alertes Telegram (bot token)
 ```
 
-Le plan gratuit Render n'a **pas de disque persistant** : les fichiers `data/*.json` sont donc hydratés depuis Workers KV au démarrage, puis réécrits dans KV à chaque synchronisation. Le timer intégré au process est désactivé (`SYNC_MODE=external`) : c'est le cron Cloudflare qui déclenche les synchronisations.
+Le plan gratuit Render n'a **pas de disque persistant** : les fichiers `data/*.json` sont donc hydratés depuis Workers KV au démarrage, puis réécrits dans KV à chaque synchronisation. Le timer intégré au process est désactivé (`SYNC_MODE=external`) : c'est le cron Cloudflare qui déclenche les synchronisations. Le flush compare une empreinte du contenu : un fichier inchangé n'est pas réenvoyé, ce qui garde le cron à 10 min sous le quota gratuit de 1 000 écritures KV par jour.
 
 ## Fichiers ajoutés
 

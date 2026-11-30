@@ -2,6 +2,10 @@
 
 const FOLLOW_KEY = 'truevalue.followed';
 const ONBOARD_KEY = 'truevalue.onboarding';
+const LAB_COMPARE_KEY = 'truevalue.labCompare';
+
+export const LAB_COMPARE_MAX = 6;
+export const DEFAULT_LAB_FILTRES = Object.freeze({ balanced: 'all', intensity: 'all', market: 'all', minN: 100 });
 
 function readList(key) {
   try {
@@ -29,8 +33,8 @@ export const state = {
   originTab: 'ec',
   data: { ec: null, bi: null, ma: null, lv2: null, sources: null },
   labVue: 'general',
-  labCompare: [],
-  labFiltres: { balanced: 'all', intensity: 'all', market: 'all', minN: 100 },
+  labCompare: readList(LAB_COMPARE_KEY).slice(0, LAB_COMPARE_MAX),
+  labFiltres: { ...DEFAULT_LAB_FILTRES },
   labQuery: '',
   labShowAll: false,
   loading: false,
@@ -52,6 +56,22 @@ export function toggleFollow(id) {
   else state.followed.add(id);
   write(FOLLOW_KEY, [...state.followed]);
   return state.followed.has(id);
+}
+
+export function addLabCompare(code) {
+  if (typeof code !== 'string' || !code || state.labCompare.includes(code) || state.labCompare.length >= LAB_COMPARE_MAX) return false;
+  state.labCompare.push(code);
+  write(LAB_COMPARE_KEY, state.labCompare);
+  return true;
+}
+
+export function removeLabCompare(code) {
+  state.labCompare = state.labCompare.filter((c) => c !== code);
+  write(LAB_COMPARE_KEY, state.labCompare);
+}
+
+export function resetLabFiltres() {
+  state.labFiltres = { ...DEFAULT_LAB_FILTRES };
 }
 
 export function markOnboardingDone() {

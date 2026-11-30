@@ -5,10 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp, createSources } from '../server.js';
-import { loadConfig } from '../src/config.js';
 
-function observation(index = 0) {
-  const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], bookmaker: 'Book' });
+function observation(index = 0, overrides = {}) {
+  const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
   return {
     fixtureId: 100 + index,
     date: '2026-11-20',
@@ -36,21 +35,32 @@ function observation(index = 0) {
     ],
     source: 'flashscore',
     capturedAt: new Date().toISOString(),
+    ...overrides,
   };
 }
 
-async function withApp(fn, setup) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-labv2-'));
-  const cfg = {
-    ...loadConfig(),
+// Configuration explicite : jamais de lecture du .env du développeur, jamais de
+// collecte réelle (Flashscore comme recoupement ESPN/SportScore).
+function testConfig(dir) {
+  return {
     port: 0,
     dataDir: dir,
     storageBackend: 'local',
     adminPasscode: 'admin-test',
     cronSecret: 'cron-test',
-    flashscoreEnabled: false, // indépendant de la config réelle présente dans .env
+    flashscoreEnabled: false,
     labBackfillDays: 3,
+    labMarginMethod: 'proportional',
+    labBalancedThresholdPp: 4,
+    labMinSignatureN: 100,
+    labMinLeagueN: 20,
+    labVerifyResults: false,
   };
+}
+
+async function withApp(fn, setup) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-labv2-'));
+  const cfg = testConfig(dir);
   const sources = createSources(cfg);
   sources.labStore = {
     observationsPath: path.join(dir, 'lab-observations.json'),
@@ -77,6 +87,47 @@ const get = async (base, p) => {
   return { status: res.status, body: await res.json() };
 };
 
+const post = async (base, p, body, token) => {
+  const res = await fetch(`${base}${p}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+};
+
+const adminToken = async (base) => {
+  const res = await fetch(`${base}/api/auth/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passcode: 'admin-test' }),
+  });
+  return (await res.json()).token;
+};
+
+const isoDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value));
+
+function stubFlashscore(collectDaily, extra = {}) {
+  return { enabled: true, blocked: () => false, ...extra, collectDaily };
+}
+
+const emptyReport = (date, extra = {}) => ({
+  source: 'flashscore',
+  date,
+  events: 1,
+  skipped: 0,
+  calls: 1,
+  warnings: [],
+  blocked: false,
+  fixtureData: [],
+  resultData: [],
+  oddsData: [],
+  ...extra,
+});
+
 test('Lab v2 : vue générale expose version, couverture et source', async () => {
   await withApp(async (base) => {
     const r = await get(base, '/api/lab/v2/overview');
@@ -87,10 +138,11 @@ test('Lab v2 : vue générale expose version, couverture et source', async () =>
     assert.equal(r.body.couverture['1x2'], 2);
     assert.equal(r.body.source.nom, 'flashscore');
     assert.equal(r.body.source.active, false);
+    assert.equal(r.body.resultats_non_verifies, 2);
   });
 });
 
-test('Lab v2 : configurations filtrables par drapeau', async () => {
+test('Lab v2 : configurations filtrables et seuil minimal appliqué', async () => {
   await withApp(async (base) => {
     const all = await get(base, '/api/lab/v2/configurations?minN=1');
     assert.equal(all.status, 200);
@@ -98,20 +150,55 @@ test('Lab v2 : configurations filtrables par drapeau', async () => {
     assert.equal(all.body.configurations.length, 1);
     assert.equal(all.body.configurations[0].n, 2);
     assert.equal(all.body.configurations[0].taux, 100);
+
+    const below = await get(base, '/api/lab/v2/configurations');
+    assert.equal(below.body.configurations.length, 0, 'les signatures sous minN sont filtrées');
+    assert.equal(below.body.filtres.minN, 100);
+
     const balanced = await get(base, '/api/lab/v2/configurations?minN=1&balanced=1');
     assert.equal(balanced.body.configurations.length, 1);
     const notBalanced = await get(base, '/api/lab/v2/configurations?minN=1&balanced=0');
     assert.equal(notBalanced.body.configurations.length, 0);
+
+    const forte = await get(base, '/api/lab/v2/configurations?minN=1&intensity=forte');
+    assert.equal(forte.body.configurations.length, 1);
+    assert.equal(forte.body.filtres.intensity, 'forte');
+    const faible = await get(base, '/api/lab/v2/configurations?minN=1&intensity=faible');
+    assert.equal(faible.body.configurations.length, 0);
+
+    const market = await get(base, '/api/lab/v2/configurations?minN=1&market=1x2');
+    assert.equal(market.body.configurations.length, 1);
+    assert.equal(market.body.filtres.market, '1x2');
+    const absent = await get(base, '/api/lab/v2/configurations?minN=1&market=btts');
+    assert.equal(absent.body.configurations.length, 1, 'le marché btts est présent sur les deux observations');
+    const unknown = await get(base, '/api/lab/v2/configurations?minN=1&market=inconnu');
+    assert.equal(unknown.body.configurations.length, 0);
   });
 });
 
-test('Lab v2 : performance par marché et ligue, mouvements, convergences', async () => {
+test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', async () => {
   await withApp(async (base) => {
     const perf = await get(base, '/api/lab/v2/performance?minN=1');
     assert.equal(perf.status, 200);
     assert.equal(perf.body.par_marche['1x2'].n, 2);
     assert.equal(perf.body.par_marche['1x2'].taux, 100);
     assert.equal(perf.body.par_ligue_et_marche.cells.length, 3);
+    assert.equal(perf.body.n_observations, 6);
+    assert.ok(perf.body.roi_indicatif, 'roi_indicatif est toujours exposé');
+    assert.equal(typeof perf.body.roi_indicatif.staked, 'number');
+    assert.ok(typeof perf.body.roi_indicatif.avertissement === 'string');
+    assert.ok(perf.body.avertissement.includes('ROI indicatif'));
+
+    const byMarket = await get(base, `/api/lab/v2/performance?minN=1&market=${encodeURIComponent('btts')}`);
+    assert.deepEqual(Object.keys(byMarket.body.par_marche), ['btts']);
+    assert.equal(byMarket.body.n_observations, 2);
+
+    const byLeague = await get(base, `/api/lab/v2/performance?minN=1&league=${encodeURIComponent('Ligue A')}`);
+    assert.equal(byLeague.body.n_observations, 6);
+    const noLeague = await get(base, `/api/lab/v2/performance?minN=1&league=${encodeURIComponent('Ligue B')}`);
+    assert.equal(noLeague.body.n_observations, 0);
+    assert.equal(noLeague.body.roi_indicatif.staked, 0);
+
     const conv = await get(base, '/api/lab/v2/convergences');
     assert.equal(conv.body.total, 2);
     assert.equal(conv.body.items[0].code, '1 | Oui | ? | G2');
@@ -119,12 +206,93 @@ test('Lab v2 : performance par marché et ligue, mouvements, convergences', asyn
     assert.ok(movement.body.total >= 1);
     assert.equal(movement.body.items[0].basis, 'ouverture_cloture');
     assert.equal(movement.body.items[0].code, '1 | Oui | ? | G2');
-    const compare = await get(base, '/api/lab/v2/compare?codes=' + encodeURIComponent('1 | Oui | ? | G2'));
-    assert.equal(compare.body.comparaison[0].n, 2);
   });
 });
 
-test('Lab v2 : ancienne collecte API-Football supprimée, collecte Flashscore protégée et désactivable', async () => {
+test('Lab v2 : comparaison (inconnu, maximum 6 codes)', async () => {
+  await withApp(async (base) => {
+    const known = await get(base, '/api/lab/v2/compare?codes=' + encodeURIComponent('1 | Oui | ? | G2'));
+    assert.equal(known.body.comparaison[0].n, 2);
+
+    const unknown = await get(base, '/api/lab/v2/compare?codes=Inconnu');
+    assert.equal(unknown.status, 200);
+    assert.equal(unknown.body.comparaison.length, 1);
+    assert.equal(unknown.body.comparaison[0].code, 'Inconnu');
+    assert.equal(unknown.body.comparaison[0].n, 0);
+    assert.equal(unknown.body.comparaison[0].favori, null);
+
+    const codes = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((c) => `code-${c}`).join(',');
+    const many = await get(base, `/api/lab/v2/compare?codes=${encodeURIComponent(codes)}`);
+    assert.equal(many.body.comparaison.length, 6);
+  });
+});
+
+test('Lab v2 : route contradictions avec observations incohérentes', async () => {
+  await withApp(async (base, _dir, sources) => {
+    const flagged = observation(2, {
+      concordance: { convergences: 0, neutrals: 0, contradictions: 2, unavailable: 0 },
+    });
+    const incoherent = observation(3, {
+      signature: { ...observation(3).signature, coherent: false },
+    });
+    sources.labStore.observations = [flagged, incoherent, observation(4)];
+    const r = await get(base, '/api/lab/v2/contradictions');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.total, 2);
+    const byId = new Map(r.body.items.map((item) => [item.fixtureId, item]));
+    assert.equal(byId.get(flagged.fixtureId).contradictions, 2);
+    assert.equal(byId.get(flagged.fixtureId).profil_incoherent, false);
+    assert.equal(byId.get(incoherent.fixtureId).profil_incoherent, true);
+    assert.equal(byId.get(observation(4).fixtureId), undefined);
+  });
+});
+
+test('Lab v2 : motifs significatifs après correction du test de proportion', async () => {
+  const strongCode = '1 | Oui | X | G2';
+  const nullCode = '1 | Non | 2 | G1';
+  await withApp(async (base, _dir, sources) => {
+    const patternObservation = (index, { code, played = true, won = false }) => {
+      const baseObs = observation(index);
+      return {
+        ...baseObs,
+        fixtureId: 5000 + index,
+        signature: { ...baseObs.signature, code, complet: true },
+        results: played
+          ? { homeScore: won ? 2 : 0, awayScore: won ? 0 : 2, homeHt: 0, awayHt: 0 }
+          : { homeScore: null, awayScore: null, homeHt: null, awayHt: null },
+      };
+    };
+    const rows = [];
+    let index = 0;
+    // Groupe de contrôle (sans code : jamais candidat) : 50 % de réussite.
+    for (let i = 0; i < 100; i += 1) rows.push(patternObservation(index++, { code: null, won: i < 50 }));
+    // Signature sur-représentée : 95 succès sur 100 après correction du p-value.
+    for (let i = 0; i < 100; i += 1) rows.push(patternObservation(index++, { code: strongCode, won: i < 95 }));
+    // Signature sans résultat exploitable : p nul, donc jamais significative.
+    for (let i = 0; i < 100; i += 1) rows.push(patternObservation(index++, { code: nullCode, played: false }));
+    sources.labStore.observations = rows;
+
+    const r = await get(base, '/api/lab/v2/patterns');
+    assert.equal(r.status, 200);
+    assert.ok(r.body.testsExplored >= 1);
+    assert.ok(r.body.avertissement.includes('FDR'));
+
+    const strong = r.body.motifs.find((m) => m.code === strongCode);
+    assert.ok(strong, 'la signature sur-représentée est bien candidate');
+    assert.equal(strong.n, 100);
+    assert.equal(strong.hits, 95);
+    assert.ok(strong.qValue < 0.05, `q-value inattendue : ${strong.qValue}`);
+    assert.equal(strong.significant, true);
+
+    // Sans résultat exploitable, aucun motif n'est déclaré : une p-value nulle
+    // ne devient jamais significative (même si la route filtre le candidat).
+    const noResult = r.body.motifs.find((m) => m.code === nullCode);
+    assert.equal(noResult, undefined);
+    assert.ok(r.body.motifs.every((m) => (m.p === null ? m.significant === false : true)));
+  });
+});
+
+test('Lab v2 : ancienne collecte API-Football supprimée et route protégée', async () => {
   await withApp(async (base) => {
     const unauth = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
       method: 'POST',
@@ -138,24 +306,68 @@ test('Lab v2 : ancienne collecte API-Football supprimée, collecte Flashscore pr
       body: JSON.stringify({ date: '2026-11-27' }),
     });
     assert.equal(removed.status, 404);
-    const login = await fetch(`${base}/api/auth/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode: 'admin-test' }),
-    });
-    const token = (await login.json()).token;
-    const disabled = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ date: '2026-11-27' }),
-    });
+    const token = await adminToken(base);
+    const disabled = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
     assert.equal(disabled.status, 503);
     const overview = await get(base, '/api/lab/v2/overview');
     assert.equal(overview.body.source.active, false);
   });
 });
 
-test('Lab v2 : la collecte Flashscore étiquette les observations et la méta', async () => {
+test('Lab v2 : dates invalides rejetées avant toute collecte', async () => {
+  await withApp(async (base) => {
+    const token = await adminToken(base);
+    for (const date of ['', '2026-11', '2026-13-99', '2026-02-30', '20-11-30']) {
+      const r = await post(base, '/api/lab/v2/collect-flashscore', { date }, token);
+      assert.equal(r.status, 400, `date invalide acceptée : ${date}`);
+      assert.equal(r.body.ok, false);
+    }
+  });
+});
+
+test('Lab v2 : 409 pendant une collecte, 502 si le client échoue', async () => {
+  await withApp(async (base, _dir, sources) => {
+    const token = await adminToken(base);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let notify;
+    const started = new Promise((resolve) => { notify = resolve; });
+    sources.lab.flashscore = stubFlashscore(async (date) => {
+      notify();
+      await gate;
+      return emptyReport(date);
+    });
+    const first = post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
+    await started;
+    const second = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
+    assert.equal(second.status, 409);
+    release();
+    assert.equal((await first).status, 200);
+
+    sources.lab.flashscore = stubFlashscore(async () => {
+      throw new Error('client en panne');
+    });
+    const failed = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
+    assert.equal(failed.status, 502);
+    assert.ok(failed.body.error.includes('client en panne'));
+  });
+});
+
+test('Lab v2 : rapport blocked du client renvoyé au caller', async () => {
+  await withApp(async (base, dir, sources) => {
+    const token = await adminToken(base);
+    sources.lab.flashscore = stubFlashscore(async (date) => emptyReport(date, { blocked: true }), {
+      blocked: () => true,
+    });
+    const r = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.blocked, true);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.equal(meta.blocked, true);
+  });
+});
+
+test('Lab v2 : collecte Flashscore étiquette les observations et la méta', async () => {
   const flashscore = {
     enabled: true,
     sports: [11],
@@ -179,35 +391,22 @@ test('Lab v2 : la collecte Flashscore étiquette les observations et la méta', 
           ],
         },
       };
-      return {
-        source: 'flashscore',
-        date,
+      return emptyReport(date, {
         events: 1,
         calls: 1,
         fixtureData: [normalized],
         resultData: [normalized],
         oddsData: [{ fixtureId: normalized.id, league: normalized.league, updatedAt: date, markets: normalized.markets }],
-        warnings: [],
         quota: { remaining: 20000, used: 1, limit: 20000, period: 'daily', calls: 1 },
-      };
+      });
     },
   };
   await withApp(async (base, dir) => {
-    const login = await fetch(`${base}/api/auth/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode: 'admin-test' }),
-    });
-    const token = (await login.json()).token;
-    const res = await fetch(`${base}/api/lab/v2/collect-flashscore`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ date: '2026-11-29' }),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.source, 'flashscore');
-    assert.equal(body.total, 3);
+    const token = await adminToken(base);
+    const r = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-29' }, token);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.source, 'flashscore');
+    assert.equal(r.body.total, 3);
     const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
     assert.equal(stored.filter((o) => o.source === 'flashscore').length, 3);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
@@ -217,8 +416,122 @@ test('Lab v2 : la collecte Flashscore étiquette les observations et la méta', 
   });
 });
 
+test('Lab v2 : vérification désactivée => compteurs à zéro et resultVerified null', async () => {
+  await withApp(async (base, dir, sources) => {
+    const token = await adminToken(base);
+    const odds = [{
+      fixtureId: 'evt-verify',
+      league: 'Ligue A',
+      updatedAt: '2026-11-29',
+      markets: {
+        '1x2': [
+          { label: '1', probPct: 60, odds: [1.7], consensusOdds: 1.7, oddsByBookmaker: { Book: 1.7 } },
+          { label: 'X', probPct: 25, odds: [4], consensusOdds: 4, oddsByBookmaker: { Book: 4 } },
+          { label: '2', probPct: 15, odds: [6], consensusOdds: 6, oddsByBookmaker: { Book: 6 } },
+        ],
+      },
+    }];
+    sources.lab.flashscore = stubFlashscore(async (date) => emptyReport(date, {
+      fixtureData: [{ id: 'evt-verify', date, league: 'Ligue A', home: 'Home', away: 'Away', homeScore: 1, awayScore: 0 }],
+      resultData: [{ id: 'evt-verify', date, league: 'Ligue A', home: 'Home', away: 'Away', homeScore: 1, awayScore: 0 }],
+      oddsData: odds,
+    }));
+
+    const r = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-29' }, token);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.resultVerification, { verified: 0, conflicts: 0, unchecked: 0 });
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.deepEqual(meta.resultVerification, { verified: 0, conflicts: 0, unchecked: 0 });
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
+    const created = stored.find((o) => o.fixtureId === 'evt-verify');
+    assert.ok(created);
+    assert.equal(created.results.resultVerified, null);
+  });
+});
+
+test('Lab v2 : une journée dont toutes les cotes échouent reste à refaire au même offset', async () => {
+  let failOdds = true;
+  const flashscore = {
+    enabled: true,
+    blocked: () => false,
+    async collectDaily(date) {
+      const fixture = { id: 'evt-1', date, league: 'Ligue A', home: 'Home', away: 'Away', homeScore: null, awayScore: null, homeHt: null, awayHt: null };
+      const oddsData = failOdds
+        ? []
+        : [{
+            fixtureId: 'evt-1',
+            league: 'Ligue A',
+            updatedAt: date,
+            markets: {
+              '1x2': [
+                { label: '1', probPct: 60, odds: [1.7], consensusOdds: 1.7 },
+                { label: 'X', probPct: 25, odds: [4], consensusOdds: 4 },
+                { label: '2', probPct: 15, odds: [6], consensusOdds: 6 },
+              ],
+            },
+          }];
+      return emptyReport(date, {
+        events: 20,
+        noOdds: failOdds ? 20 : 0,
+        calls: 21,
+        total: 950,
+        offset: 120,
+        nextOffset: 950,
+        complete: true,
+        fixtureData: [fixture],
+        resultData: [fixture],
+        oddsData,
+      });
+    },
+  };
+  await withApp(async (base, dir, sources) => {
+    sources.labStore.observations = [];
+    const failed = await sources.runLabCollection();
+    assert.equal(failed.dates.length, 2);
+    const [past, today] = failed.dates.map((d) => d.date);
+    assert.ok(isoDate(past) && isoDate(today), 'dates ISO valides');
+    assert.ok(past < today, 'le jour manquant précède le jour courant');
+    assert.equal(failed.dates[0].cotes_echouees, 20);
+
+    const meta1 = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.ok(!meta1.collectedDays.includes(past), 'une panne de cotes ne clôt pas la journée');
+    assert.equal(meta1.labProgress[past].offset, 120, 'le même lot sera retenté');
+    assert.equal(meta1.labProgress[today].offset, 120);
+    assert.equal(
+      fs.existsSync(path.join(dir, 'lab-observations.json')),
+      false,
+      'un lot sans observation ne réécrit pas le fichier'
+    );
+
+    failOdds = false;
+    const recovered = await sources.runLabCollection();
+    const meta2 = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.ok(meta2.collectedDays.includes(past), 'la journée est marquée dès que les cotes répondent');
+    assert.equal(meta2.labProgress[past], undefined);
+    assert.equal(recovered.dates.length, 2);
+    for (const d of recovered.dates) assert.ok(isoDate(d.date));
+    assert.ok(recovered.dates[0].date < recovered.dates[1].date);
+
+    const storedPath = path.join(dir, 'lab-observations.json');
+    assert.equal(fs.existsSync(storedPath), true, 'les cotes revenues écrivent les observations');
+    const stored = JSON.parse(fs.readFileSync(storedPath, 'utf8'));
+    // Le rattrapage traite deux dates (jour manquant + jour courant) : chacune
+    // construit sa propre observation, avec une clé fixtureId|date distincte.
+    assert.equal(stored.length, 2, 'une observation par date collectée');
+    assert.ok(stored.every((o) => o.fixtureId === 'evt-1'), 'les deux observations gardent le fixture du lot');
+    assert.deepEqual(
+      stored.map((o) => o.date).sort(),
+      [past, today].sort(),
+      'les dates des observations correspondent aux deux lots relancés'
+    );
+  }, (sources) => {
+    sources.lab.flashscore = flashscore;
+  });
+});
+
 test('Lab v2 : le cron étale jour courant et jours manquants en lots', async () => {
   const collectedDates = [];
+  const currentDays = new Set();
   const flashscore = {
     enabled: true,
     sports: [11],
@@ -244,41 +557,40 @@ test('Lab v2 : le cron étale jour courant et jours manquants en lots', async ()
           ],
         },
       };
-      return {
-        source: 'flashscore',
-        date,
-        events: 1,
+      return emptyReport(date, {
         calls: 1,
         fixtureData: [normalized],
         resultData: [normalized],
         oddsData: [{ fixtureId: id, league: normalized.league, updatedAt: date, markets: normalized.markets }],
-        warnings: [],
         quota: { remaining: 20000, used: 1, limit: 20000, period: 'daily', calls: 1 },
-      };
+      });
     },
   };
   await withApp(async (base, dir, sources) => {
-    const today = new Date().toISOString().slice(0, 10);
+    // Les dates sont lues sur le résultat : aucune comparaison avec un `today`
+    // calculé avant l'appel (risque de franchissement de minuit UTC).
     for (let pass = 0; pass < 3; pass += 1) {
       const run = await sources.runLabCollection();
       assert.equal(run.dates.length, 2, 'un lot du jour courant + un lot du plus ancien jour manquant');
-      assert.equal(run.dates[1].date, today);
-      assert.ok(run.dates[0].date < today);
+      for (const d of run.dates) assert.ok(isoDate(d.date));
+      assert.ok(run.dates[0].date < run.dates[1].date);
+      currentDays.add(run.dates[1].date);
     }
-    const pastDates = collectedDates.filter((d) => d !== today);
+    const pastDates = collectedDates.filter((d) => !currentDays.has(d));
     assert.equal(pastDates.length, 3);
     assert.equal(new Set(pastDates).size, 3);
-    assert.equal(collectedDates.filter((d) => d === today).length, 3, 'le jour courant est repris à chaque passage');
+    assert.equal(collectedDates.filter((d) => currentDays.has(d)).length, 3, 'le jour courant est repris à chaque passage');
 
     const afterBackfill = await sources.runLabCollection();
     assert.equal(afterBackfill.dates.length, 1);
-    assert.equal(afterBackfill.dates[0].date, today);
+    assert.ok(isoDate(afterBackfill.dates[0].date));
+    currentDays.add(afterBackfill.dates[0].date);
 
     const overview = await get(base, '/api/lab/v2/overview');
     assert.equal(overview.body.observations, 6);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
     assert.equal(meta.collectedDays.length, 3);
-    assert.ok(!meta.collectedDays.includes(today), 'le jour courant reste dans la file');
+    assert.ok(!meta.collectedDays.some((d) => currentDays.has(d)), 'le jour courant reste dans la file');
     assert.equal(meta.collectedFrom, 'flashscore');
   }, (sources) => {
     sources.lab.flashscore = flashscore;

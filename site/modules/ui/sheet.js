@@ -1,3 +1,7 @@
+const DEFAULT_LABEL = "Détail de l'écart";
+
+let lastFocus = null;
+
 export function initSheet() {
   document.addEventListener('click', (e) => {
     if (e.target?.id === 'ov') closeSheet();
@@ -7,9 +11,11 @@ export function initSheet() {
   });
 }
 
-export function openSheet(html) {
+export function openSheet(html, { label = DEFAULT_LABEL } = {}) {
   const sheet = document.getElementById('sh');
   if (!sheet) return;
+  if (!isSheetOpen()) lastFocus = document.activeElement;
+  sheet.setAttribute('aria-label', label);
   sheet.innerHTML = html;
   document.body.classList.add('o');
   sheet.focus?.();
@@ -17,6 +23,8 @@ export function openSheet(html) {
 
 export function closeSheet() {
   document.body.classList.remove('o');
+  if (lastFocus?.isConnected) lastFocus.focus();
+  lastFocus = null;
 }
 
 export function isSheetOpen() {

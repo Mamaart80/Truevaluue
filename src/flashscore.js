@@ -141,16 +141,45 @@ export function parseHalfTimeScore(text = '') {
   return null;
 }
 
+/**
+ * Détail des périodes du résumé `df_sui_1_{id}`. En additionnant les deux
+ * périodes on obtient un second score final, indépendant des champs AG/AH du
+ * feed : un désaccord signale une donnée suspecte sans rien corriger.
+ */
+export function parsePeriodScores(text = '') {
+  let first = null;
+  let second = null;
+  for (const chunk of String(text).split('~')) {
+    if (!chunk) continue;
+    const fields = feedFields(chunk);
+    const label = String(fields.AC || '').toLowerCase();
+    const home = toInt(fields.IG);
+    const away = toInt(fields.IH);
+    if (home === null || away === null) continue;
+    if (label.includes('1st half')) first = { home, away };
+    else if (label.includes('2nd half')) second = { home, away };
+  }
+  if (!first) return null;
+  return {
+    home: first.home,
+    away: first.away,
+    secondHalf: second,
+    final: second ? { home: first.home + second.home, away: first.away + second.away } : null,
+  };
+}
+
 function aggregateSides(perBookmaker, labels) {
   const sides = [];
   for (const label of labels) {
     const oddsByBookmaker = {};
     const values = [];
+    const openings = [];
     for (const [bookmaker, bucket] of perBookmaker) {
-      const value = bucket[label];
-      if (value === undefined) continue;
-      oddsByBookmaker[bookmaker] = value;
-      values.push(value);
+      const side = bucket[label];
+      if (!side) continue;
+      oddsByBookmaker[bookmaker] = side.value;
+      values.push(side.value);
+      openings.push(side.opening);
     }
     if (!values.length) return null;
     sides.push({
@@ -158,6 +187,7 @@ function aggregateSides(perBookmaker, labels) {
       // `odds[0]` reste une cote valide ; le moteur préfère `consensusOdds`.
       odds: values,
       consensusOdds: round(median(values)),
+      openingOdds: round(median(openings)),
       bookmaker: 'consensus',
       bookmakers: values.length,
       oddsByBookmaker,
@@ -182,6 +212,23 @@ export function normalizeOddsPayload(payload = {}) {
   );
   const bookmakerName = (id) => names.get(String(id)) || `book-${id}`;
 
+  // Certaines réponses exposent l'identité domicile/extérieur des participants.
+  // Quand c'est le cas, on s'en sert au lieu de supposer que le premier
+  // participant du tableau est le domicile (l'ordre peut varier d'un bookmaker
+  // à l'autre et inverserait les libellés 1/2, donc les résultats du Lab).
+  const participants = [
+    ...(Array.isArray(data?.eventParticipants) ? data.eventParticipants : []),
+    ...(Array.isArray(data?.participants) ? data.participants : []),
+  ];
+  const participantId = (p) => String(p?.id ?? p?.participantId ?? p?.eventParticipantId ?? '');
+  const role = (p) => String(p?.role ?? p?.homeAway ?? '').toLowerCase();
+  const homeIds = new Set(
+    participants.filter((p) => p?.home === true || p?.isHome === true || role(p) === 'home').map(participantId).filter(Boolean)
+  );
+  const awayIds = new Set(
+    participants.filter((p) => p?.away === true || p?.isAway === true || role(p) === 'away').map(participantId).filter(Boolean)
+  );
+
   const collect = (bettingType, bettingScope, extract) => {
     const perBookmaker = new Map();
     for (const entry of entries) {
@@ -190,24 +237,30 @@ export function normalizeOddsPayload(payload = {}) {
       if (!sides) continue;
       const bookmaker = bookmakerName(entry.bookmakerId);
       const bucket = perBookmaker.get(bookmaker) || {};
-      for (const [label, raw] of Object.entries(sides)) {
+      for (const [label, side] of Object.entries(sides)) {
         if (bucket[label] !== undefined) continue;
-        const value = decimal(raw);
-        if (value !== null) bucket[label] = value;
+        const value = decimal(side?.value ?? side);
+        if (value === null) continue;
+        bucket[label] = { value, opening: decimal(side?.opening) ?? value };
       }
       if (Object.keys(bucket).length) perBookmaker.set(bookmaker, bucket);
     }
     return perBookmaker;
   };
 
-  // 1X2 : l'ordre est [domicile, extérieur, nul] et le nul n'a pas de participant.
-  // On s'appuie sur l'ordre des participants plutôt que sur les positions.
+  const sideOf = (item) => ({ value: item.value, opening: item.opening });
+
+  // 1X2 : le nul n'a pas de participant. Quand l'identité domicile/extérieur est
+  // fournie, on la respecte ; sinon on garde l'ordre du feed par défaut.
   const hda = (entry) => {
     const items = (entry.odds || []).filter((item) => item?.active !== false);
     const withParticipant = items.filter((item) => item.eventParticipantId);
     const draw = items.find((item) => !item.eventParticipantId);
     if (withParticipant.length < 2 || !draw) return null;
-    return { 1: withParticipant[0].value, X: draw.value, 2: withParticipant[1].value };
+    const byId = (ids) => withParticipant.find((item) => ids.has(String(item.eventParticipantId)));
+    const home = byId(homeIds) || withParticipant[0];
+    const away = byId(awayIds) || withParticipant.find((item) => item !== home) || withParticipant[1];
+    return { 1: sideOf(home), X: sideOf(draw), 2: sideOf(away) };
   };
 
   const btts = (entry) => {
@@ -215,7 +268,7 @@ export function normalizeOddsPayload(payload = {}) {
     const yes = items.find((item) => item.bothTeamsToScore === true);
     const no = items.find((item) => item.bothTeamsToScore === false);
     if (!yes || !no) return null;
-    return { Oui: yes.value, Non: no.value };
+    return { Oui: sideOf(yes), Non: sideOf(no) };
   };
 
   const totals = (line) => (entry) => {
@@ -227,7 +280,7 @@ export function normalizeOddsPayload(payload = {}) {
     const over = items.find((item) => String(item.selection).toUpperCase() === 'OVER');
     const under = items.find((item) => String(item.selection).toUpperCase() === 'UNDER');
     if (!over || !under) return null;
-    return { Over: over.value, Under: under.value };
+    return { Over: sideOf(over), Under: sideOf(under) };
   };
 
   const markets = {};
@@ -463,6 +516,7 @@ export function createFlashscoreClient({
         awayScore: match.status === '3' ? match.awayScore : null,
         homeHt: null,
         awayHt: null,
+        scoreVerified: null,
       };
       report.events += 1;
 
@@ -496,12 +550,17 @@ export function createFlashscoreClient({
       // et si la cote mi-temps existe, pour ne pas doubler les appels inutilement.
       if (match.status === '3' && fetchHalfTime && normalized.markets['half-time']) {
         try {
-          const halfTime = parseHalfTimeScore(
+          const periods = parsePeriodScores(
             await httpText(`${feedHost}/df_sui_1_${match.id}`, { 'x-fsign': fsign }, 'mi-temps')
           );
-          if (halfTime) {
-            fixture.homeHt = halfTime.home;
-            fixture.awayHt = halfTime.away;
+          if (periods) {
+            fixture.homeHt = periods.home;
+            fixture.awayHt = periods.away;
+            if (periods.final) {
+              fixture.scoreVerified =
+                periods.final.home === fixture.homeScore && periods.final.away === fixture.awayScore;
+              if (!fixture.scoreVerified) warn(`${match.id} : score feed et somme des périodes divergents`);
+            }
           } else {
             warn(`${match.id} : score mi-temps introuvable`);
           }

@@ -93,17 +93,22 @@ export function loadConfig() {
   flashscoreOddsUrl: env('FLASHSCORE_ODDS_URL') || 'https://global.ds.lsapp.eu/odds/pq_graphql',
   flashscoreFsign: env('FLASHSCORE_FSIGN'),
   flashscoreOddsHash: env('FLASHSCORE_ODDS_HASH'),
+  flashscoreProjectId: envInt('FLASHSCORE_PROJECT_ID', 2),
+  flashscoreRetryBaseMs: envInt('FLASHSCORE_RETRY_BASE_MS', 5000),
   flashscoreGeo: env('FLASHSCORE_GEO') || 'FR',
   flashscoreSubdivision: env('FLASHSCORE_SUBDIVISION'),
   flashscoreUserAgent: env('FLASHSCORE_UA'),
-  // Espacement des appels : seul garde-fou de débit, il n'y a plus de plafond
-  // de compétitions ni de matchs.
-  flashscoreDelayMs: envInt('FLASHSCORE_DELAY_MS', 1500),
+  // Espacement des appels : c'est le seul garde-fou de débit, il n'y a plus de
+  // plafond de compétitions ni de matchs. On impose un plancher de 200 ms même
+  // si une configuration (ou un test) demande 0, pour ne jamais marteler le feed.
+  flashscoreDelayMs: Math.max(200, envInt('FLASHSCORE_DELAY_MS', 1500)),
   flashscoreFetchHalfTime: env('FLASHSCORE_FETCH_HALF_TIME') !== '0',
   labMarginMethod: env('LAB_MARGIN_METHOD') || 'proportional',
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
   labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
+  // Recoupement indépendant des scores Flashscore avec ESPN/SportScore.
+  labVerifyResults: env('LAB_VERIFY_RESULTS') !== '0',
   labBackfillDays: envInt('LAB_BACKFILL_DAYS', 3),
   // Taille moyenne d'un lot de collecte par passage de cron. Le client tire
   // ensuite entre 0,6× et 1,4× pour que le débit reste irrégulier.

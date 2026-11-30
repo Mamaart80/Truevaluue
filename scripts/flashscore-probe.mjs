@@ -7,24 +7,36 @@
 //   node scripts/flashscore-probe.mjs --date 2026-11-30 --geo FR --event 0Y5Zf24m
 //   node scripts/flashscore-probe.mjs --geo GB --bookmaker 16 --dump artifacts/flashscore
 //
-// Variables optionnelles :
-//   FLASHSCORE_FEED_HOST  base du feed (défaut https://local-global.flashscore.ninja/2/x/feed)
-//   FLASHSCORE_FSIGN      valeur de l'en-tête x-fsign (défaut SW9D1eZo)
-//   FLASHSCORE_UA         User-Agent à envoyer
+// Variables optionnelles (aucune valeur sensible n'est codée en dur ici) :
+//   FLASHSCORE_FEED_HOST   base du feed (défaut https://local-global.flashscore.ninja/2/x/feed)
+//   FLASHSCORE_FSIGN       valeur de l'en-tête x-fsign (défaut SW9D1eZo)
+//   FLASHSCORE_ODDS_URL    endpoint GraphQL des cotes
+//   FLASHSCORE_ODDS_HASH   hash de la requête persistée (défaut oce, peut être retiré)
+//   FLASHSCORE_PROJECT_ID  paramètre projectId du GraphQL (défaut 2)
+//   FLASHSCORE_GEO         géo par défaut (défaut FR, --geo prend le dessus)
+//   FLASHSCORE_SUBDIVISION subdivision par défaut (défaut = géo, --subdivision prend le dessus)
+//   FLASHSCORE_UA          User-Agent à envoyer
 //
 // Lecture seule et sans contournement : le feed exige seulement l'en-tête
-// x-fsign, l'API de cotes est un GraphQL à requête persistée (`_hash=oce`).
+// x-fsign ; l'API de cotes est un GraphQL à requête persistée dont le hash est
+// configurable car il peut changer sans annonce (voir docs/FLASHSCORE.md).
 /* global process, console, fetch, AbortSignal */
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { URL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const FEED_HOST = (
   process.env.FLASHSCORE_FEED_HOST || 'https://local-global.flashscore.ninja/2/x/feed'
 ).replace(/\/+$/, '');
-const ODDS_URL = 'https://global.ds.lsapp.eu/odds/pq_graphql';
+const ODDS_URL =
+  process.env.FLASHSCORE_ODDS_URL || 'https://global.ds.lsapp.eu/odds/pq_graphql';
+const ODDS_HASH = process.env.FLASHSCORE_ODDS_HASH || 'oce';
+const PROJECT_ID = process.env.FLASHSCORE_PROJECT_ID || '2';
+const DEFAULT_GEO = process.env.FLASHSCORE_GEO || 'FR';
+const DEFAULT_SUBDIVISION = process.env.FLASHSCORE_SUBDIVISION || DEFAULT_GEO;
 const FSIGN = process.env.FLASHSCORE_FSIGN || 'SW9D1eZo';
 const UA =
   process.env.FLASHSCORE_UA ||
@@ -35,7 +47,7 @@ const STATUS = { 1: 'à venir', 2: 'en direct', 3: 'terminé' };
 const { values: args } = parseArgs({
   options: {
     date: { type: 'string' },
-    geo: { type: 'string', default: 'FR' },
+    geo: { type: 'string', default: DEFAULT_GEO },
     subdivision: { type: 'string' },
     event: { type: 'string' },
     bookmaker: { type: 'string' },
@@ -43,7 +55,7 @@ const { values: args } = parseArgs({
   },
 });
 
-const subdivision = args.subdivision || args.geo;
+const subdivision = args.subdivision || DEFAULT_SUBDIVISION;
 const calls = [];
 let dumpDir = null;
 
@@ -110,9 +122,13 @@ function parseFeed(text) {
       if (i > 0) fields[part.slice(0, i)] = part.slice(i + 1);
     }
     if (fields.ZA) {
-      league = fields.ZA.trim();
-      current = null;
-      continue;
+      league = fields.ZA.trim() || league;
+      // Certains flux groupent l'en-tête de compétition et le match dans le
+      // même enregistrement (ZA÷...¬AA÷...) : ne pas perdre ce match.
+      if (!fields.AA) {
+        current = null;
+        continue;
+      }
     }
     if (fields.AA) {
       current = {
@@ -213,19 +229,30 @@ function conclude() {
   const formatted = calls.filter((c) => c.status === 200);
   const blocked = calls.filter((c) => c.status === 401 || c.status === 403);
   const rejected = calls.filter((c) => c.status && c.status >= 400 && c.status !== 401 && c.status !== 403);
+  const failed = calls.filter((c) => c.error);
 
   console.log('\nBilan');
-  console.log(`  ${formatted.length} réponse(s) 200, ${blocked.length} refus 401/403, ${rejected.length} rejet 4xx.`);
+  console.log(
+    `  ${formatted.length} réponse(s) 200, ${blocked.length} refus 401/403, ${rejected.length} rejet 4xx, ${failed.length} échec(s) réseau.`
+  );
   for (const call of [...blocked, ...rejected]) {
     console.log(`  ${call.status} sur ${call.url}`);
   }
+  for (const call of failed) {
+    console.log(`  réseau (${call.error}) sur ${call.url}`);
+  }
 
+  if (!calls.length) {
+    console.log('\nAucun appel effectué : la sonde n’a pas pu joindre Flashscore.');
+    process.exitCode = 1;
+    return;
+  }
   if (blocked.length === calls.length) {
     console.log('\nLe feed refuse l’accès : vérifier FLASHSCORE_FSIGN (x-fsign) et l’IP de sortie.');
     process.exitCode = 2;
     return;
   }
-  if (rejected.length) {
+  if (rejected.length || failed.length) {
     console.log('\nUn rejet 400 sur le GraphQL signifie des paramètres hors liste (il est strict)');
     console.log('ou un eventId inconnu ; un 404 signifie une requête persistée retirée.');
     process.exitCode = 1;
@@ -274,10 +301,13 @@ async function main() {
 
   await sleep(800);
   console.log(`\n2. Cotes de l’événement ${eventId}`);
-  const odds = await request(
-    'odds',
-    `${ODDS_URL}?_hash=oce&eventId=${encodeURIComponent(eventId)}&projectId=2&geoIpCode=${encodeURIComponent(args.geo)}&geoIpSubdivisionCode=${encodeURIComponent(subdivision)}`,
-  );
+  const oddsUrl = new URL(ODDS_URL);
+  oddsUrl.searchParams.set('_hash', ODDS_HASH);
+  oddsUrl.searchParams.set('eventId', eventId);
+  oddsUrl.searchParams.set('projectId', PROJECT_ID);
+  oddsUrl.searchParams.set('geoIpCode', args.geo);
+  oddsUrl.searchParams.set('geoIpSubdivisionCode', subdivision);
+  const odds = await request('odds', oddsUrl.toString());
   printCall(odds);
   if (odds.status === 200) {
     const ok = summarizeOdds(odds.json, args.bookmaker);

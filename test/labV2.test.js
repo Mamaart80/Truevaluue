@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { loadConfig } from '../src/config.js';
 import {
   balancedFlag,
   catalogue72,
@@ -42,6 +43,42 @@ test('aucune cote manquante n’est inventée', () => {
   assert.equal(result.marginPct, null);
 });
 
+test('normalisation des cotes : entrées invalides ou vides', () => {
+  for (const odds of [null, undefined, [], 'x', {}]) {
+    const result = normalizeOdds(odds);
+    assert.equal(result.complete, false, `entrée invalide ${String(odds)}`);
+    assert.deepEqual(result.values, []);
+    assert.equal(result.marginPct, null);
+  }
+  // Une cote doit être strictement > 1 et finie : 1, 0, négatif ou texte
+  // restent null, et aucune probabilité n'est calculée sur un tel ensemble.
+  const invalid = normalizeOdds([1, 0, -2, 'abc', Number.NaN, 2]);
+  assert.equal(invalid.complete, false);
+  assert.deepEqual(invalid.values.slice(0, 5), [null, null, null, null, null]);
+  assert.equal(invalid.values[5], 50);
+  assert.equal(invalid.marginPct, null);
+  assert.equal(normalizeOdds([2, undefined, 4]).complete, false);
+});
+
+test('favori et drapeau équilibré : cas limites', () => {
+  const sides = [
+    { label: '1', probPct: 50 },
+    { label: 'X', probPct: 49 },
+    { label: '2', probPct: 1 },
+  ];
+  assert.equal(favoriteOf(sides).label, '1');
+  assert.equal(balancedFlag(sides, 4), true);
+  assert.equal(balancedFlag(sides, 0.5), false);
+
+  assert.equal(favoriteOf([]), null);
+  assert.equal(favoriteOf([{ label: '1', probPct: Number.NaN }]), null);
+  assert.equal(favoriteOf([{ label: '1' }, { label: 'X', probPct: 40 }]).label, 'X');
+  assert.equal(balancedFlag([]), null);
+  assert.equal(balancedFlag([{ label: '1', probPct: 60 }]), null);
+  assert.equal(balancedFlag([{ label: '1', probPct: 50 }, { label: '2', probPct: 50 }], 0), true);
+  assert.equal(balancedFlag([{ label: '1', probPct: 60 }, { label: '2', probPct: 40 }], 4), false);
+});
+
 test('favori, drapeau équilibré et 72 signatures', () => {
   const sides = [
     { label: '1', probPct: 50 },
@@ -67,16 +104,71 @@ test('favori, drapeau équilibré et 72 signatures', () => {
   assert.equal(sig.complet, true);
   assert.deepEqual(sig.flags, { ft: true, btts: false, ht: null, goals: false });
   assert.ok(sig.version.startsWith('lab-v2-phase1:'));
-  assert.equal(configurationVersion({ marginMethod: 'shin' }) !== configurationVersion({ marginMethod: 'power' }), true);
 });
 
-test('profil de buts : cohérent, incomplet, incohérent', () => {
+test('classifyConfiguration : placeholders, chaînes et profil incohérent', () => {
+  const empty = classifyConfiguration();
+  assert.equal(empty.code, '? | ? | ? | ?');
+  assert.equal(empty.complet, false);
+  assert.equal(empty.coherent, true);
+  assert.deepEqual(empty.flags, { ft: null, btts: null, ht: null, goals: null });
+  assert.ok(empty.version.startsWith('lab-v2-phase1:'));
+
+  const partial = classifyConfiguration({ ft: { label: '1' }, ht: 'X' });
+  assert.equal(partial.code, '1 | ? | X | ?');
+  assert.equal(partial.complet, false);
+  assert.deepEqual(partial.flags, { ft: null, btts: null, ht: null, goals: null });
+
+  const strings = classifyConfiguration({ ft: '2', btts: 'Non', ht: '1', goals: 'G4' });
+  assert.equal(strings.code, '2 | Non | 1 | G4');
+  assert.equal(strings.complet, true);
+
+  const broken = classifyConfiguration({
+    ft: { label: '1' },
+    btts: { label: 'Oui' },
+    ht: { label: '1' },
+    goals: { profile: null, incoherent: true },
+  });
+  assert.equal(broken.coherent, false);
+  assert.equal(broken.complet, false, 'un placeholder reste incomplet');
+});
+
+test('profil de buts : G1, G2, G3, G4, incomplet et incohérent', () => {
   const line = (line, issue, probPct) => ({ line, issue, probPct });
-  assert.equal(goalsProfile([line(1.5, 'Over', 70), line(2.5, 'Under', 55), line(3.5, 'Under', 80)]).profile, 'G2');
-  assert.equal(goalsProfile([line(1.5, 'Over', 70), line(2.5, 'Under', 55)]).status, 'incomplet');
+  assert.equal(
+    goalsProfile([line(1.5, 'Over', 70), line(2.5, 'Under', 54), line(3.5, 'Under', 80)]).profile,
+    'G2'
+  );
+  assert.equal(
+    goalsProfile([line(1.5, 'Under', 30), line(2.5, 'Under', 50), line(3.5, 'Under', 80)]).profile,
+    'G1'
+  );
+  assert.equal(
+    goalsProfile([line(1.5, 'Over', 70), line(2.5, 'Over', 45), line(3.5, 'Under', 80)]).profile,
+    'G3'
+  );
+  assert.equal(
+    goalsProfile([line(1.5, 'Over', 80), line(2.5, 'Over', 50), line(3.5, 'Over', 20)]).profile,
+    'G4'
+  );
+
+  const incomplete = goalsProfile([line(1.5, 'Over', 70), line(2.5, 'Under', 55)]);
+  assert.equal(incomplete.profile, null);
+  assert.equal(incomplete.status, 'incomplet');
+  assert.equal(incomplete.incoherent, false);
+  assert.deepEqual(incomplete.lines, ['Over', 'Under', null]);
+
   const incoherent = goalsProfile([line(1.5, 'Over', 40), line(2.5, 'Over', 55), line(3.5, 'Over', 80)]);
   assert.equal(incoherent.incoherent, true);
   assert.equal(incoherent.profile, null);
+  assert.equal(incoherent.status, 'profil_incoherent');
+
+  const balanced = goalsProfile([
+    line(1.5, 'Over', 70),
+    line(2.5, 'Under', 54),
+    line(3.5, 'Under', 80),
+  ]);
+  assert.equal(balanced.balanced, true, 'une ligne à 54 % est équilibrée au seuil de 4 pp');
 });
 
 test('variation : au moins deux snapshots, jamais une trajectoire intraday', () => {
@@ -90,18 +182,149 @@ test('variation : au moins deux snapshots, jamais une trajectoire intraday', () 
   assert.equal(variation.snapshots, 2);
 });
 
-test('statistiques : Wilson, shrinkage, FDR et test de proportion', () => {
-  const interval = wilsonInterval(5, 10);
-  assert.equal(interval.length, 2);
-  assert.ok(interval[0] < 50 && interval[1] > 50);
-  assert.ok(interval[0] >= 0 && interval[1] <= 100);
+test('variation : tous les états et filtres marché/côté', () => {
+  const pair = (open, close) => [
+    { at: '2026-11-26', market: '1x2', side: '1', probPct: open },
+    { at: '2026-11-27', market: '1x2', side: '1', probPct: close },
+  ];
+  assert.equal(variationFromSnapshots(pair(75, 60)).state, 'baisse_forte');
+  assert.equal(variationFromSnapshots(pair(50, 51)).state, 'hausse_faible');
+  assert.equal(variationFromSnapshots(pair(50, 49)).state, 'baisse_faible');
+  assert.equal(variationFromSnapshots(pair(50, 50.2)).state, 'stable');
+
+  const mixed = [
+    ...pair(60, 75),
+    { at: '2026-11-26', market: 'btts', side: 'Oui', probPct: 70 },
+    { at: '2026-11-27', market: 'btts', side: 'Oui', probPct: 65 },
+    { at: '2026-11-27', market: '1x2', side: '2', probPct: 10 },
+  ];
+  const onlyOneXtwo = variationFromSnapshots(mixed, '1x2', '1');
+  assert.equal(onlyOneXtwo.snapshots, 2);
+  assert.equal(onlyOneXtwo.state, 'hausse_forte');
+  assert.equal(variationFromSnapshots(mixed, '1x2', 'X'), null, 'aucun snapshot pour ce côté');
+  assert.equal(variationFromSnapshots(mixed, 'inconnu'), null);
+
+  // L'ouverture précède la clôture même si un lot plus récent a écrasé son `at`.
+  const phases = variationFromSnapshots([
+    { at: '2026-11-27', phase: 'opening', probPct: 60 },
+    { at: '2026-11-26', phase: 'close', probPct: 75 },
+  ]);
+  assert.equal(phases.openPct, 60);
+  assert.equal(phases.closePct, 75);
+  assert.equal(phases.state, 'hausse_forte');
+});
+
+test('test de proportion : queues bilatérales, entrées nulles et écart nul', () => {
+  assert.equal(twoProportionPValue(5, 10, 50, 100), 1, 'aucun écart => p = 1');
+  assert.ok(twoProportionPValue(10, 100, 50, 100) <= 0.001, 'écart énorme => p ~ 0');
+  assert.ok(
+    Math.abs(twoProportionPValue(18, 25, 50, 100) - 0.048) < 0.002,
+    'l’ancien code renvoyait le complément (≈0.95)'
+  );
+
+  for (const args of [
+    [null, 10, 50, 100],
+    [5, 10, Number.NaN, 100],
+    [5, 0, 50, 100],
+    [5, 10, 50, -1],
+  ]) {
+    assert.equal(twoProportionPValue(...args), null, `entrée invalide ${args.join(',')}`);
+  }
+  // pooled = 0 ou 1 => écart-type nul : pas de signal, pas d'erreur de calcul.
+  assert.equal(twoProportionPValue(0, 10, 0, 20), 1);
+  assert.equal(twoProportionPValue(10, 10, 20, 20), 1);
+});
+
+test('Wilson : bornes numériques exactes et entrées invalides', () => {
+  assert.deepEqual(wilsonInterval(5, 10), [23.66, 76.34]);
+  assert.deepEqual(wilsonInterval(50, 100), [40.38, 59.62]);
+  const zero = wilsonInterval(0, 10);
+  assert.ok(Math.abs(zero[0]) < 1e-9);
+  assert.equal(zero[1], 27.75);
   assert.deepEqual(wilsonInterval(null, 0), [null, null]);
-  assert.equal(shrinkRate(8, 10, 5, 100) < 80, true);
-  const p = twoProportionPValue(5, 10, 50, 100);
-  assert.ok(p >= 0 && p <= 1);
+  assert.deepEqual(wilsonInterval(5, null), [null, null]);
+  assert.deepEqual(wilsonInterval(5, -10), [null, null]);
+});
+
+test('shrinkage : valeur exacte et cas dégénérés', () => {
+  assert.equal(shrinkRate(8, 10, 5, 100), 11.82);
+  assert.equal(shrinkRate(5, 10), 4.55);
+  assert.equal(shrinkRate(null, 10, 5, 100), null);
+  assert.equal(shrinkRate(8, -1, 5, 100), null);
+});
+
+test('FDR : q-values monotones, valeurs exactes et tests explorés', () => {
   const fdr = fdrAdjust([0.01, 0.04, 0.03, 0.5]);
   assert.equal(fdr.testsExplored, 4);
-  assert.ok(fdr.qValues.every((q) => q === null || (q >= 0 && q <= 1)));
+  assert.deepEqual(fdr.qValues, [0.04, 0.0533, 0.0533, 0.5]);
+  const sorted = [...fdr.qValues].sort((a, b) => a - b);
+  assert.deepEqual([...fdr.qValues].sort((a, b) => a - b), sorted);
+  assert.ok(fdr.qValues[0] <= fdr.qValues[1] && fdr.qValues[0] <= fdr.qValues[2]);
+
+  // Les p-values invalides ne comptent pas dans m et gardent un q-value nul.
+  const partial = fdrAdjust([0.01, null, Number.NaN, 0.02, 1.5]);
+  assert.equal(partial.testsExplored, 2);
+  assert.deepEqual(partial.qValues, [0.02, null, null, 0.02, null]);
+  assert.deepEqual(fdrAdjust([]), { qValues: [], testsExplored: 0 });
+});
+
+test('configurationVersion : déterministe et sensible à chaque option du hash', () => {
+  const baseline = configurationVersion();
+  assert.equal(configurationVersion(), baseline);
+  assert.equal(configurationVersion({ marginMethod: 'proportional' }), baseline);
+
+  const overrides = [
+    { marginMethod: 'shin' },
+    { marginMethod: 'power' },
+    { balancedThresholdPp: 5 },
+    { minSignatureN: 101 },
+    { minLeagueN: 21 },
+    { lowReliabilityMaxN: 99 },
+    { wilsonZ: 2.5 },
+    { calibrationBuckets: [0, 25, 50, 75, 100] },
+    { shrinkageStrength: 50 },
+  ];
+  for (const override of overrides) {
+    assert.notEqual(
+      configurationVersion(override),
+      baseline,
+      `option non incluse dans le hash : ${JSON.stringify(override)}`
+    );
+  }
+  assert.equal(configurationVersion({ marginMethod: 'inconnu' }), baseline, 'method invalide -> repli');
+});
+
+test('statistiques : marché vide, seuil exploitable et ROI sans cote', () => {
+  const empty = marketMetrics([]);
+  assert.equal(empty.n, 0);
+  assert.equal(empty.status, 'aucune donnée');
+  assert.equal(empty.periode, null);
+  assert.deepEqual(empty.ic95, [null, null]);
+  assert.deepEqual(empty.calibration, []);
+  assert.equal(empty.taux, null);
+  assert.equal(empty.brier, null);
+
+  const many = [];
+  for (let i = 0; i < 100; i += 1) {
+    many.push({
+      market: '1x2', league: 'Ligue A', date: '2026-11-20', probPct: 60,
+      outcome: i < 70 ? '1' : 'X', favoriteLabel: '1', isFavorite: true, intensity: 'forte',
+    });
+  }
+  assert.equal(marketMetrics(many).status, 'exploitable');
+
+  assert.deepEqual(
+    simulatedRoi([{ favoriteLabel: '1', outcome: '1', closingOdds: null }]),
+    { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote de clôture disponible' }
+  );
+  const losing = simulatedRoi([
+    { favoriteLabel: '1', outcome: 'X', closingOdds: 2 },
+    { favoriteLabel: '1', outcome: '2', closingOdds: 3 },
+  ]);
+  assert.equal(losing.staked, 2);
+  assert.equal(losing.profitUnits, -2);
+  assert.equal(losing.roiPct, -100);
+  assert.ok(losing.avertissement.includes('clôture'));
 });
 
 function record(market, league, probPct, outcome, extra = {}) {
@@ -164,4 +387,64 @@ test('ROI indicatif avec cotes de clôture', () => {
   assert.equal(roi.profitUnits, 0);
   assert.equal(roi.roiPct, 0);
   assert.ok(roi.avertissement.includes('clôture'));
+});
+
+test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
+  const keys = [
+    'FLASHSCORE_ENABLED', 'FLASHSCORE_FEED_HOST', 'FLASHSCORE_ODDS_URL', 'FLASHSCORE_FSIGN',
+    'FLASHSCORE_ODDS_HASH', 'FLASHSCORE_PROJECT_ID', 'FLASHSCORE_RETRY_BASE_MS', 'FLASHSCORE_GEO',
+    'FLASHSCORE_SUBDIVISION', 'FLASHSCORE_UA', 'FLASHSCORE_DELAY_MS', 'FLASHSCORE_FETCH_HALF_TIME',
+    'LAB_MARGIN_METHOD', 'LAB_BALANCED_THRESHOLD_PP', 'LAB_MIN_SIGNATURE_N', 'LAB_MIN_LEAGUE_N',
+    'LAB_VERIFY_RESULTS', 'LAB_BACKFILL_DAYS', 'LAB_BATCH_SIZE',
+  ];
+  const saved = new Map(keys.map((key) => [key, process.env[key]]));
+  const restore = () => {
+    for (const key of keys) {
+      if (saved.get(key) === undefined) delete process.env[key];
+      else process.env[key] = saved.get(key);
+    }
+  };
+  try {
+    for (const key of keys) delete process.env[key];
+    const defaults = loadConfig();
+    assert.equal(defaults.flashscoreEnabled, true);
+    assert.equal(defaults.flashscoreDelayMs, 1500);
+    assert.equal(defaults.flashscoreRetryBaseMs, 5000);
+    assert.equal(defaults.flashscoreProjectId, 2);
+    assert.equal(defaults.flashscoreFsign, null);
+    assert.equal(defaults.flashscoreOddsHash, null);
+    assert.equal(defaults.flashscoreGeo, 'FR');
+    assert.equal(defaults.flashscoreSubdivision, null);
+    assert.equal(defaults.flashscoreUserAgent, null);
+    assert.equal(defaults.flashscoreFetchHalfTime, true);
+    assert.equal(defaults.labMarginMethod, 'proportional');
+    assert.equal(defaults.labBalancedThresholdPp, 4);
+    assert.equal(defaults.labMinSignatureN, 100);
+    assert.equal(defaults.labMinLeagueN, 20);
+    assert.equal(defaults.labVerifyResults, true);
+    assert.equal(defaults.labBackfillDays, 3);
+    assert.equal(defaults.labBatchSize, 20);
+
+    Object.assign(process.env, {
+      FLASHSCORE_ENABLED: '0',
+      FLASHSCORE_FETCH_HALF_TIME: '0',
+      LAB_VERIFY_RESULTS: '0',
+      FLASHSCORE_DELAY_MS: '0',
+      LAB_BACKFILL_DAYS: '0',
+      FLASHSCORE_PROJECT_ID: '0',
+      FLASHSCORE_RETRY_BASE_MS: '0',
+      LAB_MIN_SIGNATURE_N: '0',
+    });
+    const zeros = loadConfig();
+    assert.equal(zeros.flashscoreEnabled, false);
+    assert.equal(zeros.flashscoreFetchHalfTime, false);
+    assert.equal(zeros.labVerifyResults, false);
+    assert.equal(zeros.flashscoreDelayMs, 200, 'le délai est le seul garde-fou de débit');
+    assert.equal(zeros.labBackfillDays, 0);
+    assert.equal(zeros.flashscoreProjectId, 0);
+    assert.equal(zeros.flashscoreRetryBaseMs, 0);
+    assert.equal(zeros.labMinSignatureN, 0);
+  } finally {
+    restore();
+  }
 });
