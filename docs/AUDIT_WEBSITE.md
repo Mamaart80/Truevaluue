@@ -1,5 +1,20 @@
 # Audit du site — squirrelscan
 
+## Résultat (30/11/2026)
+
+| | Avant | Après |
+|---|---|---|
+| Score / grade | **34 / F** (1 page, 3 erreurs) | **99 / A** (5 pages, 0 erreur) |
+| Crawl | quick, `--offline --no-publish` | `--level full --refresh` (sign-off) |
+| Diff | — | 17 findings supprimés, 0 régression |
+
+Les 3 avertissements restants sont des choix ou du jugement, pas des erreurs :
+`core/robots-meta` (noindex **volontaire** : mini-app privée),
+`links/no-contextual-inbound` (pages légales liées depuis le footer, choix de
+présentation) et `ax/markdown-response` (info : pas de variante Markdown pour
+cette interface applicative). Les règles qui ne s'appliquent pas sont
+désactivées et documentées dans `squirrel.toml`.
+
 Le site est audité avec le skill `audit-website` et le CLI `squirrelscan`
 (`npx squirrelscan`). Le compte n'étant pas connecté, les audits sont locaux,
 gratuits et ne publient rien.
