@@ -51,7 +51,7 @@ export function renderLabV2() {
   <div class="seg"><button type="button" data-seg="cfg" class="${state.lseg === 'cfg' ? 'on' : ''}">Configurations</button><button type="button" data-seg="mk" class="${state.lseg === 'mk' ? 'on' : ''}">Marchés</button><button type="button" data-seg="lg" class="${state.lseg === 'lg' ? 'on' : ''}">Ligues</button></div>
   ${sourceBanner(state.data.sources)}
   ${state.lseg === 'cfg' ? cfgList() : state.lseg === 'mk' ? mkList() : lgList()}
-  <p class="mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>${FOOT}`;
+  <p class="mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>${lab().roiGlobal == null ? `<p class="warn">${esc(lab().roiAvertissement || 'ROI indisponible : aucune cote de clôture disponible.')}</p>` : ''}${FOOT}`;
 }
 
 function mkPart(c) {

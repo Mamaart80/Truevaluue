@@ -16,7 +16,12 @@ function kickoffLabel(raw) {
   return `${day} ${hour}`;
 }
 
-const num = (v) => (Number.isFinite(+v) ? +v : null);
+// `Number.isFinite(+null)` est vrai : il faut explicitement rejeter null/vide.
+const num = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
 const txt = (v) => (v == null ? '' : String(v));
 const norm = (v) =>
   txt(v)

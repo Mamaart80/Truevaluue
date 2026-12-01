@@ -13,12 +13,14 @@ export function esc(value) {
 }
 
 export const NBSP = '\u00a0';
-export const f1 = (v) => (Number.isFinite(+v) ? (+v).toFixed(1).replace('.', ',') : '—');
-export const pct = (v) => (Number.isFinite(+v) ? `${f1(v)}${NBSP}%` : '—');
-export const pval = (v) => (Number.isFinite(+v) ? (+v).toFixed(3).replace('.', ',') : '—');
-export const int = (v) => (Number.isFinite(+v) ? new Intl.NumberFormat('fr-FR').format(v) : '—');
-export const sg = (v) => (Number.isFinite(+v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}pts` : '—');
-export const ro = (v) => (Number.isFinite(+v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}%` : '—');
+// `Number.isFinite(+null)` est vrai : rejeter null/vide explicitement.
+const isN = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(+v);
+export const f1 = (v) => (isN(v) ? (+v).toFixed(1).replace('.', ',') : '—');
+export const pct = (v) => (isN(v) ? `${f1(v)}${NBSP}%` : '—');
+export const pval = (v) => (isN(v) ? (+v).toFixed(3).replace('.', ',') : '—');
+export const int = (v) => (isN(v) ? new Intl.NumberFormat('fr-FR').format(v) : '—');
+export const sg = (v) => (isN(v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}pts` : '—');
+export const ro = (v) => (isN(v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}%` : '—');
 
 export function time(raw) {
   if (!raw) return '—';
@@ -28,7 +30,7 @@ export function time(raw) {
 }
 
 export function fd(ms) {
-  if (!Number.isFinite(+ms)) return '—';
+  if (ms === null || ms === undefined || ms === '' || !Number.isFinite(+ms)) return '—';
   return dateFmt(+ms, { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
