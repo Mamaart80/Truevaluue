@@ -133,7 +133,9 @@ export function normalizeOdds(odds, options = {}) {
 export function rankSides(sides = []) {
   return sides
     .filter((s) => s && Number.isFinite(s.probPct))
-    .map((s) => ({ label: s.label, probPct: s.probPct }))
+    // Conserver `odds`, `consensusOdds`, `oddsByBookmaker`… : `labRecords`
+    // s'appuie dessus pour `closingOdds`. Ne pas les jeter.
+    .map((s) => ({ ...s }))
     .sort((a, b) => b.probPct - a.probPct);
 }
 

@@ -2215,7 +2215,7 @@ export function createApp(sourcesOrCfg = null) {
         score: Number.isFinite(r.homeScore) && Number.isFinite(r.awayScore) ? `${r.homeScore}-${r.awayScore}` : null,
         miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
         verified: r.resultVerified ?? null,
-        favori: favoriteOf(o.markets?.['1x2'] || []),
+        favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
         signature: o.signature?.code || null,
         complet: Boolean(o.signature?.complet),
         intensity: o.intensity || null,
