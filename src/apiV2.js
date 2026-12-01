@@ -207,7 +207,7 @@ export function buildMatchs({ configurations, q = '' } = {}) {
   };
 }
 
-export function buildBilan({ calibrationReport, signals } = {}) {
+export function buildBilan({ calibrationReport, signals, periode = '30' } = {}) {
   const summary = calibrationReport?.summary || {};
   const nBrier = summary.settled_matches ?? summary.settled ?? 0;
   const types = (Array.isArray(calibrationReport?.by_category) ? calibrationReport.by_category : [])
@@ -237,6 +237,7 @@ export function buildBilan({ calibrationReport, signals } = {}) {
     match: [o.home, o.away].filter(Boolean).join(' – ') || o.fixture_key || null,
     issue: o.market_short || o.market || null,
     score: o.score || o.final_score || null,
+    date: o.date || null,
     resultat:
       o.signal_result === 'push' || o.reco_result === 'push'
         ? 'Remboursé'
@@ -248,7 +249,9 @@ export function buildBilan({ calibrationReport, signals } = {}) {
   }));
   return {
     ok: true,
+    periode,
     precision: {
+      taux_confirmation: summary.signal_confirmation_rate_pct ?? null,
       betfair_brier: summary.brier_bf ?? null,
       polymarket_brier: summary.brier_pm ?? null,
       n: nBrier,

@@ -525,10 +525,11 @@ test('HTTP server exposes the 4 raw data source endpoints and static UI cleanly'
     assert.ok(htmlRes.includes('Truevalue'));
     assert.ok(htmlRes.includes('Analyse statistique'));
     assert.ok(htmlRes.includes('18+'));
-    assert.ok(htmlRes.includes('Écarts'));
-    assert.ok(htmlRes.includes('Bilan'));
-    assert.ok(htmlRes.includes('Matchs'));
+    assert.ok(htmlRes.includes('id="nav"'));
+    assert.ok(htmlRes.includes('aria-label="Navigation principale"'));
     assert.ok(htmlRes.includes('type="module" src="/app.js"'));
+    const appJs = await fetch(`${baseUrl}/app.js`).then((r) => r.text());
+    for (const label of ['Écarts', 'Lab v2', 'Profil']) assert.ok(appJs.includes(label), `${label} absent de la navigation`);
 
     // Safe module asset serving + path traversal blocked
     const modJs = await fetch(`${baseUrl}/modules/state.js`);

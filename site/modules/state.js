@@ -1,95 +1,63 @@
-// État minimal de l'interface : préférences locales protégées par try/catch.
+// État de l'interface. Les suivis et préférences restent locaux au navigateur
+// tant que le serveur n'expose pas de table `follows` / `match_follows`.
 
-const FOLLOW_KEY = 'truevalue.followed';
-const ONBOARD_KEY = 'truevalue.onboarding';
-const LAB_COMPARE_KEY = 'truevalue.labCompare';
-
-export const LAB_COMPARE_MAX = 6;
-export const DEFAULT_LAB_FILTRES = Object.freeze({ balanced: 'all', intensity: 'all', market: 'all', minN: 100 });
-
-function readList(key) {
+const read = (key, fallback) => {
   try {
     const raw = localStorage.getItem(key);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return raw ? JSON.parse(raw) : fallback;
   } catch {
-    return [];
+    return fallback;
   }
-}
+};
 
-function write(key, value) {
+const write = (key, value) => {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Navigation privée ou quota plein : on continue sans persistance.
+    // Stockage indisponible : l'état reste valable pour cette session.
   }
-}
+};
+
+export const KEYS = Object.freeze({ follows: 'tv_fw2', matchFollows: 'tv_mf', profile: 'tv_pf' });
 
 export const state = {
   tab: 'ec',
-  type: 'all',
-  sort: 'net',
-  query: '',
-  originTab: 'ec',
-  data: { ec: null, bi: null, ma: null, lv2: null, sources: null },
-  labVue: 'general',
-  labCompare: readList(LAB_COMPARE_KEY).slice(0, LAB_COMPARE_MAX),
-  labFiltres: { ...DEFAULT_LAB_FILTRES },
-  labQuery: '',
-  labShowAll: false,
-  labMatchTri: 'date-desc',
-  labMatchDate: 'all',
-  labMatchLeague: 'all',
-  labMatchSource: 'flashscore',
-  loading: false,
-  error: null,
+  eseg: 'en', // en | rs | bi
+  per: '30',
+  lv: 'all',
+  emore: false,
+  so: 't', // tri des configurations : t | br | roi | n
+  lseg: 'cfg', // cfg | mk | lg
+  cs: null, // configuration ouverte dans sa fiche
+  rf: 'all', // filtre des résultats
+  rg: 'd', // regroupement des résultats
+  rx: {}, // groupes dépliés
+  fw: read(KEYS.follows, []), // suivis Lab : {k,cfg,mk,lg,mode,ev,min}
+  mf: read(KEYS.matchFollows, []), // suivis de matchs : {id,mk,mode,ev,th}
+  fs: 'up',
+  re: null, // rendu de la feuille ouverte (pour la rafraîchir après un suivi)
+  md: null, // brouillon de suivi de match
+  fd: null, // brouillon de suivi Lab
+  pf: { theme: 'auto', lang: 'auto', al: true, cap: 10, quiet: false, ...read(KEYS.profile, {}) },
+  on: false, // alertes globales
   isTelegram: false,
-  theme: null,
-  followed: new Set(readList(FOLLOW_KEY)),
-  onboardingDone: (() => {
-    try {
-      return localStorage.getItem(ONBOARD_KEY) === '1';
-    } catch {
-      return false;
-    }
-  })(),
+  data: { ec: null, bi: null, rs: null, lab: null, sources: null, detail: null },
+  cache: { ec: null, bi: {}, rs: null, lab: null },
+  loading: {},
+  error: {},
+  ecartIds: {}, // clé de match -> identifiant de signal pour le détail API
 };
 
-export function toggleFollow(id) {
-  if (state.followed.has(id)) state.followed.delete(id);
-  else state.followed.add(id);
-  write(FOLLOW_KEY, [...state.followed]);
-  return state.followed.has(id);
+export const saveFollows = () => write(KEYS.follows, state.fw);
+export const saveMatchFollows = () => write(KEYS.matchFollows, state.mf);
+export const saveProfile = () => write(KEYS.profile, state.pf);
+
+export function applyTheme() {
+  const root = document.documentElement;
+  if (state.pf.theme === 'auto') root.removeAttribute('data-theme');
+  else root.dataset.theme = state.pf.theme;
 }
 
-export function addLabCompare(code) {
-  if (typeof code !== 'string' || !code || state.labCompare.includes(code) || state.labCompare.length >= LAB_COMPARE_MAX) return false;
-  state.labCompare.push(code);
-  write(LAB_COMPARE_KEY, state.labCompare);
-  return true;
-}
-
-export function removeLabCompare(code) {
-  state.labCompare = state.labCompare.filter((c) => c !== code);
-  write(LAB_COMPARE_KEY, state.labCompare);
-}
-
-export function resetLabFiltres() {
-  state.labFiltres = { ...DEFAULT_LAB_FILTRES };
-}
-
-export function resetLabMatchFiltres() {
-  state.labMatchTri = 'date-desc';
-  state.labMatchDate = 'all';
-  state.labMatchLeague = 'all';
-  state.labMatchSource = 'flashscore';
-}
-
-export function markOnboardingDone() {
-  state.onboardingDone = true;
-  try {
-    localStorage.setItem(ONBOARD_KEY, '1');
-  } catch {
-    // Sans stockage, la carte reste visible pendant cette session seulement.
-  }
+export function badgeCount() {
+  return state.tab === 'lab' ? state.fw.length : state.mf.length;
 }

@@ -137,12 +137,14 @@ test('Phase 4 : /legacy est protégé par ADMIN_PASSCODE', async () => {
   }
 });
 
-test('Phase 4 : vocabulaire corrigé et appels v2 réels dans le code source', () => {
+test('Interface finale : vocabulaire corrigé et appels v2 réels dans le code source', () => {
   const files = [
     'site/index.html', 'site/app.js', 'site/modules/api.js', 'site/modules/state.js',
-    'site/modules/views/ecarts.js', 'site/modules/views/matchs.js',
-    'site/modules/views/bilan.js',
-    'site/modules/ui/format.js', 'site/modules/ui/sheet.js', 'site/modules/ui/toast.js',
+    'site/modules/data.js', 'site/modules/follows.js',
+    'site/modules/views/ecarts.js', 'site/modules/views/resultats.js',
+    'site/modules/views/labV2.js', 'site/modules/views/profil.js',
+    'site/modules/ui/format.js', 'site/modules/ui/metrics.js',
+    'site/modules/ui/sheet.js', 'site/modules/ui/toast.js',
     'site/style.css',
   ];
   const all = files.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
@@ -152,46 +154,49 @@ test('Phase 4 : vocabulaire corrigé et appels v2 réels dans le code source', (
   assert.ok(!all.includes('score de confiance'));
   assert.ok(!all.includes('Confiance élevée'));
   assert.ok(all.includes('/api/v2'));
-  assert.ok(all.includes('data-share'));
-  assert.ok(all.includes('gap') === false || all.includes('historique_ecart'));
+  // Le partage Telegram a été supprimé (changelog, entrée 011).
+  assert.ok(!all.includes('data-share'));
+  assert.ok(!all.includes('shareMatch'));
   const ecarts = fs.readFileSync(path.join(ROOT, 'site/modules/views/ecarts.js'), 'utf8');
-  assert.ok(ecarts.includes('Mouvement Betfair depuis l’ouverture'));
-  assert.ok(ecarts.includes('histogramme') === false);
+  assert.ok(ecarts.includes('sourceBanner'));
+  assert.ok(!ecarts.includes('histogramme'));
   const api = fs.readFileSync(path.join(ROOT, 'site/modules/api.js'), 'utf8');
   assert.ok(api.includes("request('/alertes'"));
-  for (const view of ['ecarts', 'matchs', 'bilan']) {
-    const src = fs.readFileSync(path.join(ROOT, `site/modules/views/${view}.js`), 'utf8');
-    assert.ok(src.includes('sourceBanner'), `${view} n'affiche pas l'état des sources`);
+  assert.ok(api.includes('resultats'));
+  // Fusion Écarts + Bilan + Résultats dans un seul onglet.
+  for (const marker of ['data-es="rs"', 'data-es="bi"', 'data-per', 'data-lv']) {
+    assert.ok(ecarts.includes(marker), `${marker} absent de l'onglet Écarts`);
   }
-  // L'ancien Laboratoire est supprimé ; seul le Lab v2 reste disponible.
-  for (const file of ['site/modules/views/laboratoire.js', 'site/modules/views/configuration.js']) {
+  // L'ancien Laboratoire et les anciennes vues Matchs/Bilan sont supprimés.
+  for (const file of ['site/modules/views/laboratoire.js', 'site/modules/views/configuration.js', 'site/modules/views/matchs.js', 'site/modules/views/bilan.js']) {
     assert.equal(fs.existsSync(path.join(ROOT, file)), false, `${file} encore présent`);
   }
   assert.ok(!all.includes('data-lab'));
   assert.ok(!all.includes('/api/v2/laboratoire'));
 });
 
-test('Lab v2 : navigation interactive entre les vues et fiches détail', () => {
+test('Interface finale : navigation Lab, résultats, suivis et profil', () => {
   const view = fs.readFileSync(path.join(ROOT, 'site/modules/views/labV2.js'), 'utf8');
   const app = fs.readFileSync(path.join(ROOT, 'site/app.js'), 'utf8');
-  const api = fs.readFileSync(path.join(ROOT, 'site/modules/api.js'), 'utf8');
   const stateSrc = fs.readFileSync(path.join(ROOT, 'site/modules/state.js'), 'utf8');
-  for (const marker of ['data-lv2-market', 'data-lv2-detail', 'data-lv2-code', 'data-lv2-remove', 'data-lab-query', 'openLabDetail']) {
+  const resultats = fs.readFileSync(path.join(ROOT, 'site/modules/views/resultats.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'site/index.html'), 'utf8');
+
+  for (const marker of ['data-seg="cfg"', 'data-cfg', 'data-mk', 'data-lg', 'data-cst', 'cfgSheet', 'mkSheet', 'lgSheet']) {
     assert.ok(view.includes(marker), `${marker} absent du Lab v2`);
   }
-  for (const marker of ['lv2Market', 'lv2Detail', 'lv2Code', 'lv2Remove', 'labQuery', 'refreshLabList']) {
+  for (const marker of ['cfgSheet', 'mkSheet', 'lgSheet', 'renderLabV2', 'd.cfg']) {
     assert.ok(app.includes(marker), `${marker} non géré par l’application`);
   }
-  assert.ok(view.includes('id="lv2-list"'));
-  // Onglet « Matchs » : filtres, chargement et clé de fiche détail stable.
-  for (const marker of ['data-lab-match-filter', "['matchs', 'Matchs']", 'matchs: () => matchs(d)', 'fixtureId}|${row.date}']) {
-    assert.ok(view.includes(marker), `${marker} absent de la vue Matchs`);
-  }
-  for (const marker of ['labMatchTri', 'labMatches', 'labMatchFilter']) {
-    assert.ok(app.includes(marker), `${marker} non géré par l’application`);
-  }
-  for (const marker of ['labMatchTri', 'labMatchDate', 'labMatchLeague']) {
+  for (const marker of ['eseg', 'lseg', 'fw', 'mf', 'pf']) {
     assert.ok(stateSrc.includes(marker), `${marker} absent de l’état`);
   }
-  assert.ok(api.includes('labMatches'), 'labMatches absent du client API');
+  for (const marker of ['data-rf', 'data-rg', 'Scores : ESPN']) {
+    assert.ok(resultats.includes(marker), `${marker} absent de la vue Résultats`);
+  }
+  for (const marker of ['id="top"', 'id="nav"', 'id="fcard"', 'data-a="fw"', 'data-a="al"']) {
+    assert.ok(html.includes(marker), `${marker} absent de la coquille HTML`);
+  }
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.ok(server.includes("app.get('/api/v2/resultats'"));
 });

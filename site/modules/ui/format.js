@@ -1,53 +1,44 @@
+// Formatage commun à toutes les vues. Les espaces insécables évitent qu'un
+// « % » ou un « pts » se retrouve seul en fin de ligne (changelog, entrée 004).
+
+import { dateFmt } from '../i18n.js';
+
 export function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
-export function f1(value) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? String(Math.round(value * 10) / 10).replace('.', ',')
-    : '—';
-}
-
-export function pct(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? `${f1(value)} %` : '—';
-}
-
-// p-valeurs et q-valeurs : trois décimales utiles, seuil de significativité explicite.
-export function pval(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  if (value < 0.001) return '< 0,001';
-  return value.toFixed(3).replace('.', ',');
-}
-
-export function int(value) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.round(value).toLocaleString('fr-FR')
-    : '—';
-}
+export const NBSP = '\u00a0';
+export const f1 = (v) => (Number.isFinite(+v) ? (+v).toFixed(1).replace('.', ',') : '—');
+export const pct = (v) => (Number.isFinite(+v) ? `${f1(v)}${NBSP}%` : '—');
+export const pval = (v) => (Number.isFinite(+v) ? (+v).toFixed(3).replace('.', ',') : '—');
+export const int = (v) => (Number.isFinite(+v) ? new Intl.NumberFormat('fr-FR').format(v) : '—');
+export const sg = (v) => (Number.isFinite(+v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}pts` : '—');
+export const ro = (v) => (Number.isFinite(+v) ? `${v > 0 ? '+' : ''}${f1(v)}${NBSP}%` : '—');
 
 export function time(raw) {
-  const dt = typeof raw === 'string' ? new Date(raw) : null;
-  if (!dt || Number.isNaN(dt.getTime())) return '—';
-  return dt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  return String(raw).slice(11, 16) || '—';
+}
+
+export function fd(ms) {
+  if (!Number.isFinite(+ms)) return '—';
+  return dateFmt(+ms, { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
 export function tag(level) {
-  const map = {
-    fort: ['Fort', 'ok'],
-    moyen: ['Moyen', 'wa'],
-    faible: ['Faible', 'ac'],
-    limite: ['Limité', 'ng'],
-  };
-  const [label, cls] = map[level] || ['Indisponible', 'ac'];
-  return `<span class="tag ${cls}">Niveau ${label}</span>`;
+  return { fort: 'f', moyen: 'm', faible: 'l', limite: 'l' }[String(level || '').toLowerCase()] || 'l';
 }
 
 export function bar(label, value, color = 'var(--ac)', width = null) {
-  const w = typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
-  const right = width === null ? `${f1(value)} %` : String(width).replace('.', ',');
-  return `<div class="br"><span>${esc(label)}</span><div class="tr"><i style="width:${w}%;background:${color}"></i></div><b>${esc(right)}</b></div>`;
+  const w = width ?? Math.max(0, Math.min(100, Number(value) || 0));
+  return `<div class="bar"><i style="width:${w}%;background:${color}"></i></div>`;
 }
 
 export function fresh(ageS, seuilS = 600) {
@@ -56,31 +47,18 @@ export function fresh(ageS, seuilS = 600) {
   return `<span${cls}>${ageS > seuilS ? '⚠ ' : ''}il y a ${Math.round(ageS / 60)} min</span>`;
 }
 
-// État des sources affiché sur CHAQUE écran (brief 4.4).
+// État des sources affiché sur les écrans qui consomment des données v2.
 export function sourceBanner(sources) {
-  if (!Array.isArray(sources)) return '';
-  const down = sources.filter((s) => s.etat === 'panne');
-  const late = sources.filter((s) => s.etat === 'retard');
+  const list = Array.isArray(sources) ? sources : Array.isArray(sources?.sources) ? sources.sources : [];
+  const down = list.filter((s) => s.etat === 'panne');
+  const late = list.filter((s) => s.etat === 'retard');
   let html = '';
-  if (down.length) {
-    html += `<div class="bn down" role="alert">Source en panne : ${down.map((s) => esc(s.nom)).join(', ')}. Les chiffres peuvent être incomplets.</div>`;
-  }
-  if (late.length) {
-    html += `<div class="bn warn">⚠ Source en retard : ${late.map((s) => esc(s.nom)).join(', ')}.</div>`;
-  }
+  if (down.length) html += `<div class="bn down" role="alert">Source en panne : ${down.map((s) => esc(s.nom)).join(', ')}. Les chiffres peuvent être incomplets.</div>`;
+  if (late.length) html += `<div class="bn warn">Source en retard : ${late.map((s) => esc(s.nom)).join(', ')}.</div>`;
   return html;
 }
 
-export const FOOT = '<p class="ft2">18+ · Outil d’analyse statistique, aucun gain garanti. Non affilié à Betfair ni Polymarket.</p>';
-
-export function skeleton() {
-  return '<div class="st" aria-hidden="true"></div><div class="st" aria-hidden="true"></div><div class="st" aria-hidden="true"></div><p class="sm">Chargement…</p>';
-}
-
-export function errorState(message) {
-  return `<div class="cd bn down" role="alert"><div class="mt">Impossible de charger</div><div class="sm">${esc(message || 'Erreur réseau.')}</div><button type="button" class="btn sc" data-retry="1">Réessayer</button></div>${FOOT}`;
-}
-
-export function emptyState(message = 'Aucun résultat pour ce filtre.') {
-  return `<div class="empty">${esc(message)}</div>${FOOT}`;
-}
+export const FOOT = '<p class="foot">Outil d’analyse statistique · 18+ · aucun gain garanti · non affilié à Betfair ni Polymarket.</p>';
+export const skeleton = () => '<div class="st" aria-hidden="true"></div><div class="st" aria-hidden="true"></div><p class="sm">Chargement…</p>';
+export const errorState = (message) => `<div class="bn down" role="alert">${esc(message || 'Erreur réseau.')}</div><button type="button" class="cta s" data-retry="1">Réessayer</button>${FOOT}`;
+export const emptyState = (message = 'Aucun résultat pour ce filtre.') => `<p class="mu">${esc(message)}</p>${FOOT}`;

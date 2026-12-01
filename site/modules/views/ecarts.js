@@ -1,166 +1,98 @@
-import { state, markOnboardingDone } from '../state.js';
-import { esc, f1, int, tag, bar, fresh, sourceBanner, FOOT, skeleton, errorState, emptyState, time } from '../ui/format.js';
+import { state } from '../state.js';
+import { esc, f1, sg, int, sourceBanner, FOOT, skeleton, errorState } from '../ui/format.js';
+import { lvl, col, ini, f3, pl, pc, RS, ROIN } from '../ui/metrics.js';
+import { lgInfo } from '../data.js';
+import { renderResultats } from './resultats.js';
 
-function sourceStrip(sources) {
-  if (!Array.isArray(sources)) return '';
-  return `<div class="sm" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:10px">${sources
-    .map((s) => {
-      const cls = s.etat === 'ok' ? 'ok' : s.etat === 'retard' ? 'wa' : 'ng';
-      const label = s.etat === 'ok' ? 'à jour' : s.etat === 'retard' ? 'retard' : 'panne';
-      return `<span><span class="tag ${cls}" style="padding:0 6px">●</span> ${esc(s.nom)} · ${label}${
-        Number.isFinite(s.age_s) ? ` ${Math.round(s.age_s / 60)} min` : ''
-      }</span>`;
-    })
-    .join('')}</div>`;
+export function ecartRow(m) {
+  const [label, cls] = lvl(m.n);
+  const li = lgInfo(m.lg);
+  const followed = state.mf.some((f) => f.id === m.id);
+  const markets = m.mk.length > 1 ? `${m.mk.length} marchés` : m.i || 'Marché';
+  return `<button type="button" class="row" data-id="${esc(m.id)}"><span class="av" style="background:${li.col}">${esc(ini(m.lg || m.h))}</span><span class="grow"><b>${esc(m.h)} – ${esc(m.a)}</b><span class="mu">${followed ? '♥ ' : ''}${esc(markets)} · ${esc(m.t)}</span></span><span class="rt ${m.n >= 0 ? 'up' : 'dn'}">${m.n == null ? '—' : sg(m.n)}<br><span class="pill ${cls}">${label}</span></span></button>`;
 }
 
-function onboarding() {
-  if (state.onboardingDone) return '';
-  return `<div class="cd" style="background:var(--ab);border-color:transparent"><div class="mt">Comment lire cet écran</div>
-  <p class="sm" style="color:var(--tx);margin:4px 0 10px">Truevalue compare les probabilités de Betfair (marge retirée) et de Polymarket. L’écart moins le spread donne la valeur nette, en points. Ouvre une carte pour voir le détail, puis vérifie les résultats passés dans Bilan.</p>
-  <button type="button" class="btn" data-ob="1" style="margin:0">Compris</button></div>`;
+function tiers(M) {
+  const L = M.filter((m) => state.lv === 'all' || (m.n != null && lvl(m.n)[1] === state.lv));
+  return [
+    { a: 'Prioritaires', b: 'Plusieurs marchés + Polymarket', r: L.filter((m) => m.tier === 1) },
+    { a: 'Plusieurs marchés', b: 'Sans Polymarket', r: L.filter((m) => m.tier === 2) },
+    { a: 'Autres écarts', b: 'Un seul marché', r: L.filter((m) => m.tier === 3) },
+  ]
+    .map((x) => ({ ...x, r: x.r.sort((u, v) => (v.n ?? -99) - (u.n ?? -99) || v.liq - u.liq) }))
+    .filter((x) => x.r.length);
 }
 
-function card(c) {
-  const star = state.followed.has(c.id) ? '★ ' : '';
-  const mv = c.type === 'mv';
-  const ct = c.type === 'ct';
-  const badge = mv
-    ? '<span class="tag wa">Mouvement Betfair</span>'
-    : ct
-    ? '<span class="tag ng">Contradiction</span>'
-    : c.type === 'conv'
-    ? '<span class="tag ok">Convergence</span>'
-    : c.type === 'flow'
-    ? '<span class="tag ac">Flux / retards</span>'
-    : tag(c.niveau);
-  const detail = mv
-    ? esc(c.variation?.classe || 'mouvement') + ' · ouverture → actuel'
-    : ct
-    ? `${(c.causes || []).length} cause(s) de désaccord`
-    : c.type === 'conv'
-    ? `${c.nombre_convergences ?? 0} accord(s) entre Betfair et Polymarket`
-    : c.type === 'flow'
-    ? `${esc(c.flux?.type || 'flux')} · ${esc(c.flux?.detail || c.issue || '')}`
-    : esc(c.issue || c.marche || '');
-  const age = Math.max(
-    Number.isFinite(c.fraicheur?.betfair_age_s) ? c.fraicheur.betfair_age_s : 0,
-    Number.isFinite(c.fraicheur?.polymarket_age_s) ? c.fraicheur.polymarket_age_s : 0
-  );
-  return `<button type="button" class="cd" data-id="${esc(c.id)}" aria-label="Détail : ${esc(c.match?.home)} contre ${esc(c.match?.away)}">
-    <div class="r"><span class="sm">${star}${esc(c.match?.league || 'Football')} · ${time(c.match?.kickoff)}</span>${badge}</div>
-    <div class="mt">${esc(c.match?.home)} – ${esc(c.match?.away)}</div>
-    <div class="sm" style="margin-bottom:6px">${detail}${!mv && !ct ? ` · ${esc(c.marche || '')}` : ''}</div>
-    ${mv || ct || c.type === 'conv' || c.type === 'flow' ? '' : bar('Betfair', c.betfair_pct) + bar('Polymarket', c.polymarket_pct, 'var(--pm)')}
-    <div class="ft">
-      <span>Écart <b>${c.type === 'conv' || c.type === 'flow' ? '—' : `${f1(c.ecart_pts)} pts`}</b></span>
-      <span>Valeur nette <b>${c.type === 'conv' || c.type === 'flow' ? '—' : `${f1(c.valeur_nette_pts)} pts`}</b></span>
-      <span>Liquidité <b>${int(c.liquidite_polymarket_usd)} $</b></span>
-      ${fresh(age, state.data.sources?.seuil_retard_s ?? 600)}
-    </div></button>`;
+function heatmap(HM, avg) {
+  if (!HM.length) return '';
+  return `<div class="card"><div class="ct"><b>Carte des écarts</b>${avg === null ? '' : `<span class="mu">Moyenne ${sg(avg)}</span>`}</div><div class="heat">${HM.map((m) => {
+    const sp = m.liq > 30000 ? 'span 3' : m.liq > 10000 ? 'span 2' : 'span 1';
+    return `<button type="button" data-id="${esc(m.id)}" style="background:${col(m.n)};grid-column:${sp};grid-row:${m.liq > 30000 ? 'span 2' : 'span 1'}">${esc(ini(m.h))}<span>${m.n == null ? '—' : f1(m.n)}</span></button>`;
+  }).join('')}</div></div><p class="mu" style="padding:0 6px 10px">La taille montre la liquidité, la couleur la valeur nette.</p>`;
 }
 
-function alertCard() {
-  if (!state.isTelegram) return '';
-  return `<div class="cd"><div class="mt">Alertes Telegram</div>
-    <p class="sm" style="margin:2px 0 8px">Reçois une alerte quand la valeur nette dépasse 4 pts avec une liquidité suffisante. Aucun gain garanti.</p>
-    <button type="button" class="btn sc" data-alertes="1" style="margin:0">Gérer mes alertes</button></div>`;
+function bilanView() {
+  const data = state.data.bi;
+  if (!data) return skeleton() + FOOT;
+  const { st, F, avertissement } = data;
+  if (state.error?.bi) return errorState(state.error.bi);
+  const R = [
+    ['Confirmés', st.ok, '#2fa05a'],
+    ['Infirmés', st.bad, '#d6423a'],
+    ['Remboursés', st.rf, '#8a909c'],
+  ];
+  const pcnt = (x) => (st.d ? Math.round((x / st.d) * 100) : 0);
+  const sh = state.emore ? F : F.slice(0, 8);
+  return `<div class="chips">${[['7', '7 jours'], ['30', '30 jours'], ['all', 'Tout']].map((x) => `<button type="button" data-per="${x[0]}" class="${state.per === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
+  ${sourceBanner(state.data.sources)}
+  <div class="card"><div class="ct"><b>Répartition</b><span class="mu">${st.t}\u00a0% confirmés</span></div>${R.map((x) => `<div style="display:flex;justify-content:space-between"><span>${x[0]}</span><b>${x[1]} · ${pcnt(x[1])}\u00a0%</b></div><div class="bar"><i style="width:${pcnt(x[1])}%;background:${x[2]}"></i></div>`).join('')}</div>
+  <div class="card"><div class="ct"><b>Qui était le plus juste ?</b></div><div class="cmp" style="margin:0"><div><span class="mu">Betfair</span><b style="color:${pc(st.bb)}">${pl(st.bb)}</b><span class="mu">Brier ${f3(st.bb)}</span></div><div><span class="mu">Polymarket</span><b style="color:${pc(st.bp)}">${pl(st.bp)}</b><span class="mu">Brier ${f3(st.bp)}</span></div></div>${st.precision_warning ? `<div class="warn">${esc(st.precision_warning)}</div>` : ''}</div>
+  <div class="card"><div class="ct"><b>ROI simulé</b></div><div class="cmp" style="margin:0 0 8px"><div><span class="mu">Résultat</span><b class="${st.roi >= 0 ? 'up' : 'dn'}">${st.roi == null ? '—' : `${st.roi > 0 ? '+' : ''}${f1(st.roi)} u`}</b></div><div><span class="mu">Signaux évalués</span><b>${st.roi_n ?? st.d}</b></div></div>${ROIN}${avertissement ? `<p class="mu">${esc(avertissement)}</p>` : ''}</div>
+  <div class="card"><div class="ct"><b>Signaux clôturés</b><span class="mu">${F.length}</span></div>${F.length ? `${sh.map(hrow).join('')}${!state.emore && F.length > 8 ? `<button type="button" class="cta s" data-emore="1">Afficher les ${F.length - 8} autres</button>` : ''}` : '<p class="mu">Aucun signal clôturé sur cette période.</p>'}</div>
+  ${state.per !== 'all' ? '<p class="mu" style="padding:0 6px">Les statistiques globales couvrent tous les signaux ; la liste est filtrée par période.</p>' : ''}${FOOT}`;
+}
+
+function hrow(m) {
+  const li = lgInfo(m.lg);
+  return `<button type="button" class="row" data-id="${esc(m.id)}" data-from="bi"><span class="av" style="background:${li.col}">${esc(ini(m.h))}</span><span class="grow"><b>${esc(m.h)} – ${esc(m.a)}</b><span class="mu">${esc(m.t)} · ${esc(m.i)}</span></span><span class="rt">${esc(m.sc)}<br>${m.res ? `<span class="pill ${RS[m.res][1]}">${RS[m.res][0]}</span>` : '<span class="mu">—</span>'}</span></button>`;
+}
+
+function ecartsView() {
+  const data = state.data.ec;
+  if (!data) return skeleton() + FOOT;
+  if (state.error?.ec) return errorState(state.error.ec);
+  const M = data.matches || [];
+  const avs = M.filter((m) => m.n != null);
+  const avg = avs.length ? avs.reduce((s, m) => s + m.n, 0) / avs.length : null;
+  const groups = tiers(M);
+  const HM = M.filter((m) => m.n != null && m.pm);
+  return `<div class="chips">${[['all', 'Tous'], ['f', 'Fort'], ['m', 'Moyen'], ['l', 'Faible']].map((x) => `<button type="button" data-lv="${x[0]}" class="${state.lv === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
+  ${sourceBanner(state.data.sources)}
+  ${groups.length ? groups.map((x) => `<div class="dh"><b style="color:var(--tx)">${x.a}</b><span>${x.b}</span></div><div class="card" style="padding:4px 14px">${x.r.map(ecartRow).join('')}</div>`).join('') : '<p class="mu">Aucun écart pour ce filtre.</p>'}
+  ${heatmap(HM, avg)}${FOOT}`;
 }
 
 export function renderEcarts() {
-  const s = state;
-  if (s.loading) return skeleton();
-  if (s.error) return errorState(s.error);
-  const sources = s.data.sources;
-  const data = s.data.ec;
-  const all = Array.isArray(data?.ecarts) ? [...data.ecarts] : [];
-  const filtered = s.type === 'all' ? all : all.filter((c) => c.type === s.type);
-  filtered.sort((a, b) =>
-    s.sort === 't'
-      ? String(a.match?.kickoff || '').localeCompare(String(b.match?.kickoff || ''))
-      : (b.valeur_nette_pts ?? -Infinity) - (a.valeur_nette_pts ?? -Infinity) ||
-        (b.liquidite_polymarket_usd ?? 0) - (a.liquidite_polymarket_usd ?? 0)
-  );
-  const chips = [
-    ['all', 'Tous'], ['net', 'Écarts nets'], ['mv', 'Mouvements Betfair'], ['ct', 'Contradictions'], ['conv', 'Convergences'], ['flow', 'Flux & retards'],
-  ];
-  return (
-    onboarding() +
-    sourceBanner(sources?.sources) +
-    sourceStrip(sources?.sources) +
-    `<div class="seg" role="group" aria-label="Filtrer les écarts">${chips
-      .map(([v, l]) => `<button type="button" class="ch${s.type === v ? ' on' : ''}" data-type="${v}">${l}</button>`)
-      .join('')}</div>
-     <div class="r" style="margin-bottom:10px"><span class="sm">${filtered.length} écart(s) avant coup d’envoi</span>
-       <span class="seg" style="padding:0"><button type="button" class="ch${s.sort === 'net' ? ' on' : ''}" data-sort="net">Valeur nette</button><button type="button" class="ch${s.sort === 't' ? ' on' : ''}" data-sort="t">Heure</button></span></div>
-     <div id="ls">${filtered.length ? filtered.map(card).join('') : emptyState('Aucun écart pour ce filtre.')}</div>` +
-    alertCard() +
-    FOOT
-  );
+  const live = (state.data.rs?.items || []).some((m) => m.st === 'live');
+  const seg = `<div class="seg"><button type="button" data-es="en" class="${state.eseg === 'en' ? 'on' : ''}">Écarts · ${state.data.ec?.matches?.length ?? 0}</button><button type="button" data-es="rs" class="${state.eseg === 'rs' ? 'on' : ''}">Résultats${live ? '<i class="dot" style="background:var(--dn);margin:0 0 1px 6px"></i>' : ''}</button><button type="button" data-es="bi" class="${state.eseg === 'bi' ? 'on' : ''}">Bilan</button></div>`;
+  const body = state.eseg === 'rs' ? renderResultats() : state.eseg === 'bi' ? bilanView() : ecartsView();
+  return seg + body;
 }
 
-function spark(points) {
-  const valid = (Array.isArray(points) ? points : []).filter((p) => Number.isFinite(p.ecart_pts));
-  if (valid.length < 2) return '<p class="sm">Historique insuffisant pour tracer une courbe.</p>';
-  const values = valid.map((p) => p.ecart_pts);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const pts = values
-    .map((v, i) => `${Math.round((i * 280) / (values.length - 1))},${Math.round(44 - ((v - min) / span) * 38)}`)
-    .join(' ');
-  return `<div class="sm" style="margin-top:12px">Évolution réelle de l’écart (${valid.length} relevés)</div>
-    <svg class="spark" viewBox="0 0 280 48" role="img" aria-label="Évolution réelle de l'écart"><polyline points="${pts}" fill="none" stroke="var(--ac)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-}
-
-export function renderDetail(d) {
-  const mv = d.type === 'mv';
-  const ct = d.type === 'ct';
-  const phrase = d.type === 'conv'
-    ? `Betfair et Polymarket désignent la même issue comme favorite sur ${d.nombre_convergences ?? (d.convergences || []).length} axe(s). C’est un accord d’analyse, pas un écart exploitable.`
-    : d.type === 'flow'
-    ? `${esc(d.flux?.detail || 'Flux Betfair × Polymarket')} · direction : ${esc(d.flux?.direction || '—')}. Ce signal n’a pas de cote : aucun rendement en unités n’est calculé.`
-    : mv
-    ? `Variation Betfair depuis l’ouverture : ${f1(d.variation?.delta_prob_pts)} pts. Le libellé « 24 h » ne s’applique qu’à Polymarket.`
-    : ct
-    ? `${(d.causes || []).map((c) => esc(c.cause)).join(', ')} : les marchés concernés sont listés ci-dessous.`
-    : `Polymarket cote « ${esc(d.issue)} » à ${f1(d.polymarket_pct)} %, alors que Betfair, marge retirée, l’estime à ${f1(d.betfair_pct)} %. Après ${f1(d.spread_pts)} pts de spread, il reste <b>${f1(d.valeur_nette_pts)} pts</b> de valeur nette.`;
-  const issues = (d.toutes_issues || [])
-    .map((m) => `<div class="sm" style="margin-top:8px;font-weight:600">${esc(m.issue || m.marche)}</div>` + bar('Betfair', m.betfair_pct) + bar('Polymarket', m.polymarket_pct, 'var(--pm)'))
-    .join('');
-  const causes = ct
-    ? `<div class="cd"><div class="mt">Causes dédoublonnées</div>${(d.causes || [])
-        .map((c) => `<div class="rw"><div><b>${esc(c.cause)}</b><div class="sm">${(c.markets || []).map(esc).join(', ')}</div></div></div>`)
-        .join('')}</div>`
-    : d.type === 'conv'
-    ? `<div class="cd"><div class="mt">Accords Betfair × Polymarket</div>${(d.convergences || [])
-        .map((c) => `<div class="rw" style="display:block"><b>${esc(c.cause)}</b><div class="sm">${esc(c.detail)}</div></div>`)
-        .join('')}</div>`
-    : '';
-  const followed = state.followed.has(d.id);
-  return `<div class="r"><div><div class="mt">${esc(d.match?.home)} – ${esc(d.match?.away)}</div>
-    <div class="sm">${esc(d.match?.league || '')} · ${time(d.match?.kickoff)} · ${esc(d.marche || '')}</div></div>${tag(d.niveau)}</div>
-    <p style="margin:12px 0">${phrase}</p>
-    ${issues}
-    <div class="gr">
-      <div><span class="sm">Écart</span><b>${f1(d.ecart_pts)} pts</b></div>
-      <div><span class="sm">Valeur nette</span><b>${f1(d.valeur_nette_pts)} pts</b></div>
-      <div><span class="sm">Liquidité Polymarket</span><b>${int(d.liquidite_polymarket_usd)} $</b></div>
-      <div><span class="sm">Volume Betfair</span><b>${int(d.volume_betfair_eur)} €</b></div>
-    </div>
-    ${causes}
-    ${spark(d.historique_ecart)}
-    <div class="sm">Mouvement Betfair depuis l’ouverture · Polymarket 24 h : ${f1(d.polymarket_change_24h_pts)} pts</div>
-    ${d.pm_url ? `<a class="btn" href="${esc(d.pm_url)}" target="_blank" rel="noopener noreferrer">Voir le marché sur Polymarket</a>` : ''}
-    <button type="button" class="btn sc" data-follow="${esc(d.id)}">${followed ? '★ Suivi · alerte activée' : '☆ Suivre ce match'}</button>
-    <button type="button" class="btn sc" data-share="${esc(d.id)}">Partager cet écart</button>
-    ${FOOT}`;
-}
-
-export function ecartById(id) {
-  return (state.data.ec?.ecarts || []).find((c) => c.id === id) || null;
-}
-
-export function markOnboard() {
-  markOnboardingDone();
+export function renderDetail(m) {
+  const tierLabel = ['', 'Prioritaire', 'Plusieurs marchés', 'Un seul marché'][m.tier] || '';
+  const followed = state.mf.some((f) => f.id === m.id);
+  const btn = m.res
+    ? ''
+    : `<button type="button" class="fb ${followed ? 'on' : ''}" data-mf="${esc(m.id)}">${followed ? 'Suivi ▾' : 'Suivre'}</button>`;
+  return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div style="min-width:0"><div class="mu">${esc(m.lg)} · ${esc(m.t)}</div><h2 style="margin:2px 0 4px">${esc(m.h)} – ${esc(m.a)}</h2></div>${btn}</div>
+  ${tierLabel ? `<span class="pill ${['', 'f', 'm', 'l'][m.tier] || 'l'}">${tierLabel}</span>` : ''}
+  <div style="margin-top:10px"><b>Marchés</b>${(m.mk || []).map((k) => {
+    const [l, c] = lvl(k.n);
+    return `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(k.k)}</b><span>${k.n == null ? '' : `<b class="${k.n >= 0 ? 'up' : 'dn'}">${sg(k.n)}</b> `}<span class="pill ${c}">${l}</span></span></div><span class="mu">Betfair ${k.b == null ? '—' : `${f1(k.b)}\u00a0%`}${k.p != null ? ` · Polymarket ${f1(k.p)}\u00a0% · spread ${k.sp == null ? '—' : f1(k.sp)} pts` : ' · pas de correspondance Polymarket'}</span></div>`;
+  }).join('') || '<p class="mu">Aucun marché disponible.</p>'}</div>
+  <div class="row"><span class="grow">Liquidité</span><b>${int(m.liq)} ${'$'}${m.liq < 5000 ? ' · limitée' : ''}</b></div>
+  ${m.st === 'live' ? `<div class="row"><span class="grow">En direct</span><b>${esc(m.sc)} · ${esc(m.min)}</b></div>` : ''}
+  ${m.src ? `<div class="row"><span class="grow">Source du score</span><b>${esc(m.src)}</b></div>` : ''}
+  ${m.res ? `<div class="row"><span class="grow">Résultat</span><b>${esc(m.sc)}</b><span class="pill ${RS[m.res][1]}">${RS[m.res][0]}</span></div>` : ''}${FOOT}`;
 }

@@ -17,7 +17,6 @@ import {
   fmtSignedPct,
   fmtUsd,
   getTg,
-  hap,
   openDetailSheet,
   openProSheet,
   safeHttpsUrl,

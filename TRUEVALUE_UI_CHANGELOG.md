@@ -6,6 +6,12 @@ Fichier de suivi : chaque changement fait sur la maquette est noté ici, avec le
 - **Dépôt** : https://github.com/Mamaart80/Truevaluue (branche `main`)
 - **Inspiration** : captures de l'app Walt (Wallet) sur Telegram
 
+## Application dans le code (1er décembre 2026)
+
+L'interface finale de la maquette est maintenant portée dans le site réel : coquille HTML, feuille de style et contrôleur réécrits (`site/index.html`, `site/style.css`, `site/app.js`), vues Écarts/Résultats/Bilan, Lab v2 et Profil (`site/modules/views/`), suivis et fiches de réglages (`site/modules/follows.js`), adaptateur des API réelles (`site/modules/data.js`). Les fichiers `.min` ont été régénérés et `npm run verify:ui` (Playwright) contrôle les trois onglets, les bascules, les feuilles et l'absence d'erreurs JavaScript.
+
+**Multilingue (ajout)** : `site/modules/i18n.js` traduit l'interface en anglais (langue principale et par défaut), français, russe et espagnol. Détection automatique : langue du compte Telegram (`language_code`), puis langues du navigateur, avec repli anglais ; le mode « Auto » est disponible dans l'onglet Profil en plus du choix manuel, et la préférence est conservée localement. Les dates suivent la locale. Entrées 001 à 011 : toutes reportées pour la partie **interface**. Restent hors périmètre front, conformément aux « À faire » des entrées 006, 007, 010 et 011 : stockage serveur des suivis, envoi réel des alertes Telegram, calcul serveur d'un ROI garanti et table `follows` / `match_follows`. Aucune donnée fictive n'est affichée : les champs non fournis par les API restent « — ».
+
 ## Fichiers du dépôt concernés
 
 | Zone | Fichier |

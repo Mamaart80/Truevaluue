@@ -1,0 +1,28 @@
+// Échelles et couleurs partagées entre l'Écarts, le Bilan et le Lab v2.
+
+import { NBSP, f1 } from './format.js';
+
+export const lvl = (n) =>
+  n == null ? ['Betfair seul', 'l'] : n >= 4 ? ['Fort', 'f'] : n >= 2 ? ['Moyen', 'm'] : ['Faible', 'l'];
+export const col = (n) =>
+  n == null
+    ? '#5b6372'
+    : n >= 4
+      ? '#1f7a3d'
+      : n >= 2
+        ? '#248346'
+        : n >= 0.5
+          ? '#2d8a4e'
+          : n >= 0
+            ? '#3f8055'
+            : '#b0494a';
+export const ini = (name) => String(name || '').slice(0, 3).toUpperCase();
+export const f3 = (x) => (Number.isFinite(+x) ? (+x).toFixed(3).replace('.', ',') : '—');
+export const pl = (br) => (!Number.isFinite(+br) ? '—' : br <= 0.2 ? 'Haute' : br <= 0.23 ? 'Moyenne' : 'Faible');
+export const pc = (br) => (!Number.isFinite(+br) ? '#646a76' : br <= 0.2 ? '#1f8049' : br <= 0.23 ? '#96600a' : '#c0392b');
+export const pg = (br) => (Number.isFinite(+br) ? Math.max(5, Math.min(100, Math.round((0.3 - br) / 0.13 * 100))) : 0);
+export const tc = (t) => (!Number.isFinite(+t) ? '' : t >= 60 ? 'up' : t >= 52 ? '' : 'dn');
+export const bc = (t) => (!Number.isFinite(+t) ? '#646a76' : t >= 60 ? '#1f8049' : t >= 52 ? '#96600a' : '#c0392b');
+export const ro = (x) => (Number.isFinite(+x) ? `${x > 0 ? '+' : ''}${f1(x)}${NBSP}%` : '—');
+export const RS = Object.freeze({ c: ['Confirmé', 'f'], i: ['Infirmé', 'x'], r: ['Remboursé', 'l'] });
+export const ROIN = '<div class="warn">ROI simulé : mise fixe de 1 unité par signal, sur des résultats passés. Très instable sur petit échantillon. Ce n’est pas un gain garanti.</div>';

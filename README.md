@@ -4,12 +4,12 @@
 - **Prérequis** : Node.js ≥ 20 et npm. `node:sqlite` est utilisé à partir de Node 22.5 ; un repli JSON lecture/écriture couvre les versions antérieures.
 - **Configuration** : copier `.env.example` vers `.env`. `ADMIN_PASSCODE` est obligatoire en production et protège l’ancienne interface sous `/legacy`. Voir la section conformité ci-dessous avant toute monétisation.
 - **Lancement** : `npm install` puis `npm start` (ou `npm run dev`) ; écoute sur `PORT` (3000 par défaut).
-- **Tests** : `npm run build`, `npm run lint` et `npm test` avant chaque commit.
+- **Tests** : `npm run build`, `npm run lint` et `npm test` avant chaque commit. `npm run verify:ui` lance la vérification navigateur (Playwright Chromium) de l'interface finale ; `npm run audit:ui` lance le contrôle qualité strict (axe-core accessibilité, erreurs JS/réseau/CSP, responsive, clavier, multilingue) ; captures dans `/tmp/opencode/truevalue-*.png`.
 
 ## Surface HTTP
 
-- **Nouvelle interface** : `/` (Écarts · Bilan · Matchs · Lab v2), modules ES servis depuis `/modules/`.
-- **API v2** (snake_case, sans clé interne) : `/api/v2/ecarts`, `/api/v2/ecarts/:id`, `/api/v2/matchs`, `/api/v2/bilan`, `/api/v2/sources/status`, `/api/v2/alertes`.
+- **Nouvelle interface** : `/` (Écarts avec Résultats et Bilan · Lab v2 · Profil), modules ES servis depuis `/modules/`. Multilingue : **anglais par défaut**, français, russe et espagnol ; détection automatique via le compte Telegram puis le navigateur, avec mode « Auto » et choix manuel dans Profil (préférence mémorisée localement). La maquette de référence est `truevalue-ui.html` et l'historique des changements `TRUEVALUE_UI_CHANGELOG.md`.
+- **API v2** (snake_case, sans clé interne) : `/api/v2/ecarts`, `/api/v2/ecarts/:id`, `/api/v2/matchs`, `/api/v2/bilan`, `/api/v2/resultats` (ESPN puis repli Lab v2), `/api/v2/sources/status`, `/api/v2/alertes`.
 - **Lab v2** (Flashscore, source unique) : `/api/lab/v2/*` — voir [`docs/LAB_V2.md`](docs/LAB_V2.md).
 - **Anciennes routes `/api/*`** : toujours fonctionnelles, marquées `Deprecation`. Ancienne interface : `/legacy` (authentification Basic avec `ADMIN_PASSCODE` ou session admin).
 - Bot Telegram : `/start`, `/alertes`, `/stop` via `POST /api/billing/telegram-webhook` avec le secret `X-Telegram-Bot-Api-Secret-Token`.

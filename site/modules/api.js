@@ -67,7 +67,9 @@ export const api = {
   ecarts: (type = 'all') => request(`/ecarts?type=${encodeURIComponent(type)}`),
   ecart: (id) => request(`/ecarts/${encodeURIComponent(id)}`),
   matchs: (q = '') => request(`/matchs?q=${encodeURIComponent(q)}`),
-  bilan: () => request('/bilan'),
+  bilan: (periode = '30') => request(`/bilan?periode=${encodeURIComponent(periode)}`),
+  // Résultats : ESPN d'abord, repli sur la source du Lab v2 (côté serveur).
+  resultats: (params = {}) => request(`/resultats?${new URLSearchParams(params)}`),
   sources: () => request('/sources/status'),
   alertes: () => request('/alertes'),
   setAlertes: (actif, chatId = null) =>

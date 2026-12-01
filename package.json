@@ -12,6 +12,8 @@
     "build:assets": "node scripts/minify-assets.mjs",
     "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js site/modules/views/*.js site/modules/ui/*.js site-legacy/*.js site-legacy/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "test": "node --test",
+    "verify:ui": "node scripts/verify-ui.mjs",
+    "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
     "probe:sofascore": "node scripts/sofascore-probe.mjs",
     "probe:flashscore": "node scripts/flashscore-probe.mjs"
@@ -23,7 +25,9 @@
     "express": "^5.3.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "terser": "^5.51.4"

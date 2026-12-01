@@ -45,7 +45,7 @@ import { createSupabaseStorage } from './src/supabaseStorage.js';
 import { buildComparison } from './src/compare.js';
 import { buildConfigurations, buildSignals, SIGNAL_PRESETS } from './src/configurations.js';
 import { loadConfig } from './src/config.js';
-import { enrich, fixtureKey, parseKickoff, round2 } from './src/enrich.js';
+import { enrich, fixtureKey, normalizeTeam, parseKickoff, round2 } from './src/enrich.js';
 import {
   DEFAULT_LEAGUES,
   EspnResultsClient,
@@ -1390,10 +1390,113 @@ export function createApp(sourcesOrCfg = null) {
   app.get('/api/v2/bilan', (req, res) => {
     try {
       const report = calibration.report({ limit: 500, minN: cfg.calibrationMinN });
-      return sendJson(req, res, 200, buildBilan({ calibrationReport: report }));
+      const periode = ['7', '30', 'all'].includes(String(req.query?.periode)) ? String(req.query.periode) : '30';
+      if (periode !== 'all' && Array.isArray(report.results)) {
+        const seuil = Date.now() - Number(periode) * 86_400_000;
+        report.results = report.results.filter((r) => {
+          const at = Date.parse(r.date || '');
+          return Number.isFinite(at) && at >= seuil;
+        });
+      }
+      return sendJson(req, res, 200, buildBilan({ calibrationReport: report, periode }));
     } catch (err) {
       console.error('Erreur /api/v2/bilan:', err);
       return sendError(req, res, 502, 'Bilan momentanément indisponible.');
+    }
+  });
+
+  // Résultats : ESPN d'abord, repli sur la source du Lab v2 pour les matchs
+  // introuvables (changelog UI, entrée 011). Aucun score n'est inventé.
+  const resultatsCache = { at: 0, payload: null };
+  const resultatsKey = (h, a, date) =>
+    `${normalizeTeam(h)}|${normalizeTeam(a)}|${String(date || '').slice(0, 10)}`;
+  const resultatDate = (raw) => {
+    const at = Date.parse(raw);
+    return Number.isFinite(at) ? at : null;
+  };
+
+  app.get('/api/v2/resultats', async (req, res) => {
+    try {
+      // Rafraîchissement court (30 s) : les matchs en direct doivent rester frais.
+      if (!resultatsCache.payload || Date.now() - resultatsCache.at > 30_000) {
+        let events = [];
+        let espnError = null;
+        if (cfg.espnEnabled !== false) {
+          try {
+            const answer = await Promise.race([
+              espn.many(DEFAULT_LEAGUES, null, 4),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('ESPN : délai dépassé')), 5000)),
+            ]);
+            events = Array.isArray(answer?.events) ? answer.events : [];
+          } catch (err) {
+            espnError = err?.message || 'ESPN indisponible';
+            console.warn('Résultats ESPN indisponibles :', espnError);
+          }
+        }
+
+        const items = [];
+        const seenKeys = new Set();
+        for (const ev of events) {
+          if (ev.state !== MatchState.InProgress && ev.state !== MatchState.Finished) continue;
+          const live = ev.state === MatchState.InProgress;
+          const key = resultatsKey(ev.home_team, ev.away_team, ev.date);
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          items.push({
+            id: `espn:${ev.id}`,
+            h: ev.home_team || null,
+            a: ev.away_team || null,
+            lg: ev.league_name || null,
+            st: live ? 'live' : 'ft',
+            sc: [ev.home_score, ev.away_score].every(Number.isFinite) ? `${ev.home_score}-${ev.away_score}` : null,
+            res: null, // le résultat du signal n'est pas fourni par ESPN
+            src: 'ESPN',
+            min: live ? ev.status_detail || null : null,
+            date: String(ev.date || '').slice(0, 10),
+            d: resultatDate(ev.date),
+          });
+        }
+
+        // Repli : observations Lab v2 (Flashscore), mêmes règles de rapprochement.
+        for (const o of labStore.observations || []) {
+          const r = o.results || {};
+          if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
+          const key = resultatsKey(o.home, o.away, o.date);
+          if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
+          seenKeys.add(key);
+          const favorite = favoriteOf(o.markets?.['1x2'] || [])?.label || null;
+          const verified = r.resultVerified !== false;
+          const outcome = verified ? labOutcomeFor('1x2', r) : null;
+          items.push({
+            id: `lab:${o.fixtureId || key}`,
+            h: o.home || null,
+            a: o.away || null,
+            lg: o.league || null,
+            st: 'ft',
+            sc: `${r.homeScore}-${r.awayScore}`,
+            res: !verified ? 'r' : favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
+            src: 'Lab v2',
+            min: null,
+            date: String(o.date || '').slice(0, 10),
+            d: resultatDate(o.date),
+          });
+        }
+
+        items.sort((x, y) => (y.st === 'live') - (x.st === 'live') || (y.d ?? 0) - (x.d ?? 0));
+        resultatsCache.at = Date.now();
+        resultatsCache.payload = {
+          ok: true,
+          resultats: items,
+          count: items.length,
+          sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
+          avertissement:
+            'Scores : ESPN, à défaut la source de données du Lab v2. Le résultat du signal n’est affiché que lorsqu’il est vérifié.',
+        };
+      }
+      return sendJson(req, res, 200, resultatsCache.payload);
+    } catch (err) {
+      console.error('Erreur /api/v2/resultats:', err);
+      return sendError(req, res, 502, 'Résultats momentanément indisponibles.');
     }
   });
 
