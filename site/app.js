@@ -9,7 +9,7 @@ import { renderLabV2, cfgSheet, mkSheet, lgSheet } from './modules/views/labV2.j
 import { renderProfil, docSheet, deleteAll } from './modules/views/profil.js';
 import * as follows from './modules/follows.js';
 import { loadSources, loadEcarts, loadEcartDetail, loadBilan, loadResultats, loadLab } from './modules/data.js';
-import { translateHtml, setLang, t } from './modules/i18n.js';
+import { translateHtml, setLang, t, currentLang } from './modules/i18n.js';
 
 const ICONS = Object.freeze({
   ec: '<path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/>',
@@ -38,6 +38,7 @@ const DESCRIPTION =
   'Analyse statistique : Truevalue compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.';
 
 function applyStatic() {
+  document.documentElement.lang = currentLang();
   document.title = t('Truevalue — Analyse statistique');
   document.querySelector('meta[name="description"]')?.setAttribute('content', t(DESCRIPTION));
   document.querySelector('meta[property="og:description"]')?.setAttribute('content', t(DESCRIPTION));
