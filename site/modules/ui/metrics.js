@@ -26,9 +26,13 @@ export const pg = (br) => (isN(br) ? Math.max(5, Math.min(100, Math.round((0.3 -
 export const tc = (t) => (!isN(t) ? '' : t >= 60 ? 'up' : t >= 52 ? '' : 'dn');
 export const bc = (t) => (!isN(t) ? '#646a76' : t >= 60 ? '#1f8049' : t >= 52 ? '#96600a' : '#c0392b');
 export const ro = (x) => (isN(x) ? `${x > 0 ? '+' : ''}${f1(x)}${NBSP}%` : '—');
-// Un ROI sur moins de 10 paris cotés est trop instable pour être affiché.
+// Un ROI sur moins de 10 signaux/paris cotés est trop instable pour être affiché.
 export const MIN_ROI_STAKED = 10;
-export const roiFrom = (o, min = MIN_ROI_STAKED) =>
-  isN(o?.staked) && +o.staked >= min && isN(o?.roiPct) ? +o.roiPct : null;
+export const roiFrom = (o, min = MIN_ROI_STAKED, signals = null) => {
+  const count = signals ?? o?.n;
+  return (count != null && +count < min) || !isN(o?.staked) || +o.staked < min || !isN(o?.roiPct)
+    ? null
+    : +o.roiPct;
+};
 export const RS = Object.freeze({ c: ['Confirmé', 'f'], i: ['Infirmé', 'x'], r: ['Remboursé', 'l'] });
 export const ROIN = '<div class="warn">ROI simulé : mise fixe de 1 unité par signal, sur des résultats passés. Très instable sur petit échantillon. Ce n’est pas un gain garanti.</div>';

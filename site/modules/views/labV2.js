@@ -1,6 +1,6 @@
 import { state } from '../state.js';
 import { esc, FOOT, skeleton, errorState } from '../ui/format.js';
-import { tc, pc, bc, pl, pg, ro, f3, isN, roiFrom, RS, ROIN } from '../ui/metrics.js';
+import { tc, pc, bc, pl, pg, ro, f3, isN, roiFrom, MIN_ROI_STAKED, RS, ROIN } from '../ui/metrics.js';
 import { openSheet } from '../ui/sheet.js';
 import { dateFmt } from '../i18n.js';
 import { fbtn } from '../follows.js';
@@ -53,7 +53,7 @@ export function renderLabV2() {
   <div class="seg"><button type="button" data-seg="cfg" class="${state.lseg === 'cfg' ? 'on' : ''}">Configurations</button><button type="button" data-seg="mk" class="${state.lseg === 'mk' ? 'on' : ''}">Marchés</button><button type="button" data-seg="lg" class="${state.lseg === 'lg' ? 'on' : ''}">Ligues</button></div>
   ${state.lseg === 'cfg' ? cfgList() : state.lseg === 'mk' ? mkList() : lgList()}
   <p class="mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>
-  <p class="mu" style="padding:0 6px 8px">ROI affiché à partir de 10 paris cotés.</p>${lab().roiGlobal == null ? `<p class="warn">${esc(lab().roiAvertissement || 'ROI indisponible : aucune cote de clôture disponible.')}</p>` : ''}${FOOT}`;
+  <p class="mu" style="padding:0 6px 8px">ROI affiché à partir de 10 signaux cotés.</p>${lab().roiGlobal == null ? `<p class="warn">${esc(lab().roiAvertissement || 'ROI indisponible : aucune cote de clôture disponible.')}</p>` : ''}${FOOT}`;
 }
 
 function mkPart(c) {
@@ -73,7 +73,7 @@ function lgPart(c) {
       t: v.length ? Math.round((ok / v.length) * 100) : null,
       br: scored.length ? Math.round((scored.reduce((s, m) => s + (m.b / 100 - (m.res === 'c' ? 1 : 0)) ** 2, 0) / scored.length) * 1000) / 1000 : null,
       // ROI de la configuration dans cette ligue, pas le ROI global.
-      roi: roiFrom(c.roiLigue?.[l.name]),
+      roi: roiFrom(c.roiLigue?.[l.name], MIN_ROI_STAKED, played.length),
     };
   }).filter((x) => x.n > 0).sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
   return `<b>Performance par ligue</b>${rows.map((x) => `<button type="button" class="row" data-cst="ma" data-cl="${x.i}" data-cw="past"><span class="dot" style="background:${x.col};width:12px;height:12px"></span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} matchs joués · Précision ${pl(x.br)}${x.n < 5 ? ' · échantillon faible' : ''}</span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune ligue pour cette configuration.</p>'}<p class="mu">Touchez une ligue pour voir ses matchs.</p>`;

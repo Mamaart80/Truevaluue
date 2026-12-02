@@ -1959,8 +1959,8 @@ export function createApp(sourcesOrCfg = null) {
         }
         const roiParLigue = {};
         for (const lg of new Set(items.map((o) => o.league || '?'))) {
-          const rows = labRecords(items.filter((o) => (o.league || '?') === lg));
-          roiParLigue[lg] = simulatedRoi(rows, labOptions);
+          const leagueItems = items.filter((o) => (o.league || '?') === lg);
+          roiParLigue[lg] = { ...simulatedRoi(labRecords(leagueItems), labOptions), n: leagueItems.length };
         }
         return {
           code,

@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { state } from './state.js';
 import { dateFmt } from './i18n.js';
-import { roiFrom } from './ui/metrics.js';
+import { roiFrom, MIN_ROI_STAKED } from './ui/metrics.js';
 
 function kickoffLabel(raw) {
   if (!raw) return '—';
@@ -288,7 +288,7 @@ export async function loadLab(force = false) {
         t: num(m.taux),
         br: num(m.brier),
         // ROI du marché, pas le ROI global recopié partout.
-        roi: roiFrom(m.roi_indicatif),
+        roi: roiFrom(m.roi_indicatif, MIN_ROI_STAKED, m.n),
       };
     })
     .filter((m) => m.n > 0)
@@ -351,7 +351,7 @@ export async function loadLab(force = false) {
         n: num(c.n) ?? own.length,
         t: s.t ?? num(c.taux),
         br: s.br,
-        roi: roiFrom(c.roi_indicatif),
+        roi: roiFrom(c.roi_indicatif, MIN_ROI_STAKED, c.n),
         roiLigue: c.roi_par_ligue || {},
         // Statistiques de CE marché dans CETTE configuration, pas les
         // métriques globales du marché.
@@ -364,7 +364,7 @@ export async function loadLab(force = false) {
             n: num(d.n) ?? 0,
             t: num(d.taux),
             br: num(d.brier),
-            roi: roiFrom(d.roi_indicatif),
+            roi: roiFrom(d.roi_indicatif, MIN_ROI_STAKED, d.n),
           };
         }).filter(Boolean),
         joues: s.n,
@@ -382,7 +382,7 @@ export async function loadLab(force = false) {
       col: l[1],
       short: l[3],
       ...s,
-      roi: roiFrom(perLeague[l[0]]?.roi_indicatif),
+      roi: roiFrom(perLeague[l[0]]?.roi_indicatif, MIN_ROI_STAKED, s.n),
       matchs: own,
     };
   }).filter((l) => l.n > 0);

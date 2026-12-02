@@ -129,7 +129,7 @@ const DICT = {
     'Aucune configuration disponible.': 'No configuration available.', 'Aucune ligue disponible.': 'No league available.',
     'Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.':
       'Precision: the fuller the gauge, the more accurate the probabilities (Brier in the details). ROI: fixed-stake simulation on past data, unstable on small samples.',
-    'ROI affiché à partir de 10 paris cotés.': 'ROI shown from 10 priced bets.',
+    'ROI affiché à partir de 10 signaux cotés.': 'ROI shown from 10 priced signals.',
     'Configuration': 'Configuration', 'Ligue': 'League', 'Performance par marché': 'Performance by market',
     'Échantillon faible : à interpréter avec prudence.': 'Small sample: interpret with caution.',
     'Aucune donnée par marché.': 'No market data.', 'Performance par ligue': 'Performance by league',
@@ -266,7 +266,7 @@ const DICT = {
     'Aucune configuration disponible.': 'Нет доступных конфигураций.', 'Aucune ligue disponible.': 'Нет доступных лиг.',
     'Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.':
       'Точность: чем полнее шкала, тем точнее были вероятности (Бриер в деталях). ROI: симуляция с фиксированной ставкой на прошлых данных, нестабильна на малой выборке.',
-    'ROI affiché à partir de 10 paris cotés.': 'ROI отображается начиная с 10 ставок с котировками.',
+    'ROI affiché à partir de 10 signaux cotés.': 'ROI отображается начиная с 10 сигналов с котировками.',
     'Configuration': 'Конфигурация', 'Ligue': 'Лига', 'Performance par marché': 'Эффективность по рынкам',
     'Échantillon faible : à interpréter avec prudence.': 'Малая выборка: интерпретируйте осторожно.',
     'Aucune donnée par marché.': 'Нет данных по рынкам.', 'Performance par ligue': 'Эффективность по лигам',
@@ -399,7 +399,7 @@ const DICT = {
     'Aucune configuration disponible.': 'No hay configuraciones disponibles.', 'Aucune ligue disponible.': 'No hay ligas disponibles.',
     'Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.':
       'Precisión: cuanto más llena la barra, más acertadas eran las probabilidades (Brier en el detalle). ROI: simulación con apuesta fija sobre el pasado, inestable con muestras pequeñas.',
-    'ROI affiché à partir de 10 paris cotés.': 'ROI mostrado a partir de 10 apuestas con cuota.',
+    'ROI affiché à partir de 10 signaux cotés.': 'ROI mostrado a partir de 10 señales con cuota.',
     'Configuration': 'Configuración', 'Ligue': 'Liga', 'Performance par marché': 'Rendimiento por mercado',
     'Échantillon faible : à interpréter avec prudence.': 'Muestra pequeña: interpretar con cautela.',
     'Aucune donnée par marché.': 'No hay datos por mercado.', 'Performance par ligue': 'Rendimiento por liga',
