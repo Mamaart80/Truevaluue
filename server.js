@@ -1949,9 +1949,13 @@ export function createApp(sourcesOrCfg = null) {
         // Le ROI dépend de la configuration : ne jamais réutiliser le ROI global.
         const records = labRecords(items);
         const roiParMarche = {};
+        const marches = {};
         for (const key of LAB_MARKETS) {
           const rows = records.filter((r) => r.market === key);
-          if (rows.length) roiParMarche[key] = simulatedRoi(rows, labOptions).roiPct;
+          if (!rows.length) continue;
+          const roi = simulatedRoi(rows, labOptions);
+          roiParMarche[key] = roi.roiPct;
+          marches[key] = { ...marketMetrics(rows, labOptions), roi_indicatif: roi };
         }
         const roiParLigue = {};
         for (const lg of new Set(items.map((o) => o.league || '?'))) {
@@ -1972,6 +1976,7 @@ export function createApp(sourcesOrCfg = null) {
           roi_indicatif: simulatedRoi(records, labOptions),
           roi_par_marche: roiParMarche,
           roi_par_ligue: roiParLigue,
+          marches,
           statut: played.length === 0 ? 'aucun résultat' : played.length < minN ? 'échantillon insuffisant' : 'exploitable',
         };
       })

@@ -153,6 +153,9 @@ test('Lab v2 : configurations filtrables et seuil minimal appliqué', async () =
     assert.equal(all.body.configurations[0].roi_indicatif.roiPct, 20);
     assert.equal(all.body.configurations[0].roi_par_marche['1x2'], 70);
     assert.equal(all.body.configurations[0].roi_par_marche.btts, -100);
+    assert.equal(all.body.configurations[0].marches['1x2'].n, 2);
+    assert.equal(all.body.configurations[0].marches['1x2'].taux, 100);
+    assert.equal(all.body.configurations[0].marches.btts.taux, 0);
     assert.equal(all.body.configurations[0].roi_par_ligue['Ligue A'], 20);
 
     const below = await get(base, '/api/lab/v2/configurations');

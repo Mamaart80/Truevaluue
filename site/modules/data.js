@@ -251,14 +251,11 @@ export async function loadResultats(force = false) {
   return state.cache.rs;
 }
 
-function outcomeOf(score, favorite) {
+export function outcomeOf(score) {
   if (!score) return null;
   const [h, a] = String(score).split(/[-–]/).map((v) => Number(v));
   if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
-  const outcome = h > a ? '1' : a > h ? '2' : 'N';
-  if (!favorite) return outcome;
-  const f = txt(favorite).trim().toUpperCase();
-  return ['1', 'N', '2'].includes(f) ? f : outcome;
+  return h > a ? '1' : a > h ? '2' : 'N';
 }
 
 export async function loadLab(force = false) {
@@ -302,7 +299,7 @@ export async function loadLab(force = false) {
     const played = Boolean(m.score);
     const favorite = txt(m.favori?.label);
     const prob = num(m.favori?.probPct);
-    const outcome = played ? outcomeOf(m.score, favorite) : null;
+    const outcome = played ? outcomeOf(m.score) : null;
     const hit = played && favorite && ['1', 'N', '2'].includes(favorite.toUpperCase()) ? outcome === favorite.toUpperCase() : null;
     return {
       d: Date.parse(`${txt(m.date)}T00:00:00Z`) || 0,
@@ -355,11 +352,20 @@ export async function loadLab(force = false) {
         br: s.br,
         roi: num(c.roi_indicatif?.roiPct),
         roiLigue: c.roi_par_ligue || {},
-        mk: MKA.map((m) => ({
-          ...m,
-          n: num(perMarket[m.key]?.n) ?? m.n,
-          roi: num(c.roi_par_marche?.[m.key]),
-        })),
+        // Statistiques de CE marché dans CETTE configuration, pas les
+        // métriques globales du marché.
+        mk: MKA.map((m) => {
+          const d = c.marches?.[m.key];
+          if (!d || !(num(d.n) > 0)) return null;
+          return {
+            k: m.k,
+            key: m.key,
+            n: num(d.n) ?? 0,
+            t: num(d.taux),
+            br: num(d.brier),
+            roi: num(d.roi_indicatif?.roiPct),
+          };
+        }).filter(Boolean),
         joues: s.n,
       };
     })
