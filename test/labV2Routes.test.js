@@ -565,6 +565,47 @@ test('Lab v2 : une journée dont toutes les cotes échouent reste à refaire au 
   });
 });
 
+test('Lab v2 : complète les scores d’un jour déjà marqué collecté', async () => {
+  await withApp(async (base, dir, sources) => {
+    const date = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    sources.labStore.observations = [observation(0, {
+      fixtureId: 'evt-old',
+      date,
+      results: { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: null },
+    })];
+    sources.labStore.meta = { collectedDays: [date] };
+    sources.lab.flashscore = {
+      enabled: true,
+      blocked: () => false,
+      async collectDaily(d) {
+        return emptyReport(d, { events: 0, total: 0, complete: true });
+      },
+      async collectResults(d) {
+        return {
+          source: 'flashscore',
+          date: d,
+          calls: 1,
+          matchs: 1,
+          blocked: false,
+          resultData: [{ id: 'evt-old', date: d, homeScore: 2, awayScore: 1, homeHt: null, awayHt: null, scoreVerified: null }],
+        };
+      },
+    };
+
+    const run = await sources.runLabCollection();
+    assert.equal(run.resultats.length, 1, 'le jour récent est rafraîchi malgré collectedDays');
+    assert.equal(run.resultats[0].date, date);
+    assert.equal(run.resultats[0].resultats, 1);
+
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, 'lab-observations.json'), 'utf8'));
+    assert.equal(stored[0].results.homeScore, 2);
+    assert.equal(stored[0].results.awayScore, 1);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'lab-meta.json'), 'utf8'));
+    assert.ok(meta.collectedDays.includes(date));
+    assert.ok(meta.resultUpdatedAt);
+  });
+});
+
 test('Lab v2 : le cron étale jour courant et jours manquants en lots', async () => {
   const collectedDates = [];
   const currentDays = new Set();

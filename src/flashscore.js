@@ -587,6 +587,42 @@ export function createFlashscoreClient({
     return report;
   }
 
+  /**
+   * Résultats seuls : un appel de feed, sans cote. Sert à compléter les scores
+   * des observations déjà stockées, y compris quand les marchés sont fermés ou
+   * incomplets et que `collectDaily` ne peut plus reconstruire l'observation.
+   */
+  async function collectResults(date) {
+    if (!enabled) throw new Error('Flashscore désactivé (FLASHSCORE_ENABLED=0).');
+    const startCalls = calls;
+    const dayIndex = dayOffset(date, now());
+    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, { 'x-fsign': fsign }, 'feed');
+    const matches = parseFeed(feed);
+    const resultData = matches
+      .filter((match) => match.status === '3' && Number.isFinite(match.homeScore) && Number.isFinite(match.awayScore))
+      .map((match) => ({
+        id: match.id,
+        date: match.startTimestamp ? new Date(match.startTimestamp * 1000).toISOString() : null,
+        league: match.league,
+        home: match.home,
+        away: match.away,
+        status: match.status,
+        homeScore: match.homeScore,
+        awayScore: match.awayScore,
+        homeHt: null,
+        awayHt: null,
+        scoreVerified: null,
+      }));
+    return {
+      source: 'flashscore',
+      date,
+      calls: calls - startCalls,
+      matches: matches.length,
+      resultData,
+      blocked: isBlocked(),
+    };
+  }
+
   return {
     enabled,
     geo,
@@ -595,5 +631,6 @@ export function createFlashscoreClient({
     status,
     blocked: isBlocked,
     collectDaily,
+    collectResults,
   };
 }

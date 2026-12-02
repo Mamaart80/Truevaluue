@@ -206,6 +206,21 @@ test('Flashscore : collecte J-1 avec cotes, score final et mi-temps', async () =
   assert.ok(report.oddsData.some((o) => o.fixtureId === 'evt2'), 'aucun plafond de matchs');
 });
 
+test('Flashscore : collectResults ne demande que le feed et renvoie les scores', async () => {
+  const { fetchImpl, calls } = fakeFetch();
+  const client = createFlashscoreClient({ cfg: baseCfg, fetchImpl });
+  const report = await client.collectResults('2026-11-30');
+
+  assert.equal(report.calls, 1);
+  assert.equal(calls.length, 1, 'aucune cote ni score mi-temps demandé');
+  assert.ok(calls[0].includes('/f_1_'));
+  assert.deepEqual(
+    report.resultData.map((f) => [f.id, f.homeScore, f.awayScore]).sort(),
+    [['evt1', 2, 1], ['evt2', 1, 1]],
+    'seuls les matchs terminés avec un score sont renvoyés'
+  );
+});
+
 test('Flashscore : collecte par lots avec curseur', async () => {
   const { fetchImpl } = fakeFetch();
   const cfg = { ...baseCfg, random: () => 0.5 };

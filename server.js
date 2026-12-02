@@ -1701,6 +1701,40 @@ export function createApp(sourcesOrCfg = null) {
     };
   };
 
+  // Les résultats doivent pouvoir être complétés après la clôture d'une
+  // journée, même quand les cotes ne sont plus disponibles. On ne remplace
+  // jamais une valeur par null : le feed ne fait qu'ajouter un score manquant.
+  const applyLabResultData = (observations, resultData = [], date = null) => {
+    const byId = new Map(resultData.map((f) => [String(f.id), f]));
+    let updated = 0;
+    const next = observations.map((obs) => {
+      if (date && String(obs.date || '').slice(0, 10) !== date) return obs;
+      const result = byId.get(String(obs.fixtureId));
+      if (!result) return obs;
+      const homeScore = Number.isFinite(result.homeScore) ? result.homeScore : obs.results?.homeScore ?? null;
+      const awayScore = Number.isFinite(result.awayScore) ? result.awayScore : obs.results?.awayScore ?? null;
+      const homeHt = Number.isFinite(result.homeHt) ? result.homeHt : obs.results?.homeHt ?? null;
+      const awayHt = Number.isFinite(result.awayHt) ? result.awayHt : obs.results?.awayHt ?? null;
+      const scoreVerified = typeof result.scoreVerified === 'boolean' ? result.scoreVerified : obs.results?.resultVerified ?? null;
+      const previous = obs.results || {};
+      if (
+        previous.homeScore === homeScore &&
+        previous.awayScore === awayScore &&
+        previous.homeHt === homeHt &&
+        previous.awayHt === awayHt &&
+        previous.resultVerified === scoreVerified
+      ) {
+        return obs;
+      }
+      updated += 1;
+      return {
+        ...obs,
+        results: { homeScore, awayScore, homeHt, awayHt, resultVerified: scoreVerified },
+      };
+    });
+    return { observations: updated ? next : observations, updated };
+  };
+
   const labCollectedDays = () => {
     const raw = labStore.meta?.collectedDays;
     const days = new Set(
@@ -1771,6 +1805,7 @@ export function createApp(sourcesOrCfg = null) {
         merged.push(obs);
       }
     }
+    const withResults = applyLabResultData(merged, report.resultData, date);
     const today = new Date().toISOString().slice(0, 10);
     // Un client sans pagination renvoie `complete: true` par défaut.
     const complete = report.complete !== false;
@@ -1808,7 +1843,7 @@ export function createApp(sourcesOrCfg = null) {
       collectedDays.sort();
     }
     labPersist(
-      merged,
+      withResults.observations,
       {
         ...labStore.meta,
         version: sources.lab.version,
@@ -1824,9 +1859,56 @@ export function createApp(sourcesOrCfg = null) {
         blocked: report.blocked,
         resultVerification: verification,
       },
-      { observationsChanged: built.length > 0 }
+      { observationsChanged: built.length > 0 || withResults.updated > 0 }
     );
-    return { report, built, merged, verification };
+    return { report, built, merged: withResults.observations, verification, resultsUpdated: withResults.updated };
+  };
+
+  // Complète les scores des observations déjà stockées, sans redemander les
+  // cotes : un match terminé reste ainsi récupérable même si ses marchés sont
+  // fermés ou incomplets. La date n'a pas besoin d'être dans `collectedDays`.
+  const refreshLabResults = async (date) => {
+    if (typeof sources.lab.flashscore?.collectResults !== 'function') {
+      return { date, skipped: 'collectResults indisponible' };
+    }
+    const report = await sources.lab.flashscore.collectResults(date);
+    const applied = applyLabResultData(labStore.observations || [], report.resultData, date);
+    if (applied.updated > 0) {
+      labPersist(
+        applied.observations,
+        {
+          ...labStore.meta,
+          resultUpdatedAt: new Date().toISOString(),
+          resultCalls: report.calls,
+        },
+        { observationsChanged: true }
+      );
+    }
+    return {
+      date,
+      resultats: applied.updated,
+      matchs: report.resultData.length,
+      appels: report.calls,
+      blocked: report.blocked,
+    };
+  };
+
+  // Dates récentes dont au moins une observation n'a pas encore de score final.
+  const labDatesMissingResults = (today, windowDays) => {
+    const days = new Set();
+    const base = new Date(`${today}T00:00:00Z`).getTime();
+    for (let i = 0; i <= windowDays; i += 1) {
+      days.add(new Date(base - i * 86400000).toISOString().slice(0, 10));
+    }
+    const missing = new Set();
+    for (const obs of labStore.observations || []) {
+      const date = String(obs.date || '').slice(0, 10);
+      if (!days.has(date)) continue;
+      if (!Number.isFinite(obs.results?.homeScore) || !Number.isFinite(obs.results?.awayScore)) {
+        missing.add(date);
+      }
+    }
+    return [...missing].sort();
   };
 
   // Collecte quotidienne + rattrapage, appelée par /api/cron/sync.
@@ -1853,6 +1935,18 @@ export function createApp(sourcesOrCfg = null) {
       }
       const batch = labBatchSize();
       const targets = missing.length ? [missing[0], today] : [today];
+      const resultats = [];
+      // Les scores passent avant les cotes : une panne de marchés ne doit pas
+      // empêcher la clôture des matchs déjà suivis.
+      for (const date of labDatesMissingResults(today, windowDays)) {
+        if (client.blocked?.()) break;
+        try {
+          resultats.push(await refreshLabResults(date));
+        } catch (err) {
+          resultats.push({ date, error: err?.message || String(err) });
+          if (client.blocked?.()) break;
+        }
+      }
       const results = [];
       for (const date of targets) {
         if (client.blocked?.()) {
@@ -1860,7 +1954,7 @@ export function createApp(sourcesOrCfg = null) {
           break;
         }
         try {
-          const { report, built, merged, verification } = await collectLabDate(date, {
+          const { report, built, merged, verification, resultsUpdated } = await collectLabDate(date, {
             offset: labOffsetFor(date),
             limit: batch,
           });
@@ -1868,6 +1962,7 @@ export function createApp(sourcesOrCfg = null) {
             date,
             evenements: report.events,
             observations: built.length,
+            resultats: resultsUpdated || 0,
             ignores: report.skipped,
             cotes_echouees: report.noOdds || 0,
             resultVerification: verification,
@@ -1887,6 +1982,7 @@ export function createApp(sourcesOrCfg = null) {
       }
       return {
         dates: results,
+        resultats,
         lastCollect: labStore.meta?.lastCollect || null,
         status: client.status?.() || null,
       };
