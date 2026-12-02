@@ -149,6 +149,11 @@ test('Lab v2 : configurations filtrables et seuil minimal appliqué', async () =
     assert.equal(all.body.configurations.length, 1);
     assert.equal(all.body.configurations[0].n, 2);
     assert.equal(all.body.configurations[0].taux, 100);
+    // ROI calculé sur cette configuration, pas recopié depuis le global.
+    assert.equal(all.body.configurations[0].roi_indicatif.roiPct, 20);
+    assert.equal(all.body.configurations[0].roi_par_marche['1x2'], 70);
+    assert.equal(all.body.configurations[0].roi_par_marche.btts, -100);
+    assert.equal(all.body.configurations[0].roi_par_ligue['Ligue A'], 20);
 
     const below = await get(base, '/api/lab/v2/configurations');
     assert.equal(below.body.configurations.length, 0, 'les signatures sous minN sont filtrées');
@@ -181,6 +186,10 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
     assert.equal(perf.status, 200);
     assert.equal(perf.body.par_marche['1x2'].n, 2);
     assert.equal(perf.body.par_marche['1x2'].taux, 100);
+    assert.equal(perf.body.par_marche['1x2'].roi_indicatif.roiPct, 70);
+    assert.equal(perf.body.par_marche.btts.roi_indicatif.roiPct, -100);
+    assert.equal(perf.body.par_marche['over-under-2-5'].roi_indicatif.roiPct, 90);
+    assert.equal(perf.body.par_ligue['Ligue A'].roi_indicatif.roiPct, 20);
     assert.equal(perf.body.par_ligue_et_marche.cells.length, 3);
     assert.equal(perf.body.n_observations, 6);
     assert.ok(perf.body.roi_indicatif, 'roi_indicatif est toujours exposé');

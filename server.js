@@ -1946,6 +1946,18 @@ export function createApp(sourcesOrCfg = null) {
         );
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
         const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
+        // Le ROI dépend de la configuration : ne jamais réutiliser le ROI global.
+        const records = labRecords(items);
+        const roiParMarche = {};
+        for (const key of LAB_MARKETS) {
+          const rows = records.filter((r) => r.market === key);
+          if (rows.length) roiParMarche[key] = simulatedRoi(rows, labOptions).roiPct;
+        }
+        const roiParLigue = {};
+        for (const lg of new Set(items.map((o) => o.league || '?'))) {
+          const rows = labRecords(items.filter((o) => (o.league || '?') === lg));
+          roiParLigue[lg] = simulatedRoi(rows, labOptions).roiPct;
+        }
         return {
           code,
           n: items.length,
@@ -1957,6 +1969,9 @@ export function createApp(sourcesOrCfg = null) {
           ic95: ic,
           joues: played.length,
           resultats_verifies: played.filter((o) => o.results?.resultVerified === true).length,
+          roi_indicatif: simulatedRoi(records, labOptions),
+          roi_par_marche: roiParMarche,
+          roi_par_ligue: roiParLigue,
           statut: played.length === 0 ? 'aucun résultat' : played.length < minN ? 'échantillon insuffisant' : 'exploitable',
         };
       })
@@ -1978,13 +1993,26 @@ export function createApp(sourcesOrCfg = null) {
     const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
     const perMarket = {};
     for (const key of new Set(filtered.map((r) => r.market))) {
-      perMarket[key] = marketMetrics(filtered.filter((r) => r.market === key), { ...labOptions, minLeagueN: minN });
+      const rows = filtered.filter((r) => r.market === key);
+      perMarket[key] = {
+        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN }),
+        roi_indicatif: simulatedRoi(rows, labOptions),
+      };
+    }
+    const perLeague = {};
+    for (const name of new Set(filtered.map((r) => r.league))) {
+      const rows = filtered.filter((r) => r.league === name);
+      perLeague[name] = {
+        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN }),
+        roi_indicatif: simulatedRoi(rows, labOptions),
+      };
     }
     return sendJson(req, res, 200, {
       ok: true,
       version: sources.lab.version,
       n_observations: filtered.length,
       par_marche: perMarket,
+      par_ligue: perLeague,
       par_ligue_et_marche: performanceByMarketAndLeague(filtered, { ...labOptions, minLeagueN: minN }),
       roi_indicatif: simulatedRoi(filtered, labOptions),
       avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',

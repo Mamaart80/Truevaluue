@@ -276,13 +276,22 @@ export async function loadLab(force = false) {
   });
   const lgIndex = new Map(LG.map((l, i) => [l[0], i]));
   const perMarket = perfRes?.par_marche || {};
+  const perLeague = perfRes?.par_ligue || {};
   const roiGlobal = num(perfRes?.roi_indicatif?.roiPct);
   const mkKeys = Object.keys(perMarket);
   const MK = (mkKeys.length ? mkKeys : ['1x2', 'btts', 'half-time', 'over-under-2-5']).map(marketLabel);
   const MKA = [...mkKeys]
     .map((k) => {
       const m = perMarket[k] || {};
-      return { k: marketLabel(k), key: k, n: num(m.n) ?? 0, t: num(m.taux), br: num(m.brier), roi: roiGlobal };
+      return {
+        k: marketLabel(k),
+        key: k,
+        n: num(m.n) ?? 0,
+        t: num(m.taux),
+        br: num(m.brier),
+        // ROI du marché, pas le ROI global recopié partout.
+        roi: num(m.roi_indicatif?.roiPct),
+      };
     })
     .filter((m) => m.n > 0)
     .sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
@@ -327,7 +336,6 @@ export async function loadLab(force = false) {
       n: played.length,
       t: v.length ? Math.round((ok / v.length) * 100) : null,
       br: brier,
-      roi: roiGlobal,
     };
   };
 
@@ -345,8 +353,13 @@ export async function loadLab(force = false) {
         n: num(c.n) ?? own.length,
         t: s.t ?? num(c.taux),
         br: s.br,
-        roi: s.roi,
-        mk: MKA.map((m) => ({ ...m, n: num(perMarket[m.key]?.n) ?? m.n })),
+        roi: num(c.roi_indicatif?.roiPct),
+        roiLigue: c.roi_par_ligue || {},
+        mk: MKA.map((m) => ({
+          ...m,
+          n: num(perMarket[m.key]?.n) ?? m.n,
+          roi: num(c.roi_par_marche?.[m.key]),
+        })),
         joues: s.n,
       };
     })
@@ -356,7 +369,15 @@ export async function loadLab(force = false) {
   const LG_ROWS = LG.map((l, i) => {
     const own = matchList.filter((m) => m.li === i);
     const s = statsFor(own);
-    return { i, name: l[0], col: l[1], short: l[3], ...s, matchs: own };
+    return {
+      i,
+      name: l[0],
+      col: l[1],
+      short: l[3],
+      ...s,
+      roi: num(perLeague[l[0]]?.roi_indicatif?.roiPct),
+      matchs: own,
+    };
   }).filter((l) => l.n > 0);
 
   state.cache.lab = {

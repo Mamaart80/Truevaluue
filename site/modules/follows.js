@@ -58,8 +58,22 @@ export function stats(list) {
     n: played.length,
     t: v.length ? Math.round((ok / v.length) * 100) : null,
     br: brier,
-    roi: state.cache.lab?.roiGlobal ?? null,
   };
+}
+
+// ROI du périmètre suivi (configuration / marché / ligue), jamais le global.
+export function roiFor(f) {
+  const lab = state.cache.lab || {};
+  if (f.cfg) {
+    const c = (lab.CF || []).find((x) => x.code === f.cfg);
+    if (!c) return null;
+    if (f.mk) return (c.mk || []).find((m) => m.k === f.mk)?.roi ?? null;
+    if (f.lg != null) return c.roiLigue?.[(lab.LG?.[f.lg] || [])[0]] ?? null;
+    return c.roi ?? null;
+  }
+  if (f.mk) return (lab.MKA || []).find((m) => m.k === f.mk)?.roi ?? null;
+  if (f.lg != null) return (lab.lgRows || []).find((x) => x.i === f.lg)?.roi ?? null;
+  return null;
 }
 
 export function openCardFc(c, m, l) {
@@ -141,8 +155,9 @@ export function fwSheet() {
       : `<div class="gp">${F.map((f) => {
           const ms = fm(f);
           const st = stats(ms);
+          const roi = roiFor(f);
           const up = ms.filter((m) => m.up).length;
-          return `<div class="row"><button type="button" class="grow" style="text-align:left" data-fo="${esc(f.k)}"><b>${esc(ftitle(f))}</b><span class="mu">${esc(ftype(f))} · ${st.n} joués · ${up} à venir</span></button><span class="rt ${tc(st.t)}">${st.t == null ? '—' : `${st.t} %`}<br><span class="mu ${st.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(st.roi)}</span></span><button type="button" class="ib2 on" data-fc="${esc(f.k)}" aria-label="Modifier le suivi">${bellIcon(f.mode)}</button></div>`;
+          return `<div class="row"><button type="button" class="grow" style="text-align:left" data-fo="${esc(f.k)}"><b>${esc(ftitle(f))}</b><span class="mu">${esc(ftype(f))} · ${st.n} joués · ${up} à venir</span></button><span class="rt ${tc(st.t)}">${st.t == null ? '—' : `${st.t} %`}<br><span class="mu ${roi == null ? '' : roi >= 0 ? 'up' : 'dn'}">ROI ${ro(roi)}</span></span><button type="button" class="ib2 on" data-fc="${esc(f.k)}" aria-label="Modifier le suivi">${bellIcon(f.mode)}</button></div>`;
         }).join('')}</div><p class="mu" style="margin-top:10px">Touchez la cloche pour régler les notifications d’un suivi.</p>`;
   return `<h2 style="margin:0 0 10px">Mes suivis</h2><div class="seg"><button type="button" data-fs="up" class="${s === 'up' ? 'on' : ''}">Prochains matchs</button><button type="button" data-fs="list" class="${s === 'list' ? 'on' : ''}">Suivis · ${F.length}</button></div>${body}`;
 }

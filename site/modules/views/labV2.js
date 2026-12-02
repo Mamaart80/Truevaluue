@@ -72,7 +72,8 @@ function lgPart(c) {
       n: played.length,
       t: v.length ? Math.round((ok / v.length) * 100) : null,
       br: scored.length ? Math.round((scored.reduce((s, m) => s + (m.b / 100 - (m.res === 'c' ? 1 : 0)) ** 2, 0) / scored.length) * 1000) / 1000 : null,
-      roi: lab().roiGlobal,
+      // ROI de la configuration dans cette ligue, pas le ROI global.
+      roi: c.roiLigue?.[l.name] ?? null,
     };
   }).filter((x) => x.n > 0).sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
   return `<b>Performance par ligue</b>${rows.map((x) => `<button type="button" class="row" data-cst="ma" data-cl="${x.i}" data-cw="past"><span class="dot" style="background:${x.col};width:12px;height:12px"></span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} matchs joués · Précision ${pl(x.br)}${x.n < 5 ? ' · échantillon faible' : ''}</span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune ligue pour cette configuration.</p>'}<p class="mu">Touchez une ligue pour voir ses matchs.</p>`;
