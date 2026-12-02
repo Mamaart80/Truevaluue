@@ -357,7 +357,7 @@ export function createApp(sourcesOrCfg = null) {
     }
     if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
     const alertes = await runAlertTick();
-    const stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
+    const stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
     return {
       recorded,
       recorded_signals: recordedSignals,
@@ -735,7 +735,7 @@ export function createApp(sourcesOrCfg = null) {
     const flushState = async () => {
       if (!remoteStorage.enabled) return;
       try {
-        await remoteStorage.flush(path.dirname(calibration.filePath));
+        await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
       } catch (err) {
         console.error('Flush Supabase après webhook impossible:', err?.message || err);
       }
@@ -1990,7 +1990,7 @@ export function createApp(sourcesOrCfg = null) {
         (results.some((r) => r.observations > 0) || resultats.some((r) => r.resultats > 0))
       ) {
         try {
-          stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
+          stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
         } catch (err) {
           console.error('Flush Supabase après collecte Lab impossible:', err?.message || err);
           stockage = { error: err?.message || String(err) };
@@ -2338,7 +2338,7 @@ export function createApp(sourcesOrCfg = null) {
       let stockage = null;
       if (remoteStorage.enabled) {
         try {
-          stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
+          stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
         } catch (err) {
           console.error('Flush Supabase après collecte Lab impossible:', err?.message || err);
           stockage = { error: err?.message || String(err) };
@@ -2613,7 +2613,7 @@ export async function startServer(
               cfg: sources.cfg,
             });
             if (sources.remoteStorage?.enabled) {
-              await sources.remoteStorage.flush(path.dirname(sources.calibration.filePath));
+              await sources.remoteStorage.flush(path.dirname(sources.calibration.filePath), { continueOnError: true });
             }
           } catch (err) {
             console.error('Erreur synchronisation automatique:', err);

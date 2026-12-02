@@ -13,13 +13,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Le Lab passe en premier : son fichier doit être persisté même si un autre
+// document (notamment gap_snapshots.json, très volumineux) échoue.
 export const SUPABASE_FILES = Object.freeze([
+  'lab-observations.json',
+  'lab-meta.json',
   'observations.json',
   'signal_history.json',
   'store-meta.json',
   'gap_snapshots.json',
-  'lab-observations.json',
-  'lab-meta.json',
 ]);
 
 export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
@@ -81,9 +83,10 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
       }
       return { loaded };
     },
-    async flush(dataDir) {
+    async flush(dataDir, { continueOnError = false } = {}) {
       const saved = [];
       const skipped = [];
+      const errors = [];
       if (!enabled) {
         return { saved, skipped, reason: missing.length ? `config manquante: ${missing.join(', ')}` : 'backend local' };
       }
@@ -110,11 +113,17 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
           headers: { ...headers(), Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: JSON.stringify({ key: file, value, raw: body }),
         });
-        await check(res, 'put', file);
+        try {
+          await check(res, 'put', file);
+        } catch (err) {
+          if (!continueOnError) throw err;
+          errors.push({ key: file, error: err?.message || String(err) });
+          continue;
+        }
         synced.set(file, hash);
         saved.push(file);
       }
-      return { saved, skipped };
+      return { saved, skipped, ...(errors.length ? { errors } : {}) };
     },
   };
 }
