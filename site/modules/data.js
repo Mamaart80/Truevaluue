@@ -196,7 +196,8 @@ export async function loadBilan(periode = '30', force = false) {
     ok,
     bad,
     rf,
-    t: num(d?.precision?.taux_confirmation) ?? (dOk ? Math.round((ok / dOk) * 100) : 0),
+    // Sans données décidées, le taux reste inconnu : jamais un 0 inventé.
+    t: num(d?.precision?.taux_confirmation) ?? (dOk ? Math.round((ok / dOk) * 100) : null),
     bb: num(d?.precision?.betfair_brier),
     bp: num(d?.precision?.polymarket_brier),
     roi: num(d?.rendement_theorique?.unites),
@@ -287,7 +288,9 @@ export async function loadLab(force = false) {
     .sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
 
   const matchList = matchesRaw.map((m) => {
-    const played = Boolean(m.score) && m.verified !== false;
+    // Source unique Flashscore : le score affiché fait foi, sans condition de
+    // recoupement externe.
+    const played = Boolean(m.score);
     const favorite = txt(m.favori?.label);
     const prob = num(m.favori?.probPct);
     const outcome = played ? outcomeOf(m.score, favorite) : null;
@@ -302,7 +305,7 @@ export async function loadLab(force = false) {
       b: prob,
       p: null,
       up: !played,
-      res: played ? (m.verified === false ? 'r' : hit === true ? 'c' : 'i') : null,
+      res: played && hit != null ? (hit ? 'c' : 'i') : null,
       sc: txt(m.score) || null,
       k: 'Résultat',
       cc: txt(m.signature) || '—',
@@ -312,7 +315,9 @@ export async function loadLab(force = false) {
 
   const statsFor = (list) => {
     const played = list.filter((m) => !m.up);
-    const v = played.filter((m) => m.res !== 'r');
+    // Un match au score connu mais sans résultat de signal évaluable (favori
+    // absent) ne doit pas peser dans le taux ni le Brier.
+    const v = played.filter((m) => m.res === 'c' || m.res === 'i');
     const ok = v.filter((m) => m.res === 'c').length;
     const scored = v.filter((m) => m.b !== null);
     const brier = scored.length

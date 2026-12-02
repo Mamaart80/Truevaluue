@@ -1391,13 +1391,8 @@ export function createApp(sourcesOrCfg = null) {
     try {
       const report = calibration.report({ limit: 500, minN: cfg.calibrationMinN });
       const periode = ['7', '30', 'all'].includes(String(req.query?.periode)) ? String(req.query.periode) : '30';
-      if (periode !== 'all' && Array.isArray(report.results)) {
-        const seuil = Date.now() - Number(periode) * 86_400_000;
-        report.results = report.results.filter((r) => {
-          const at = Date.parse(r.date || '');
-          return Number.isFinite(at) && at >= seuil;
-        });
-      }
+      // `buildBilan` applique la période à la liste des derniers résultats ;
+      // les statistiques globales restent calculées sur tout l'historique.
       return sendJson(req, res, 200, buildBilan({ calibrationReport: report, periode }));
     } catch (err) {
       console.error('Erreur /api/v2/bilan:', err);
@@ -1457,7 +1452,8 @@ export function createApp(sourcesOrCfg = null) {
           });
         }
 
-        // Repli : observations Lab v2 (Flashscore), mêmes règles de rapprochement.
+        // Repli : observations Lab v2 (Flashscore). Le score Flashscore fait foi :
+        // aucun recoupement n'est requis pour afficher le résultat du signal.
         for (const o of labStore.observations || []) {
           const r = o.results || {};
           if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
@@ -1465,8 +1461,7 @@ export function createApp(sourcesOrCfg = null) {
           if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
           seenKeys.add(key);
           const favorite = favoriteOf(o.markets?.['1x2'] || [])?.label || null;
-          const verified = r.resultVerified !== false;
-          const outcome = verified ? labOutcomeFor('1x2', r) : null;
+          const outcome = labOutcomeFor('1x2', r);
           items.push({
             id: `lab:${o.fixtureId || key}`,
             h: o.home || null,
@@ -1474,7 +1469,7 @@ export function createApp(sourcesOrCfg = null) {
             lg: o.league || null,
             st: 'ft',
             sc: `${r.homeScore}-${r.awayScore}`,
-            res: !verified ? 'r' : favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
+            res: favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
             src: 'Lab v2',
             min: null,
             date: String(o.date || '').slice(0, 10),
@@ -1490,7 +1485,7 @@ export function createApp(sourcesOrCfg = null) {
           count: items.length,
           sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
           avertissement:
-            'Scores : ESPN, à défaut la source de données du Lab v2. Le résultat du signal n’est affiché que lorsqu’il est vérifié.',
+            'Scores : ESPN, à défaut la source de données du Lab v2 (Flashscore).',
         };
       }
       return sendJson(req, res, 200, resultatsCache.payload);
@@ -1568,9 +1563,7 @@ export function createApp(sourcesOrCfg = null) {
     const records = [];
     for (const obs of list || []) {
       for (const market of LAB_MARKETS) {
-        // Un score désaccordé avec ESPN/SportScore est exclu des métriques :
-        // mieux vaut un échantillon plus petit qu'une performance erronée.
-        if (obs?.results?.resultVerified === false) continue;
+        // Source unique Flashscore : le score du feed fait foi pour les métriques.
         const sides = obs?.markets?.[market] || [];
         const fav = favoriteOf(sides);
         const outcome = labOutcomeFor(market, obs?.results || {});
@@ -2008,8 +2001,7 @@ export function createApp(sourcesOrCfg = null) {
         const played = items.filter(
           (o) =>
             Number.isFinite(o.results?.homeScore) &&
-            Number.isFinite(o.results?.awayScore) &&
-            o.results?.resultVerified !== false
+            Number.isFinite(o.results?.awayScore)
         );
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
         const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
@@ -2122,11 +2114,11 @@ export function createApp(sourcesOrCfg = null) {
     const candidates = [...byCode.entries()]
       .filter(
         ([, items]) =>
-          items.filter((o) => Number.isFinite(o.results?.homeScore) && o.results?.resultVerified !== false).length >=
+          items.filter((o) => Number.isFinite(o.results?.homeScore)).length >=
           labOptions.minSignatureN
       )
       .map(([code, items]) => {
-        const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && o.results?.resultVerified !== false);
+        const played = items.filter((o) => Number.isFinite(o.results?.homeScore));
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
         const p = twoProportionPValue(hits, played.length, Math.round((globalRate / 100) * base.length), base.length);
         return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };

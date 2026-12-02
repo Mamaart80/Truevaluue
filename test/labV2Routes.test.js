@@ -209,6 +209,30 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
   });
 });
 
+test('Lab v2 : le score Flashscore fait foi, même sans recoupement externe', async () => {
+  await withApp(
+    async (base) => {
+      const perf = await get(base, '/api/lab/v2/performance?minN=1');
+      assert.equal(perf.body.par_marche['1x2'].n, 2, 'les deux scores Flashscore sont comptés');
+      assert.equal(perf.body.par_marche['1x2'].taux, 100);
+
+      const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
+      assert.equal(cfg.body.configurations[0].taux, 100);
+      assert.equal(cfg.body.configurations[0].joues, 2);
+    },
+    (sources) => {
+      sources.labStore.observations = [
+        observation(0, {
+          results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0, resultVerified: false },
+        }),
+        observation(1, {
+          results: { homeScore: 1, awayScore: 0, homeHt: 0, awayHt: 0, resultVerified: null },
+        }),
+      ];
+    }
+  );
+});
+
 test('Lab v2 : comparaison (inconnu, maximum 6 codes)', async () => {
   await withApp(async (base) => {
     const known = await get(base, '/api/lab/v2/compare?codes=' + encodeURIComponent('1 | Oui | ? | G2'));

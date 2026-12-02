@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../server.js';
-import { buildEcarts } from '../src/apiV2.js';
+import { buildBilan, buildEcarts } from '../src/apiV2.js';
 import { CalibrationStore } from '../src/calibration.js';
 import { MarketKey } from '../src/market.js';
 
@@ -162,6 +162,40 @@ test('Phase 3 : les 5 routes v2 répondent au contrat sans clé interne', async 
       assert.equal((await fetch(`${base}${url}`)).status, 404, `${url} encore exposé`);
     }
   });
+});
+
+test('Bilan : taux et derniers résultats viennent des observations réelles', () => {
+  const now = Date.now();
+  const report = {
+    summary: {
+      settled_matches: 3,
+      brier_bf: 0.2,
+      brier_pm: 0.21,
+      reco_roi_u: -1,
+      reco_roi_n: 2,
+    },
+    by_category: [],
+    observations: [
+      { status: 'settled', home: 'A', away: 'B', market_short: '1X2', home_score: 1, away_score: 0, reco_result: 'win', date: new Date(now - 2 * 86_400_000).toISOString() },
+      { status: 'settled', home: 'C', away: 'D', market_short: 'BTTS', home_score: 1, away_score: 1, reco_result: 'loss', date: new Date(now - 86_400_000).toISOString() },
+      { status: 'settled', home: 'E', away: 'F', market_short: '1X2', home_score: 2, away_score: 2, reco_result: 'push', date: new Date(now).toISOString() },
+      { status: 'pending', home: 'G', away: 'H', market_short: '1X2', reco_result: null, date: new Date(now).toISOString() },
+    ],
+  };
+  const bilan = buildBilan({ calibrationReport: report, periode: '30' });
+  // 1 victoire et 1 défaite décidées : le remboursé et l'en-attente sont exclus.
+  assert.equal(bilan.precision.taux_confirmation, 50);
+  assert.equal(bilan.derniers_resultats.length, 3);
+  assert.deepEqual(
+    bilan.derniers_resultats.map((r) => r.resultat).sort(),
+    ['Confirmé', 'Infirmé', 'Remboursé']
+  );
+  assert.equal(bilan.derniers_resultats.find((r) => r.resultat === 'Confirmé').score, '1-0');
+
+  // Aucune observation décidée : taux inconnu, jamais 0.
+  const vide = buildBilan({ calibrationReport: { summary: {}, observations: [] }, periode: '30' });
+  assert.equal(vide.precision.taux_confirmation, null);
+  assert.deepEqual(vide.derniers_resultats, []);
 });
 
 test('Convergences : accord Betfair × Polymarket exposé comme carte d’analyse', () => {

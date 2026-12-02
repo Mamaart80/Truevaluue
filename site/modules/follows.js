@@ -48,7 +48,7 @@ export function fm(f) {
 
 export function stats(list) {
   const played = list.filter((m) => !m.up);
-  const v = played.filter((m) => m.res !== 'r');
+  const v = played.filter((m) => m.res === 'c' || m.res === 'i');
   const ok = v.filter((m) => m.res === 'c').length;
   const scored = v.filter((m) => m.b != null);
   const brier = scored.length

@@ -1,12 +1,14 @@
 import { state } from '../state.js';
 import { esc, sourceBanner, FOOT, skeleton, errorState } from '../ui/format.js';
-import { tc, pc, bc, pl, pg, ro, f3, RS, ROIN } from '../ui/metrics.js';
+import { tc, pc, bc, pl, pg, ro, f3, isN, RS, ROIN } from '../ui/metrics.js';
 import { openSheet } from '../ui/sheet.js';
 import { dateFmt } from '../i18n.js';
 import { fbtn } from '../follows.js';
 
 const lab = () => state.data.lab || { CF: [], MKA: [], LG: [], matches: [], lgRows: [] };
-const pct = (x) => (Number.isFinite(+x) ? `${Math.round(x)}\u00a0%` : '—');
+// `Number.isFinite(+null)` vaut true : une valeur absente ne doit jamais
+// s'afficher « 0 % ».
+const pct = (x) => (isN(x) ? `${Math.round(x)}\u00a0%` : '—');
 const lbl = (code) =>
   String(code || '')
     .split('·')
@@ -14,7 +16,7 @@ const lbl = (code) =>
     .join(' · ');
 
 function stat3(x) {
-  return `<div class="cmp c3"><div><span class="mu">Taux</span><b class="${tc(x.t)}">${pct(x.t)}</b></div><div><span class="mu">Précision</span><b style="color:${pc(x.br)}">${pl(x.br)}</b><span class="mu">Brier ${f3(x.br)}</span></div><div><span class="mu">ROI simulé</span><b class="${x.roi >= 0 ? 'up' : 'dn'}">${ro(x.roi)}</b></div></div>`;
+  return `<div class="cmp c3"><div><span class="mu">Taux</span><b class="${tc(x.t)}">${pct(x.t)}</b></div><div><span class="mu">Précision</span><b style="color:${pc(x.br)}">${pl(x.br)}</b><span class="mu">Brier ${f3(x.br)}</span></div><div><span class="mu">ROI simulé</span><b class="${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">${ro(x.roi)}</b></div></div>`;
 }
 
 function cfgList() {
@@ -25,20 +27,20 @@ function cfgList() {
     return (b.t ?? -1) - (a.t ?? -1);
   });
   return `<div class="chips"><span class="mu" style="align-self:center">Trier :</span>${[['t', 'Taux'], ['br', 'Précision'], ['roi', 'ROI'], ['n', 'Volume']].map((x) => `<button type="button" data-so="${x[0]}" class="${state.so === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
-  ${L.length ? `<div class="card">${L.map((c, i) => `<button type="button" class="row" data-cfg="${esc(c.code)}"><span class="rk">${i + 1}</span><span class="grow"><b>${esc(c.code)}</b><span class="mu">${c.n} signaux · Précision ${pl(c.br)}</span><span class="mb"><i style="width:${pg(c.br)}%;background:${pc(c.br)}"></i></span></span><span class="rt ${tc(c.t)}">${pct(c.t)}<br><span class="mu ${c.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(c.roi)}</span></span></button>`).join('')}</div>` : '<p class="mu">Aucune configuration disponible.</p>'}`;
+  ${L.length ? `<div class="card">${L.map((c, i) => `<button type="button" class="row" data-cfg="${esc(c.code)}"><span class="rk">${i + 1}</span><span class="grow"><b>${esc(c.code)}</b><span class="mu">${c.n} signaux · Précision ${pl(c.br)}</span><span class="mb"><i style="width:${pg(c.br)}%;background:${pc(c.br)}"></i></span></span><span class="rt ${tc(c.t)}">${pct(c.t)}<br><span class="mu ${c.roi == null ? '' : c.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(c.roi)}</span></span></button>`).join('')}</div>` : '<p class="mu">Aucune configuration disponible.</p>'}`;
 }
 
 function mkList() {
   const L = [...lab().MKA].sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
   return L.length
-    ? `<div class="card">${L.map((m) => `<button type="button" class="row" data-mk="${esc(m.k)}"><span class="av" style="background:${bc(m.t)}">${esc(m.k[0])}</span><span class="grow"><b>${esc(m.k)}</b><span class="mu">${m.n} signaux · Précision ${pl(m.br)}</span><span class="mb"><i style="width:${pg(m.br)}%;background:${pc(m.br)}"></i></span></span><span class="rt ${tc(m.t)}">${pct(m.t)}<br><span class="mu ${m.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(m.roi)}</span></span></button>`).join('')}</div>`
+    ? `<div class="card">${L.map((m) => `<button type="button" class="row" data-mk="${esc(m.k)}"><span class="av" style="background:${bc(m.t)}">${esc(m.k[0])}</span><span class="grow"><b>${esc(m.k)}</b><span class="mu">${m.n} signaux · Précision ${pl(m.br)}</span><span class="mb"><i style="width:${pg(m.br)}%;background:${pc(m.br)}"></i></span></span><span class="rt ${tc(m.t)}">${pct(m.t)}<br><span class="mu ${m.roi == null ? '' : m.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(m.roi)}</span></span></button>`).join('')}</div>`
     : '<p class="mu">Aucun marché disponible.</p>';
 }
 
 function lgList() {
   const L = [...lab().lgRows].sort((a, b) => (b.t ?? -1) - (a.t ?? -1) || b.n - a.n);
   return L.length
-    ? `<div class="card">${L.map((x) => `<button type="button" class="row" data-lg="${x.i}"><span class="av" style="background:${x.col}">${esc(x.short)}</span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} signaux joués · Précision ${pl(x.br)}</span><span class="mb"><i style="width:${pg(x.br)}%;background:${pc(x.br)}"></i></span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('')}</div>`
+    ? `<div class="card">${L.map((x) => `<button type="button" class="row" data-lg="${x.i}"><span class="av" style="background:${x.col}">${esc(x.short)}</span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} signaux joués · Précision ${pl(x.br)}</span><span class="mb"><i style="width:${pg(x.br)}%;background:${pc(x.br)}"></i></span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('')}</div>`
     : '<p class="mu">Aucune ligue disponible.</p>';
 }
 
@@ -62,7 +64,7 @@ function lgPart(c) {
   const rows = lab().lgRows.map((l) => {
     const own = lab().matches.filter((m) => m.cc === c.code && m.li === l.i);
     const played = own.filter((m) => !m.up);
-    const v = played.filter((m) => m.res !== 'r');
+    const v = played.filter((m) => m.res === 'c' || m.res === 'i');
     const ok = v.filter((m) => m.res === 'c').length;
     const scored = v.filter((m) => m.b != null);
     return {
@@ -73,7 +75,7 @@ function lgPart(c) {
       roi: lab().roiGlobal,
     };
   }).filter((x) => x.n > 0).sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
-  return `<b>Performance par ligue</b>${rows.map((x) => `<button type="button" class="row" data-cst="ma" data-cl="${x.i}" data-cw="past"><span class="dot" style="background:${x.col};width:12px;height:12px"></span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} matchs joués · Précision ${pl(x.br)}${x.n < 5 ? ' · échantillon faible' : ''}</span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune ligue pour cette configuration.</p>'}<p class="mu">Touchez une ligue pour voir ses matchs.</p>`;
+  return `<b>Performance par ligue</b>${rows.map((x) => `<button type="button" class="row" data-cst="ma" data-cl="${x.i}" data-cw="past"><span class="dot" style="background:${x.col};width:12px;height:12px"></span><span class="grow"><b>${esc(x.name)}</b><span class="mu">${x.n} matchs joués · Précision ${pl(x.br)}${x.n < 5 ? ' · échantillon faible' : ''}</span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune ligue pour cette configuration.</p>'}<p class="mu">Touchez une ligue pour voir ses matchs.</p>`;
 }
 
 function maPart(c) {
@@ -115,7 +117,7 @@ export function lgSheet(i) {
   const best = lab().CF.map((c) => {
     const own = all.filter((m) => m.cc === c.code);
     const played = own.filter((m) => !m.up);
-    const v = played.filter((m) => m.res !== 'r');
+    const v = played.filter((m) => m.res === 'c' || m.res === 'i');
     const ok = v.filter((m) => m.res === 'c').length;
     return { code: c.code, n: played.length, t: v.length ? Math.round((ok / v.length) * 100) : null };
   }).filter((x) => x.n >= 5).sort((a, b) => (b.t ?? -1) - (a.t ?? -1)).slice(0, 8);
@@ -131,7 +133,7 @@ export function mkSheet(k) {
     return found ? { code: c.code, ...found } : null;
   }).filter(Boolean).sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
   return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div><div class="mu">Marché</div><h2 style="margin:2px 0 4px">${esc(k)}</h2></div>${fbtn(null, k, null)}</div>
-  ${stat3(m)}${ROIN}<b>Configurations classées sur ce marché</b>${L.map((x, i) => `<button type="button" class="row" data-cfg="${esc(x.code)}"><span class="rk">${i + 1}</span><span class="grow"><b>${esc(x.code)}</b><span class="mu">${x.n} signaux · Précision ${pl(x.br)}</span><span class="mb"><i style="width:${pg(x.br)}%;background:${pc(x.br)}"></i></span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune configuration pour ce marché.</p>'}`;
+  ${stat3(m)}${ROIN}<b>Configurations classées sur ce marché</b>${L.map((x, i) => `<button type="button" class="row" data-cfg="${esc(x.code)}"><span class="rk">${i + 1}</span><span class="grow"><b>${esc(x.code)}</b><span class="mu">${x.n} signaux · Précision ${pl(x.br)}</span><span class="mb"><i style="width:${pg(x.br)}%;background:${pc(x.br)}"></i></span></span><span class="rt ${tc(x.t)}">${pct(x.t)}<br><span class="mu ${x.roi == null ? '' : x.roi >= 0 ? 'up' : 'dn'}">ROI ${ro(x.roi)}</span></span></button>`).join('') || '<p class="mu">Aucune configuration pour ce marché.</p>'}`;
 }
 
 export function openLabDetail(ref) {

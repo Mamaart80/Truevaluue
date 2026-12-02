@@ -135,11 +135,11 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
   deuxième période : la somme des deux périodes est comparée au score du feed
   (`scoreVerified`). Un échec laisse `homeHt`/`awayHt` à `null` : le bloc
   `half-time` reste alors sans résultat, sans invention.
-- **Recoupement indépendant** (`LAB_VERIFY_RESULTS=1`) : les matchs terminés
-  sont comparés avec ESPN puis SportScore (les mêmes sources que la calibration
-  du site). `results.resultVerified` vaut `true` (accord), `false` (désaccord)
-  ou `null` (source indisponible, non vérifié). Les observations en désaccord
-  sont **exclues des métriques** plutôt que de fausser Brier/log-loss/calibration.
+- **Source unique** : le score Flashscore fait foi pour l'affichage et pour
+  toutes les métriques (taux, Brier, log-loss, ROI). Aucun recoupement externe
+  n'est requis. Le contrôle optionnel (`LAB_VERIFY_RESULTS=1`) reste
+  diagnostique : `results.resultVerified` peut valoir `true`, `false` ou `null`,
+  mais il ne conditionne ni l'affichage du résultat ni les performances.
 - La collecte est idempotente par `(fixtureId, date)` : relancer la même date
   remplace l'observation, mais **conserve l'historique de ses snapshots**
   (ouverture/clôture de chaque passage) pour la vue Mouvements.

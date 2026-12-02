@@ -210,6 +210,56 @@ export function buildMatchs({ configurations, q = '' } = {}) {
 export function buildBilan({ calibrationReport, signals, periode = '30' } = {}) {
   const summary = calibrationReport?.summary || {};
   const nBrier = summary.settled_matches ?? summary.settled ?? 0;
+  // `CalibrationStore.report()` expose `observations`, pas `results` : sans ce
+  // repli la liste des signaux clôturés était toujours vide et le taux retombait
+  // sur un 0 inventé côté interface.
+  const observations = Array.isArray(calibrationReport?.observations)
+    ? calibrationReport.observations
+    : Array.isArray(calibrationReport?.results)
+    ? calibrationReport.results
+    : [];
+  const decidedObservation = (o) => o?.reco_result === 'win' || o?.reco_result === 'loss';
+  const resultatOf = (o) =>
+    o?.reco_result === 'push' || o?.signal_result === 'push'
+      ? 'Remboursé'
+      : o?.reco_result === 'loss' || o?.signal_result === 'loss'
+      ? 'Infirmé'
+      : o?.reco_result === 'win' || o?.signal_result === 'win'
+      ? 'Confirmé'
+      : null;
+  const decided = observations.filter((o) => o?.status === 'settled' && decidedObservation(o));
+  const decidedWon = decided.filter((o) => o.reco_result === 'win').length;
+  const computedRate = decided.length ? round1((decidedWon / decided.length) * 100) : null;
+  const jours = Number(periode);
+  const cutoff =
+    periode === 'all' || !Number.isFinite(jours) ? null : Date.now() - jours * 86_400_000;
+  const inPeriod = (o) => {
+    if (cutoff === null) return true;
+    const at = Date.parse(String(o?.date || ''));
+    return Number.isFinite(at) && at >= cutoff;
+  };
+  const scoreOf = (o) =>
+    o?.score ||
+    o?.final_score ||
+    (Number.isFinite(o?.home_score) && Number.isFinite(o?.away_score)
+      ? `${o.home_score}-${o.away_score}`
+      : null);
+  const derniersResultats = observations
+    .filter((o) => inPeriod(o) && resultatOf(o) && (o.status === 'settled' || o.status === 'push'))
+    .sort((a, b) => (Date.parse(String(b.date || '')) || 0) - (Date.parse(String(a.date || '')) || 0))
+    .slice(0, 20)
+    .map((o) => ({
+      match: [o.home, o.away].filter(Boolean).join(' – ') || o.fixture_key || null,
+      issue: o.market_short || o.market || null,
+      score: scoreOf(o),
+      date: o.date || null,
+      resultat: resultatOf(o),
+    }));
+  const tauxConfirmation = Number.isFinite(summary.signal_confirmation_rate_pct)
+    ? summary.signal_confirmation_rate_pct
+    : Number.isFinite(summary.reco_win_rate_pct)
+    ? summary.reco_win_rate_pct
+    : computedRate;
   const types = (Array.isArray(calibrationReport?.by_category) ? calibrationReport.by_category : [])
     .filter((c) => ['executable', 'movement', 'flow', 'contradiction'].includes(c.category))
     .map((c) => {
@@ -233,25 +283,11 @@ export function buildBilan({ calibrationReport, signals, periode = '30' } = {}) 
       };
     });
   const roiN = summary.reco_roi_n ?? 0;
-  const results = (Array.isArray(calibrationReport?.results) ? calibrationReport.results : []).slice(0, 20).map((o) => ({
-    match: [o.home, o.away].filter(Boolean).join(' – ') || o.fixture_key || null,
-    issue: o.market_short || o.market || null,
-    score: o.score || o.final_score || null,
-    date: o.date || null,
-    resultat:
-      o.signal_result === 'push' || o.reco_result === 'push'
-        ? 'Remboursé'
-        : o.signal_result === 'loss' || o.reco_result === 'loss'
-        ? 'Infirmé'
-        : o.signal_result === 'win' || o.reco_result === 'win'
-        ? 'Confirmé'
-        : null,
-  }));
   return {
     ok: true,
     periode,
     precision: {
-      taux_confirmation: summary.signal_confirmation_rate_pct ?? null,
+      taux_confirmation: Number.isFinite(tauxConfirmation) ? tauxConfirmation : null,
       betfair_brier: summary.brier_bf ?? null,
       polymarket_brier: summary.brier_pm ?? null,
       n: nBrier,
@@ -264,7 +300,7 @@ export function buildBilan({ calibrationReport, signals, periode = '30' } = {}) 
       avertissement: 'Mise fixe 1 u, hors frais. Échantillon limité, aucune garantie de gain.',
       sample_warning: roiN < MIN_SAMPLE ? 'échantillon trop faible' : null,
     },
-    derniers_resultats: results,
+    derniers_resultats: derniersResultats,
     niveaux: (signals?.counts || {}),
   };
 }

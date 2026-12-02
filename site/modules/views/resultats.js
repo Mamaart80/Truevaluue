@@ -50,7 +50,9 @@ export function renderResultats() {
     });
   }
   G.forEach((g) => {
-    const v = g.r.filter((m) => m.st !== 'live' && m.res !== 'r');
+    // Seuls les résultats de signal réellement évalués comptent : les lignes
+    // ESPN sans résultat de signal ne doivent pas tirer le taux vers 0 %.
+    const v = g.r.filter((m) => m.res === 'c' || m.res === 'i');
     const ok = v.filter((m) => m.res === 'c').length;
     g.sub = gb !== 'd' && gb !== 's' && v.length ? `${Math.round((ok / v.length) * 100)}\u00a0% confirmés · ${g.r.length}` : `${g.r.length}`;
   });
