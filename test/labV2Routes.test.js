@@ -156,7 +156,8 @@ test('Lab v2 : configurations filtrables et seuil minimal appliqué', async () =
     assert.equal(all.body.configurations[0].marches['1x2'].n, 2);
     assert.equal(all.body.configurations[0].marches['1x2'].taux, 100);
     assert.equal(all.body.configurations[0].marches.btts.taux, 0);
-    assert.equal(all.body.configurations[0].roi_par_ligue['Ligue A'], 20);
+    assert.equal(all.body.configurations[0].roi_par_ligue['Ligue A'].roiPct, 20);
+    assert.equal(all.body.configurations[0].roi_par_ligue['Ligue A'].staked, 6);
 
     const below = await get(base, '/api/lab/v2/configurations');
     assert.equal(below.body.configurations.length, 0, 'les signatures sous minN sont filtrées');

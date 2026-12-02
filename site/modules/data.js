@@ -5,6 +5,7 @@
 import { api } from './api.js';
 import { state } from './state.js';
 import { dateFmt } from './i18n.js';
+import { roiFrom } from './ui/metrics.js';
 
 function kickoffLabel(raw) {
   if (!raw) return '—';
@@ -38,9 +39,9 @@ export const MARKET_LABELS = Object.freeze({
   '1x2': 'Résultat',
   btts: 'BTTS',
   'half-time': 'Mi-temps',
-  'over-under-1-5': 'Buts',
-  'over-under-2-5': 'Buts',
-  'over-under-3-5': 'Buts',
+  'over-under-1-5': 'Buts 1,5',
+  'over-under-2-5': 'Buts 2,5',
+  'over-under-3-5': 'Buts 3,5',
 });
 export const marketLabel = (key) =>
   MARKET_LABELS[String(key || '').toLowerCase()] || txt(key) || 'Marché';
@@ -287,7 +288,7 @@ export async function loadLab(force = false) {
         t: num(m.taux),
         br: num(m.brier),
         // ROI du marché, pas le ROI global recopié partout.
-        roi: num(m.roi_indicatif?.roiPct),
+        roi: roiFrom(m.roi_indicatif),
       };
     })
     .filter((m) => m.n > 0)
@@ -350,7 +351,7 @@ export async function loadLab(force = false) {
         n: num(c.n) ?? own.length,
         t: s.t ?? num(c.taux),
         br: s.br,
-        roi: num(c.roi_indicatif?.roiPct),
+        roi: roiFrom(c.roi_indicatif),
         roiLigue: c.roi_par_ligue || {},
         // Statistiques de CE marché dans CETTE configuration, pas les
         // métriques globales du marché.
@@ -363,7 +364,7 @@ export async function loadLab(force = false) {
             n: num(d.n) ?? 0,
             t: num(d.taux),
             br: num(d.brier),
-            roi: num(d.roi_indicatif?.roiPct),
+            roi: roiFrom(d.roi_indicatif),
           };
         }).filter(Boolean),
         joues: s.n,
@@ -381,7 +382,7 @@ export async function loadLab(force = false) {
       col: l[1],
       short: l[3],
       ...s,
-      roi: num(perLeague[l[0]]?.roi_indicatif?.roiPct),
+      roi: roiFrom(perLeague[l[0]]?.roi_indicatif),
       matchs: own,
     };
   }).filter((l) => l.n > 0);

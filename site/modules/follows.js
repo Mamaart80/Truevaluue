@@ -6,7 +6,7 @@ import { state, saveFollows, saveMatchFollows } from './state.js';
 import { openCard, closeCard } from './ui/sheet.js';
 import { toast } from './ui/toast.js';
 import { esc, fd, sg } from './ui/format.js';
-import { tc, ro } from './ui/metrics.js';
+import { tc, ro, roiFrom } from './ui/metrics.js';
 
 const lab = () => state.cache.lab || { CF: [], MKA: [], LG: [], matches: [] };
 const ecarts = () => state.cache.ec?.matches || [];
@@ -68,7 +68,7 @@ export function roiFor(f) {
     const c = (lab.CF || []).find((x) => x.code === f.cfg);
     if (!c) return null;
     if (f.mk) return (c.mk || []).find((m) => m.k === f.mk)?.roi ?? null;
-    if (f.lg != null) return c.roiLigue?.[(lab.LG?.[f.lg] || [])[0]] ?? null;
+    if (f.lg != null) return roiFrom(c.roiLigue?.[(lab.LG?.[f.lg] || [])[0]]);
     return c.roi ?? null;
   }
   if (f.mk) return (lab.MKA || []).find((m) => m.k === f.mk)?.roi ?? null;

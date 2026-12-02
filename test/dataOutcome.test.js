@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { outcomeOf } from '../site/modules/data.js';
+import { roiFrom } from '../site/modules/ui/metrics.js';
 
 test('outcomeOf : le score réel, jamais le favori', () => {
   assert.equal(outcomeOf('2-0'), '1');
@@ -10,4 +11,11 @@ test('outcomeOf : le score réel, jamais le favori', () => {
   assert.equal(outcomeOf(null), null);
   assert.equal(outcomeOf(''), null);
   assert.equal(outcomeOf('ab-1'), null);
+});
+
+test('roiFrom : masque un ROI sur moins de 10 paris cotés', () => {
+  assert.equal(roiFrom({ staked: 9, roiPct: 12.5 }), null);
+  assert.equal(roiFrom({ staked: 10, roiPct: 12.5 }), 12.5);
+  assert.equal(roiFrom({ staked: 0, roiPct: null }), null);
+  assert.equal(roiFrom(null), null);
 });
