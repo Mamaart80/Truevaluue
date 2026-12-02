@@ -122,9 +122,8 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush Supabase', async () =>
     storageBackend: 'supabase',
     syncMode: 'external',
     // Aucune collecte réelle pendant le test du cron : ni Flashscore, ni
-    // recoupement ESPN/SportScore (les sources injectées sont des stubs).
+    // recoupement externe (les sources injectées sont des stubs).
     flashscoreEnabled: false,
-    labVerifyResults: false,
   };
   const flushed = [];
   const remoteStorage = {

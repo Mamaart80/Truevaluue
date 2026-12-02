@@ -49,9 +49,7 @@ import { enrich, fixtureKey, normalizeTeam, parseKickoff, round2 } from './src/e
 import {
   DEFAULT_LEAGUES,
   EspnResultsClient,
-  findEspnMatch,
   LEAGUES,
-  slugForCompetition,
   VALID_LEAGUE_SLUGS,
 } from './src/espn.js';
 import { ALL_MARKETS, marketDef, parseMarketKey } from './src/market.js';
@@ -61,7 +59,7 @@ import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 import { DEFAULT_PROPOSAL_PRESET } from './src/recommend.js';
 import { buildUserAgent, Scraper } from './src/scrape.js';
-import { competitionSlugs, findSportScoreMatch, SportScoreClient } from './src/sportscore.js';
+import { competitionSlugs, SportScoreClient } from './src/sportscore.js';
 import * as th from './src/thresholds.js';
 
 import {
@@ -1689,8 +1687,8 @@ export function createApp(sourcesOrCfg = null) {
         awayScore: result.awayScore ?? null,
         homeHt: result.homeHt ?? null,
         awayHt: result.awayHt ?? null,
-        // `true` : recoupé avec ESPN/SportScore ; `false` : désaccord ;
-        // `null` : source indépendante indisponible (non vérifié, pas faux).
+        // Contrôle interne Flashscore : cohérence entre le score du feed et la
+        // somme des périodes. Aucun recoupement externe n'est effectué.
         resultVerified: result.scoreVerified ?? null,
       },
       markets,
@@ -1742,71 +1740,14 @@ export function createApp(sourcesOrCfg = null) {
     return Math.max(1, Math.round(base * (0.6 + Math.random() * 0.8)));
   };
 
-  // Recoupement indépendant : Flashscore fournit les cotes ET les scores, donc
-  // une erreur de score se propagerait silencieusement dans toutes les métriques.
-  // On compare les matchs terminés avec ESPN puis SportScore (déjà utilisés par
-  // la calibration du site principal). Une source indisponible laisse le champ
-  // à `null` : « non vérifié » n'est jamais présenté comme « vérifié ».
-  const verifyLabResults = async (observations, date) => {
-    const finished = observations.filter(
-      (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore)
-    );
-    if (!finished.length) return { verified: 0, conflicts: 0, unchecked: 0 };
-    const espnEvents = [];
-    const ssEvents = [];
-    try {
-      if (cfg.espnEnabled !== false && sources.espn) {
-        const slugs = new Set(finished.map((o) => slugForCompetition(o.league)).filter(Boolean));
-        if (slugs.size) {
-          const res = await sources.espn.many([...slugs], date.replace(/-/g, ''), 4);
-          espnEvents.push(...(res.events || []));
-        }
-      }
-    } catch (err) {
-      console.warn(`Vérification ESPN du Lab impossible: ${err?.message || err}`);
-    }
-    try {
-      if (!cfg.sportscoreDisabled && sources.sportscore) {
-        const requests = new Map();
-        for (const o of finished) {
-          for (const slug of competitionSlugs(o.league)) requests.set(`${date}|${slug}`, [date, slug]);
-        }
-        if (requests.size) {
-          const res = await sources.sportscore.many([...requests.values()], 4);
-          ssEvents.push(...(res.events || []));
-        }
-      }
-    } catch (err) {
-      console.warn(`Vérification SportScore du Lab impossible: ${err?.message || err}`);
-    }
-    let verified = 0;
-    let conflicts = 0;
-    for (const obs of observations) {
-      if (!finished.includes(obs)) continue;
-      const slug = slugForCompetition(obs.league);
-      const event =
-        (slug ? findEspnMatch(obs.home, obs.away, obs.date, slug, espnEvents) : null) ||
-        (!cfg.sportscoreDisabled ? findSportScoreMatch(obs.home, obs.away, obs.date, obs.league, ssEvents) : null);
-      if (!event || event.state !== MatchState.Finished) {
-        obs.results.resultVerified = null;
-        continue;
-      }
-      const agree = event.home_score === obs.results.homeScore && event.away_score === obs.results.awayScore;
-      obs.results.resultVerified = agree;
-      if (agree) verified += 1;
-      else conflicts += 1;
-    }
-    return { verified, conflicts, unchecked: finished.length - verified - conflicts };
-  };
-
   const collectLabDate = async (date, { offset = 0, limit = 0 } = {}) => {
     const report = await sources.lab.flashscore.collectDaily(date, { offset, limit });
     const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
     const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
     const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
-    const verification = cfg.labVerifyResults === false
-      ? { verified: 0, conflicts: 0, unchecked: 0 }
-      : await verifyLabResults(built, date);
+    // Le Lab v2 est mono-source : plus aucun appel ESPN/SportScore pour recouper
+    // les scores. Les compteurs restent à zéro pour ne pas casser les clients.
+    const verification = { verified: 0, conflicts: 0, unchecked: 0 };
     const merged = [...(labStore.observations || [])];
     // Index `fixtureId|date` : l'ancien `findIndex` relançait une comparaison
     // linéaire pour chaque observation, soit un coût quadratique à chaque lot.

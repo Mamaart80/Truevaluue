@@ -54,7 +54,6 @@ function testConfig(dir) {
     labBalancedThresholdPp: 4,
     labMinSignatureN: 100,
     labMinLeagueN: 20,
-    labVerifyResults: false,
   };
 }
 
@@ -440,7 +439,7 @@ test('Lab v2 : collecte Flashscore étiquette les observations et la méta', asy
   });
 });
 
-test('Lab v2 : vérification désactivée => compteurs à zéro et resultVerified null', async () => {
+test('Lab v2 : aucun recoupement externe => compteurs à zéro et resultVerified null', async () => {
   await withApp(async (base, dir, sources) => {
     const token = await adminToken(base);
     const odds = [{

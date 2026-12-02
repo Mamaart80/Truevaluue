@@ -72,7 +72,6 @@ LAB_MIN_SIGNATURE_N=100
 LAB_MIN_LEAGUE_N=20
 LAB_BACKFILL_DAYS=3
 LAB_BATCH_SIZE=20
-LAB_VERIFY_RESULTS=1
 ```
 
 Variables facultatives de diagnostic : `FLASHSCORE_FEED_HOST`,
@@ -136,10 +135,10 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
   (`scoreVerified`). Un échec laisse `homeHt`/`awayHt` à `null` : le bloc
   `half-time` reste alors sans résultat, sans invention.
 - **Source unique** : le score Flashscore fait foi pour l'affichage et pour
-  toutes les métriques (taux, Brier, log-loss, ROI). Aucun recoupement externe
-  n'est requis. Le contrôle optionnel (`LAB_VERIFY_RESULTS=1`) reste
-  diagnostique : `results.resultVerified` peut valoir `true`, `false` ou `null`,
-  mais il ne conditionne ni l'affichage du résultat ni les performances.
+  toutes les métriques (taux, Brier, log-loss, ROI). Aucun appel à ESPN ou
+  SportScore n'est effectué pour le Lab v2. `results.resultVerified` ne reflète
+  que le contrôle interne Flashscore (cohérence feed / somme des périodes) et
+  ne conditionne ni l'affichage du résultat ni les performances.
 - La collecte est idempotente par `(fixtureId, date)` : relancer la même date
   remplace l'observation, mais **conserve l'historique de ses snapshots**
   (ouverture/clôture de chaque passage) pour la vue Mouvements.

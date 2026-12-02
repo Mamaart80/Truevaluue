@@ -395,7 +395,7 @@ test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
     'FLASHSCORE_ODDS_HASH', 'FLASHSCORE_PROJECT_ID', 'FLASHSCORE_RETRY_BASE_MS', 'FLASHSCORE_GEO',
     'FLASHSCORE_SUBDIVISION', 'FLASHSCORE_UA', 'FLASHSCORE_DELAY_MS', 'FLASHSCORE_FETCH_HALF_TIME',
     'LAB_MARGIN_METHOD', 'LAB_BALANCED_THRESHOLD_PP', 'LAB_MIN_SIGNATURE_N', 'LAB_MIN_LEAGUE_N',
-    'LAB_VERIFY_RESULTS', 'LAB_BACKFILL_DAYS', 'LAB_BATCH_SIZE',
+    'LAB_BACKFILL_DAYS', 'LAB_BATCH_SIZE',
   ];
   const saved = new Map(keys.map((key) => [key, process.env[key]]));
   const restore = () => {
@@ -421,14 +421,12 @@ test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
     assert.equal(defaults.labBalancedThresholdPp, 4);
     assert.equal(defaults.labMinSignatureN, 100);
     assert.equal(defaults.labMinLeagueN, 20);
-    assert.equal(defaults.labVerifyResults, true);
     assert.equal(defaults.labBackfillDays, 3);
     assert.equal(defaults.labBatchSize, 20);
 
     Object.assign(process.env, {
       FLASHSCORE_ENABLED: '0',
       FLASHSCORE_FETCH_HALF_TIME: '0',
-      LAB_VERIFY_RESULTS: '0',
       FLASHSCORE_DELAY_MS: '0',
       LAB_BACKFILL_DAYS: '0',
       FLASHSCORE_PROJECT_ID: '0',
@@ -438,7 +436,6 @@ test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
     const zeros = loadConfig();
     assert.equal(zeros.flashscoreEnabled, false);
     assert.equal(zeros.flashscoreFetchHalfTime, false);
-    assert.equal(zeros.labVerifyResults, false);
     assert.equal(zeros.flashscoreDelayMs, 200, 'le délai est le seul garde-fou de débit');
     assert.equal(zeros.labBackfillDays, 0);
     assert.equal(zeros.flashscoreProjectId, 0);

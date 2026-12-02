@@ -111,8 +111,6 @@ export function loadConfig() {
   labBalancedThresholdPp: envInt('LAB_BALANCED_THRESHOLD_PP', 4),
   labMinSignatureN: envInt('LAB_MIN_SIGNATURE_N', 100),
   labMinLeagueN: envInt('LAB_MIN_LEAGUE_N', 20),
-  // Recoupement indépendant des scores Flashscore avec ESPN/SportScore.
-  labVerifyResults: env('LAB_VERIFY_RESULTS') !== '0',
   labBackfillDays: envInt('LAB_BACKFILL_DAYS', 3),
   // Taille moyenne d'un lot de collecte par passage de cron. Le client tire
   // ensuite entre 0,6× et 1,4× pour que le débit reste irrégulier.
