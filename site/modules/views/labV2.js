@@ -1,5 +1,5 @@
 import { state } from '../state.js';
-import { esc, sourceBanner, FOOT, skeleton, errorState } from '../ui/format.js';
+import { esc, FOOT, skeleton, errorState } from '../ui/format.js';
 import { tc, pc, bc, pl, pg, ro, f3, isN, roiFrom, RS, ROIN } from '../ui/metrics.js';
 import { openSheet } from '../ui/sheet.js';
 import { dateFmt } from '../i18n.js';
@@ -51,7 +51,6 @@ export function renderLabV2() {
   const bestT = best?.t;
   return `${best ? `<div class="hero"><div class="mu">Meilleure configuration</div><div class="big">${Number.isFinite(bestT) ? Math.round(bestT) : '—'}<small> %</small></div><div class="mu">${esc(best.code)} · ${best.n} signaux</div></div>` : ''}
   <div class="seg"><button type="button" data-seg="cfg" class="${state.lseg === 'cfg' ? 'on' : ''}">Configurations</button><button type="button" data-seg="mk" class="${state.lseg === 'mk' ? 'on' : ''}">Marchés</button><button type="button" data-seg="lg" class="${state.lseg === 'lg' ? 'on' : ''}">Ligues</button></div>
-  ${sourceBanner(state.data.sources)}
   ${state.lseg === 'cfg' ? cfgList() : state.lseg === 'mk' ? mkList() : lgList()}
   <p class="mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>
   <p class="mu" style="padding:0 6px 8px">ROI affiché à partir de 10 paris cotés.</p>${lab().roiGlobal == null ? `<p class="warn">${esc(lab().roiAvertissement || 'ROI indisponible : aucune cote de clôture disponible.')}</p>` : ''}${FOOT}`;
