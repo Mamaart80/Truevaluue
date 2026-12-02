@@ -329,6 +329,15 @@ export function createApp(sourcesOrCfg = null) {
 
   // Synchronisation complète + sauvegarde Cloudflare, utilisée par le cron externe.
   const runSyncAndFlush = async () => {
+    // Le Lab passe en premier : la collecte Flashscore est la partie lente et
+    // elle doit être persistée même si la synchronisation générale dépasse le
+    // délai de la requête Render.
+    let lab = null;
+    try {
+      lab = (await sources.runLabCollection?.()) || null;
+    } catch (err) {
+      lab = { error: err?.message || String(err) };
+    }
     const [cmpResult, sigResult] = await Promise.all([
       buildComparison({ scraper, polymarket, force: false, maxFixtures: 28 }),
       buildSignals({ scraper, polymarket, force: false, maxPmLookup: 28 }),
@@ -348,14 +357,6 @@ export function createApp(sourcesOrCfg = null) {
     }
     if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
     const alertes = await runAlertTick();
-    // Collecte Lab v2 / Flashscore : le cron externe passe toutes les 10 min,
-    // mais le garde-fou `collectedDays` limite la collecte à une fois par date.
-    let lab = null;
-    try {
-      lab = (await sources.runLabCollection?.()) || null;
-    } catch (err) {
-      lab = { error: err?.message || String(err) };
-    }
     const stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
     return {
       recorded,
@@ -1980,9 +1981,25 @@ export function createApp(sourcesOrCfg = null) {
           if (client.blocked?.()) break;
         }
       }
+      // Persiste le Lab tout de suite : le flush final peut être coupé par le
+      // délai Render, et les scores ne doivent pas dépendre de la synchro
+      // générale (Arbworld/Polymarket/alertes).
+      let stockage = null;
+      if (
+        remoteStorage.enabled &&
+        (results.some((r) => r.observations > 0) || resultats.some((r) => r.resultats > 0))
+      ) {
+        try {
+          stockage = await remoteStorage.flush(path.dirname(calibration.filePath));
+        } catch (err) {
+          console.error('Flush Supabase après collecte Lab impossible:', err?.message || err);
+          stockage = { error: err?.message || String(err) };
+        }
+      }
       return {
         dates: results,
         resultats,
+        stockage,
         lastCollect: labStore.meta?.lastCollect || null,
         status: client.status?.() || null,
       };
