@@ -66,7 +66,7 @@ test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async
 
   const third = await store.flush(dir);
   assert.deepEqual(third.saved, [], 'le même contenu ne repart pas');
-  assert.equal(SUPABASE_FILES.length, 6);
+  assert.equal(SUPABASE_FILES.length, 7);
 });
 
 test('Supabase : clé secrète sb_secret_... (apikey uniquement, pas de Bearer)', async () => {

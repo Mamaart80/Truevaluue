@@ -46,7 +46,14 @@ async function request(path, options = {}) {
 }
 
 async function requestLab(path, options = {}) {
-  return fetchJson('/api/lab/v2', path, options);
+  // Nouveau nom public : l'ancien préfixe reste accepté en repli pour une
+  // version déjà déployée qui ne connaîtrait pas encore /api/observatoire.
+  try {
+    return await fetchJson('/api/observatoire', path, options);
+  } catch (err) {
+    if (!String(err?.message || '').includes('404')) throw err;
+    return fetchJson('/api/lab/v2', path, options);
+  }
 }
 
 // initData est validé côté serveur par auth.js ; le front ne fait que le transmettre.
@@ -68,7 +75,7 @@ export const api = {
   ecart: (id) => request(`/ecarts/${encodeURIComponent(id)}`),
   matchs: (q = '') => request(`/matchs?q=${encodeURIComponent(q)}`),
   bilan: (periode = '30') => request(`/bilan?periode=${encodeURIComponent(periode)}`),
-  // Résultats : ESPN d'abord, repli sur la source du Lab v2 (côté serveur).
+  // Résultats : ESPN d'abord, repli sur la source de l'Observatoire (côté serveur).
   resultats: (params = {}) => request(`/resultats?${new URLSearchParams(params)}`),
   sources: () => request('/sources/status'),
   alertes: () => request('/alertes'),
@@ -78,7 +85,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ actif, chat_id: chatId }),
     }),
-  // Laboratoire v2 — Flashscore (source unique).
+  // Observatoire des marchés (ex-Lab v2) — Flashscore (source unique).
   labOverview: () => requestLab('/overview'),
   labConfigurations: (params = {}) => requestLab(`/configurations?${new URLSearchParams(params)}`),
   labPerformance: (params = {}) => requestLab(`/performance?${new URLSearchParams(params)}`),

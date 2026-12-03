@@ -88,11 +88,16 @@ try {
   await page.locator('[data-t="lab"]').click();
   await page.locator('[data-seg="cfg"]').waitFor();
   const lab = await text();
-  check('Lab v2 : meilleure configuration et bascule', lab.includes('Configurations') && lab.includes('Markets') && lab.includes('Leagues'));
-  check('Lab v2 : tri Taux / Précision / ROI / Volume', lab.includes('Precision') && lab.includes('ROI'));
-  for (const seg of ['mk', 'lg', 'cfg']) {
+  check('Observatoire : meilleure configuration et bascule', lab.includes('Configurations') && lab.includes('Markets') && lab.includes('Leagues'));
+  check('Observatoire : onglet Matchs', lab.includes('Matches'));
+  check('Observatoire : tri Taux / Précision / ROI / Volume', lab.includes('Precision') && lab.includes('ROI'));
+  for (const seg of ['mk', 'lg', 'ma', 'cfg']) {
     await page.locator(`[data-seg="${seg}"]`).click();
     await page.waitForTimeout(120);
+    if (seg === 'ma') {
+      const matches = await text();
+      check('Observatoire : filtres de la vue Matchs', matches.includes('All dates') && matches.includes('Upcoming'));
+    }
   }
   await page.screenshot({ path: path.join(shots, 'truevalue-lab.png'), fullPage: true });
 

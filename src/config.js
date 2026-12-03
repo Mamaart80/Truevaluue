@@ -79,6 +79,10 @@ export function loadConfig() {
     arbworldBase: env('ARBWORLD_BASE') || 'https://arbworld.net/fr/moneyway',
     cacheTtlSecs: envInt('CACHE_TTL_SECS', 20),
     staleTtlSecs: envInt('STALE_TTL_SECS', 900),
+    // Cache des réponses /api/v2 : les données sont servies immédiatement,
+    // le rafraîchissement réseau se fait en arrière-plan.
+    apiCacheTtlSecs: envInt('API_CACHE_TTL_SECS', 30),
+    apiCacheStaleMaxSecs: envInt('API_CACHE_STALE_MAX_SECS', 1800),
     scraperContact: env('SCRAPER_CONTACT'),
     espnEnabled: env('ESPN_ENABLED') !== '0',
     sportscoreUrl: env('SPORTSCORE_URL') || 'https://sportscore.com',

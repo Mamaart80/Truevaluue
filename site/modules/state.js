@@ -27,7 +27,8 @@ export const state = {
   lv: 'all',
   emore: false,
   so: 't', // tri des configurations : t | br | roi | n
-  lseg: 'cfg', // cfg | mk | lg
+  lseg: 'cfg', // cfg | mk | lg | ma (Observatoire)
+  lm: { lg: 'all', when: 'all', date: 'all', more: false }, // filtres de la vue Matchs
   cs: null, // configuration ouverte dans sa fiche
   rf: 'all', // filtre des résultats
   rg: 'd', // regroupement des résultats

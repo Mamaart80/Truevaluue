@@ -23,6 +23,13 @@ services:
         value: external
       - key: SYNC_INTERVAL_SECS
         value: 600
+      # API v2 : données servies immédiatement, rafraîchissement en arrière-plan.
+      - key: API_CACHE_TTL_SECS
+        value: '30'
+        sync: true
+      - key: API_CACHE_STALE_MAX_SECS
+        value: '1800'
+        sync: true
       - key: PAYMENTS_ENABLED
         value: "0"
       - key: SHOW_PM_LINKS
@@ -45,7 +52,7 @@ services:
         sync: false
       - key: SCRAPER_CONTACT
         sync: false
-      # Laboratoire v2 — Flashscore (aucune clé ; garde-fous de débit).
+      # Observatoire — Flashscore (aucune clé ; garde-fous de débit).
       - key: FLASHSCORE_ENABLED
         value: '1'
         sync: true

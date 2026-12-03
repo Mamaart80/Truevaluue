@@ -14,7 +14,7 @@ function tmpStore() {
 test('gap_snapshots enregistre de vrais points et purge au-delà de 7 jours', () => {
   const { file } = tmpStore();
   const store = new GapSnapshotsStore({ filePath: file });
-  const now = Date.parse('2026-11-25T12:00:00Z');
+  const now = Date.now() - 3_600_000;
 
   assert.equal(
     store.recordCompared(
@@ -58,7 +58,7 @@ test('gap_snapshots enregistre de vrais points et purge au-delà de 7 jours', ()
 test('gap_snapshots ignore les valeurs inchangées et n’écrit qu’une fois par lot', () => {
   const { file } = tmpStore();
   const store = new GapSnapshotsStore({ filePath: file });
-  const now = Date.parse('2026-11-25T12:00:00Z');
+  const now = Date.now() - 3_600_000;
   const compared = {
     fixture_key: 'a-b',
     markets: [

@@ -1,6 +1,6 @@
 # Truevalue
 
-- **But** : collecter et comparer les cotes football de 4 sources (Arbworld/Betfair, Polymarket, ESPN, SportScore), explorer les signatures de marché dans le Lab v2 (Flashscore) et publier une calibration empirique. **Outil d’analyse statistique, 18+, aucun gain garanti. Non affilié à Betfair ni Polymarket.**
+- **But** : collecter et comparer les cotes football de 4 sources (Arbworld/Betfair, Polymarket, ESPN, SportScore), explorer les signatures de marché dans l’Observatoire (Flashscore) et publier une calibration empirique. **Outil d’analyse statistique, 18+, aucun gain garanti. Non affilié à Betfair ni Polymarket.**
 - **Prérequis** : Node.js ≥ 20 et npm. `node:sqlite` est utilisé à partir de Node 22.5 ; un repli JSON lecture/écriture couvre les versions antérieures.
 - **Configuration** : copier `.env.example` vers `.env`. `ADMIN_PASSCODE` est obligatoire en production et protège l’ancienne interface sous `/legacy`. Voir la section conformité ci-dessous avant toute monétisation.
 - **Lancement** : `npm install` puis `npm start` (ou `npm run dev`) ; écoute sur `PORT` (3000 par défaut).
@@ -8,9 +8,9 @@
 
 ## Surface HTTP
 
-- **Nouvelle interface** : `/` (Écarts avec Résultats et Bilan · Lab v2 · Profil), modules ES servis depuis `/modules/`. Multilingue : **anglais par défaut**, français, russe et espagnol ; détection automatique via le compte Telegram puis le navigateur, avec mode « Auto » et choix manuel dans Profil (préférence mémorisée localement). La maquette de référence est `truevalue-ui.html` et l'historique des changements `TRUEVALUE_UI_CHANGELOG.md`.
-- **API v2** (snake_case, sans clé interne) : `/api/v2/ecarts`, `/api/v2/ecarts/:id`, `/api/v2/matchs`, `/api/v2/bilan`, `/api/v2/resultats` (ESPN puis repli Lab v2), `/api/v2/sources/status`, `/api/v2/alertes`.
-- **Lab v2** (Flashscore, source unique) : `/api/lab/v2/*` — voir [`docs/LAB_V2.md`](docs/LAB_V2.md).
+- **Nouvelle interface** : `/` (Écarts avec Résultats et Bilan · Observatoire · Profil), modules ES servis depuis `/modules/`. Multilingue : **anglais par défaut**, français, russe et espagnol ; détection automatique via le compte Telegram puis le navigateur, avec mode « Auto » et choix manuel dans Profil (préférence mémorisée localement). La maquette de référence est `truevalue-ui.html` et l'historique des changements `TRUEVALUE_UI_CHANGELOG.md`.
+- **API v2** (snake_case, sans clé interne) : `/api/v2/ecarts`, `/api/v2/ecarts/:id`, `/api/v2/matchs`, `/api/v2/bilan`, `/api/v2/resultats` (ESPN puis repli Observatoire), `/api/v2/sources/status`, `/api/v2/alertes`.
+- **Observatoire** (Flashscore, source unique) : `/api/observatoire/*` — voir [`docs/OBSERVATOIRE.md`](docs/OBSERVATOIRE.md).
 - **Anciennes routes `/api/*`** : toujours fonctionnelles, marquées `Deprecation`. Ancienne interface : `/legacy` (authentification Basic avec `ADMIN_PASSCODE` ou session admin).
 - Bot Telegram : `/start`, `/alertes`, `/stop` via `POST /api/billing/telegram-webhook` avec le secret `X-Telegram-Bot-Api-Secret-Token`.
 

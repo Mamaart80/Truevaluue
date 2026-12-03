@@ -143,14 +143,14 @@ et couvrent tous les types de marchés.
 - Les marchés secondaires **BTTS, handicap, score exact, MT/FT** manquaient au
   catalogue TheRundown ; Flashscore les fournit déjà normalisés par type et
   période, avec l'ouverture. Le BTTS est le gain réel : c'est le quatrième bloc
-  de la signature Lab v2 qui était vide.
+  de la signature Observatoire qui était vide.
 - Les cotes françaises (Betclic, Winamax, PMU…) permettraient une 5e source
   réellement comparable aux écarts Betfair × Polymarket.
 - Contraintes restantes : volume par collecte, absence d'historique horodaté,
   hash non contractuel et interdiction des CGU. D'où le branchement prudent
   décrit ci-dessous.
 
-## Intégration au Lab v2
+## Intégration au Observatoire
 
 Le client `src/flashscore.js` remplace TheRundown (`src/theRundown.js` supprimé).
 Il ne collecte que `1x2`, `half-time`, `btts` et `over-under-1-5/2-5/3-5`,
@@ -181,7 +181,7 @@ et les scores (final et mi-temps) arrivent dès que le match est terminé. La da
 du jour reste hors de `collectedDays` : elle est reprise à chaque passage.
 
 Une collecte manuelle de toute une date reste possible via
-`POST /api/lab/v2/collect-flashscore` (admin).
+`POST /api/observatoire/collect-flashscore` (admin).
 
 ## Rejouer l'inspection
 

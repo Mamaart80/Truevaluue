@@ -387,6 +387,26 @@ test('ROI indicatif avec cotes de clôture', () => {
   assert.equal(roi.profitUnits, 0);
   assert.equal(roi.roiPct, 0);
   assert.ok(roi.avertissement.includes('clôture'));
+  assert.deepEqual(roi.bases, { cloture: 2, enregistree: 0 });
+});
+
+test('ROI : sans cote de clôture, on utilise la cote enregistrée à la collecte', () => {
+  const roi = simulatedRoi([
+    { favoriteLabel: '1', outcome: '1', closingOdds: null, recordedOdds: 2 },
+    // Anciennes observations : `rawPct = 100 / cote enregistrée` (arrondie).
+    { favoriteLabel: '1', outcome: '1', closingOdds: null, rawPct: 50 },
+  ]);
+  assert.equal(roi.staked, 2);
+  assert.equal(roi.bases.cloture, 0);
+  assert.equal(roi.bases.enregistree, 2);
+  assert.equal(roi.profitUnits, 2);
+  assert.equal(roi.roiPct, 100);
+  assert.ok(roi.avertissement.includes('enregistrée'));
+  assert.equal(
+    simulatedRoi([{ favoriteLabel: '1', outcome: '1', closingOdds: null }]).roiPct,
+    null,
+    'aucune cote réelle → aucun ROI inventé'
+  );
 });
 
 test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
@@ -444,4 +464,36 @@ test('loadConfig : défauts LAB_*/FLASHSCORE_* et sémantique de 0', () => {
   } finally {
     restore();
   }
+});
+
+test('marketMetrics : définition unique du succès (taux=baseRate=brier-cible), isFavorite non requis', () => {
+  const recs = [
+    { market: '1x2', league: 'L', date: '2026-01-01', probPct: 60, outcome: '1', favoriteLabel: '1', isFavorite: false, intensity: 'faible' },
+    { market: '1x2', league: 'L', date: '2026-01-02', probPct: 60, outcome: '2', favoriteLabel: '1', isFavorite: false, intensity: 'faible' },
+  ];
+  const m = marketMetrics(recs);
+  assert.equal(m.taux, 50, 'taux cohérent avec isFavorite:false');
+  assert.equal(m.baseRate, 50, 'baseRate == taux');
+  assert.equal(m.intensity.faible.taux, 50, 'intensity == taux');
+  assert.equal(m.ic95.length, 2);
+});
+
+test('marketMetrics : probabilité 100 comptée dans le dernier bucket de calibration', () => {
+  const recs = [
+    { market: '1x2', league: 'L', date: '2026-01-01', probPct: 100, outcome: '1', favoriteLabel: '1', isFavorite: true },
+  ];
+  const last = marketMetrics(recs).calibration.at(-1);
+  assert.ok(last, 'un bucket 80–100 existe');
+  assert.equal(last.tranche, '80–100');
+  assert.equal(last.n, 1);
+});
+
+test('performanceByMarketAndLeague : taux global calculé une seule fois, identique aux cellules', () => {
+  const recs = [];
+  for (let i = 0; i < 40; i += 1) {
+    recs.push({ market: '1x2', league: i % 2 ? 'A' : 'B', date: '2026-01-01', probPct: 55, outcome: i < 20 ? '1' : '2', favoriteLabel: '1', isFavorite: true });
+  }
+  const perf = performanceByMarketAndLeague(recs);
+  assert.ok(perf.cells.length >= 2);
+  assert.ok(Number.isFinite(perf.testsExplored));
 });

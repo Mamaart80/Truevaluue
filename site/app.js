@@ -16,7 +16,7 @@ const ICONS = Object.freeze({
   lab: '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 0 1.3 2h13.4A1.5 1.5 0 0 0 20 19l-6-10V3"/>',
   pf: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
 });
-const TABS = Object.freeze([['ec', 'Écarts'], ['lab', 'Lab v2'], ['pf', 'Profil']]);
+const TABS = Object.freeze([['ec', 'Écarts'], ['lab', 'Observatoire'], ['pf', 'Profil']]);
 let alertState = false;
 
 function render() {
@@ -118,7 +118,7 @@ async function openDetail(id, from) {
   }
   if (from === 'bi') {
     const m = (state.cache.bi[state.per]?.F || []).find((x) => x.id === id);
-    if (m) openSheet(renderResultDetail({ ...m, st: 'ft', src: 'Lab v2', res: m.res }), { label: 'Détail du signal' });
+    if (m) openSheet(renderResultDetail({ ...m, st: 'ft', src: 'Observatoire', res: m.res }), { label: 'Détail du signal' });
     return;
   }
   openSheet('<p class="sm">Chargement du détail…</p>');
@@ -140,8 +140,9 @@ function glossary() {
     ['ROI simulé', 'Simulation à mise fixe de 1 unité sur des résultats passés. Très instable sur petit échantillon, aucun gain garanti.'],
     ['Brier', 'Mesure de précision d’une probabilité. Plus bas = plus précis.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : résultat, BTTS, mi-temps, profil de buts.'],
+    ['Profil de buts', 'Favori de chaque ligne Plus de / Moins de 1,5, 2,5 et 3,5 buts. G1 à G4 résument ces trois directions.'],
     ['En jeu / FT', 'Match en cours avec sa minute de jeu / match terminé.'],
-    ['Source du score', 'ESPN en priorité, à défaut la source de données du Lab v2.'],
+    ['Source du score', 'ESPN en priorité, à défaut la source de données de l’Observatoire.'],
     ['Confirmé / Infirmé / Remboursé', 'Issue du signal après le score final. Les remboursés sont exclus du calcul.'],
   ];
   openSheet(`<h2 style="margin:0 0 8px">Glossaire</h2>${rows.map(([t, d]) => `<div class="row" style="display:block"><b>${esc(t)}</b><div class="sm">${esc(d)}</div></div>`).join('')}${FOOT}`, { label: 'Glossaire' });
@@ -201,6 +202,12 @@ document.addEventListener('click', async (e) => {
   if (d.seg) { state.lseg = d.seg; return render(); }
   if (d.so) { state.so = d.so; return render(); }
 
+  // Filtres de la vue Matchs de l'Observatoire.
+  if (d.lmlg !== undefined) { state.lm.lg = d.lmlg; state.lm.more = false; return render(); }
+  if (d.lmw) { state.lm.when = d.lmw; state.lm.more = false; return render(); }
+  if (d.lmdate) { state.lm.date = d.lmdate; state.lm.more = false; return render(); }
+  if (d.lmmore) { state.lm.more = true; return render(); }
+
   // Suivis Lab (carte de réglages par-dessus la fiche).
   if (d.fc) {
     const [c, m, l] = d.fc.split('|');
@@ -237,7 +244,7 @@ document.addEventListener('click', async (e) => {
   if (d.mfs) return follows.saveMF();
   if (d.mfd) return follows.delMF();
 
-  // Fiches Lab v2.
+  // Fiches de l'Observatoire.
   if (d.cfg) return openSheet(cfgSheet(d.cfg, { tab: d.cft || 'mk', lg: d.cfl ?? 'all', when: d.cfw || 'up' }), { label: 'Configuration' });
   if (d.mk) return openSheet(mkSheet(d.mk), { label: 'Marché' });
   if (d.lg) return openSheet(lgSheet(Number(d.lg)), { label: 'Ligue' });

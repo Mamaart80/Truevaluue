@@ -1591,10 +1591,14 @@ export class PolymarketBook {
   constructor(
     ttlMs = th.EXCHANGE_CACHE_TTL_SECS * 1000,
     baseUrl = DEFAULT_BASE_URL,
-    missTtlMs = th.EXCHANGE_MISS_CACHE_TTL_SECS * 1000
+    missTtlMs = th.EXCHANGE_MISS_CACHE_TTL_SECS * 1000,
+    errorTtlMs = null
   ) {
     this.ttlMs = ttlMs;
     this.missTtlMs = Math.min(ttlMs, missTtlMs);
+    // Un échec réseau est mis en cache brièvement : sans cela, 28 requêtes
+    // Polymarket étaient rejouées à chaque appel pendant une panne.
+    this.errorTtlMs = Math.min(this.missTtlMs, Math.max(1000, errorTtlMs ?? 15_000));
     this.baseUrl = (baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.cache = new Map();
     this.inFlight = new Map();
@@ -1602,7 +1606,11 @@ export class PolymarketBook {
 
   _pruneCache(now = Date.now()) {
     for (const [k, entry] of this.cache.entries()) {
-      const ttl = entry.quote ? this.ttlMs : this.missTtlMs;
+      const ttl = entry.error
+        ? this.errorTtlMs
+        : entry.quote
+        ? this.ttlMs
+        : this.missTtlMs;
       if (now - entry.at >= ttl) {
         this.cache.delete(k);
       }
@@ -1765,8 +1773,9 @@ export class PolymarketBook {
     if (!force) {
       const cached = this.cache.get(key);
       if (cached) {
-        const ttl = cached.quote ? this.ttlMs : this.missTtlMs;
+        const ttl = cached.error ? this.errorTtlMs : cached.quote ? this.ttlMs : this.missTtlMs;
         if (now - cached.at < ttl) {
+          if (meta && cached.error) meta.error = cached.error;
           return cached.quote;
         }
       }
@@ -1781,13 +1790,15 @@ export class PolymarketBook {
 
     const promise = (async () => {
       const res = await this._fetchQuoteResult(home, away, kickoffAt);
+      const ts = Date.now();
+      this._pruneCache(ts);
       if (res.ok) {
-        const ts = Date.now();
-        this._pruneCache(ts);
         const quote = res.quote && typeof res.quote === 'object' && !Array.isArray(res.quote)
           ? { ...res.quote, fetched_at: ts }
           : res.quote;
         this.cache.set(key, { at: ts, quote });
+      } else {
+        this.cache.set(key, { at: ts, quote: null, error: res.error || 'erreur réseau' });
       }
       return res;
     })();

@@ -57,7 +57,7 @@ event/{id}/odds/{provider}/changes → { changes: [...] }   // points de mouveme
 
 `isMain` sépare le marché principal (1X2) des secondaires ; `suspended`
 signale un marché gelé, `initialDecimalValue` donne la cote d'ouverture
-(équivalent de l'axe ouverture → clôture du Lab v2).
+(équivalent de l'axe ouverture → clôture de l’Observatoire).
 
 ## Marchés secondaires
 

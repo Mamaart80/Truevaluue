@@ -1,4 +1,4 @@
-// Suivis : filtres du Lab (cfg | mk | lg) et suivis de matchs, avec carte de
+// Suivis : filtres de l'Observatoire (cfg | mk | lg) et suivis de matchs, avec carte de
 // réglages (changelog, entrées 006/007/010). Stockage local : aucune alerte
 // réelle n'est envoyée par cette maquette d'interface.
 
@@ -30,7 +30,8 @@ export function fbtn(c, m, l) {
 
 export function ftitle(f) {
   const lg = f.lg != null ? lab().LG[f.lg]?.[0] || null : null;
-  return [f.cfg, f.mk, lg].filter(Boolean).join(' · ');
+  const mk = f.mk ? (lab().MKA || []).find((m) => m.k === f.mk)?.dl || f.mk : null;
+  return [f.cfg, mk, lg].filter(Boolean).join(' · ');
 }
 
 export function ftype(f) {
@@ -95,7 +96,7 @@ export function drawCard() {
   const modes = [['all', 'Toutes'], ['custom', 'Perso'], ['none', 'Aucune']];
   const html = `<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">${d.old ? 'Modifier le suivi' : 'Suivre'}</h2><button type="button" class="ib2" data-fclose="1" aria-label="Fermer">✕</button></div>
   <div class="mu" style="margin:2px 0 8px;overflow-wrap:anywhere">${esc(title)}</div>
-  <div class="gp">${sel('cfg', 'Configuration', opt('', 'Toutes', d.cfg) + lab().CF.map((c) => opt(c.code, c.code, d.cfg)).join(''))}${sel('mk', 'Marché', opt('', 'Tous', d.mk) + lab().MKA.map((m) => opt(m.k, m.k, d.mk)).join(''))}${sel('lg', 'Ligue', opt('', 'Toutes', d.lg) + lab().LG.map((l, i) => opt(i, l[0], d.lg)).join(''))}</div>
+  <div class="gp">${sel('cfg', 'Configuration', opt('', 'Toutes', d.cfg) + lab().CF.map((c) => opt(c.code, c.code, d.cfg)).join(''))}${sel('mk', 'Marché', opt('', 'Tous', d.mk) + lab().MKA.map((m) => opt(m.k, m.dl || m.k, d.mk)).join(''))}${sel('lg', 'Ligue', opt('', 'Toutes', d.lg) + lab().LG.map((l, i) => opt(i, l[0], d.lg)).join(''))}</div>
   <p class="mu" style="margin:8px 4px 14px">${ok ? `${n} match${n > 1 ? 'es' : ''} à venir concerné${n > 1 ? 's' : ''}` : 'Choisissez au moins un critère.'}</p>
   <b>Notifications</b>
   <div class="seg md" style="margin-top:8px">${modes.map((x) => `<button type="button" data-fm="${x[0]}" class="${d.mode === x[0] ? 'on' : ''}">${bellIcon(x[0])}${x[1]}</button>`).join('')}</div>
@@ -133,7 +134,7 @@ export function fwSheet() {
   const F = state.fw;
   if (!F.length) {
     const best = [...lab().CF].sort((a, b) => (b.t ?? -1) - (a.t ?? -1))[0]?.code || '';
-    return `<h2 style="margin:0 0 6px">Mes suivis</h2><p class="mu">Suivez une configuration, un marché, une ligue ou une combinaison (par exemple le marché Buts en Ligue 1). Leurs prochains matchs apparaissent ici.</p><b>Pour commencer</b><div class="chips" style="margin-top:8px"><button type="button" data-fc="*|*|0">Ligue 1</button><button type="button" data-fc="*|Buts|*">Marché Buts</button><button type="button" data-fc="*|Buts|0">Buts · Ligue 1</button><button type="button" data-fc="${esc(best)}|*|*">Meilleure configuration</button></div>`;
+    return `<h2 style="margin:0 0 6px">Mes suivis</h2><p class="mu">Suivez une configuration, un marché, une ligue ou une combinaison (par exemple le marché Buts en Ligue 1). Leurs prochains matchs apparaissent ici.</p><b>Pour commencer</b><div class="chips" style="margin-top:8px"><button type="button" data-fc="*|*|0">Ligue 1</button><button type="button" data-fc="*|Buts 2,5|*">Buts 2,5</button><button type="button" data-fc="*|Buts 2,5|0">Buts 2,5 · Ligue 1</button><button type="button" data-fc="${esc(best)}|*|*">Meilleure configuration</button></div>`;
   }
   const s = state.fs;
   const seen = new Set();

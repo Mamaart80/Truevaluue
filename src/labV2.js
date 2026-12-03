@@ -227,6 +227,8 @@ export function classifyConfiguration({ ft = null, btts = null, ht = null, goals
   return {
     code,
     complet: parts.every(Boolean),
+    // Un bloc buts absent n'est pas « incohérent » : `complet` est déjà false.
+    // `coherent:false` est réservé à un profil O/U réellement incohérent.
     coherent: !goals?.incoherent,
     flags,
     version: configurationVersion(o),
@@ -329,25 +331,33 @@ export function marketMetrics(records = [], options = {}) {
     return { n: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, logloss: null, calibration: [], baseRate: null };
   }
   const dates = list.map((r) => String(r.date || '').slice(0, 10)).filter(Boolean).sort();
-  const favoriteHits = list.filter((r) => r.isFavorite && r.outcome === r.favoriteLabel).length;
+  // Définition unique du « succès » : l'issue réelle égale le favori. `isFavorite`
+  // n'est PAS exigé ici (le `labRecords` l'a toujours à true ; une source pure
+  // ne doit pas produire `taux` sans `brier`).
+  const hitOf = (r) => r.favoriteLabel != null && r.outcome === r.favoriteLabel;
+  const favoriteHits = list.filter(hitOf).length;
   const probs = list.map((r) => Math.min(1, Math.max(0, r.probPct / 100)));
-  const outcomes = list.map((r) => (r.outcome === r.favoriteLabel ? 1 : 0));
+  const outcomes = list.map((r) => (hitOf(r) ? 1 : 0));
   const brier = round(probs.reduce((a, p, i) => a + (p - outcomes[i]) ** 2, 0) / n, 4);
   const logloss = round(
     -probs.reduce((a, p, i) => a + (outcomes[i] ? Math.log(Math.max(p, 1e-9)) : Math.log(Math.max(1 - p, 1e-9))), 0) / n,
     4
   );
   const buckets = [];
+  const lastBucket = o.calibrationBuckets.length - 2;
   for (let i = 0; i < o.calibrationBuckets.length - 1; i += 1) {
     const lo = o.calibrationBuckets[i];
     const hi = o.calibrationBuckets[i + 1];
-    const rows = list.filter((r) => r.probPct >= lo && r.probPct < hi);
+    // Bornes : [lo, hi) sauf dernier bucket [lo, hi] pour inclure probPct=100.
+    const rows = list.filter(
+      (r) => r.probPct >= lo && (r.probPct < hi || (i === lastBucket && r.probPct <= hi))
+    );
     if (!rows.length) continue;
     buckets.push({
       tranche: `${lo}–${hi}`,
       n: rows.length,
       annoncePct: round(rows.reduce((a, r) => a + r.probPct, 0) / rows.length),
-      observePct: round((rows.filter((r) => r.outcome === r.favoriteLabel).length / rows.length) * 100),
+      observePct: round((rows.filter(hitOf).length / rows.length) * 100),
     });
   }
   const baseRate = round(outcomes.reduce((a, b) => a + b, 0) / n * 100);
@@ -362,7 +372,7 @@ export function marketMetrics(records = [], options = {}) {
     n,
     status,
     periode: dates.length ? { min: dates[0], max: dates.at(-1) } : null,
-    favorite: list.at(-1)?.favoriteLabel ?? null,
+    favorite: [...list].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).at(-1)?.favoriteLabel ?? null,
     taux: round((favoriteHits / n) * 100, 1),
     ic95: [lo, hi],
     taux_shrink: shrinkRate(favoriteHits, n, 0, o.shrinkageStrength),
@@ -380,7 +390,7 @@ function intensitySplit(list, o) {
   for (const level of levels) {
     const rows = list.filter((r) => r.intensity === level);
     if (!rows.length) continue;
-    const hits = rows.filter((r) => r.outcome === r.favoriteLabel).length;
+    const hits = rows.filter((r) => r.favoriteLabel != null && r.outcome === r.favoriteLabel).length;
     out[level] = {
       n: rows.length,
       taux: round((hits / rows.length) * 100),
@@ -405,15 +415,18 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
     const metrics = marketMetrics(rows, o);
     return { market, league, ...metrics };
   });
-  const globalRate = marketMetrics(records, o).taux;
+  // Taux global + effectif calculés une seule fois (avant, recalculés 3×/cellule).
+  const globalMetrics = marketMetrics(records, o);
+  const globalRate = globalMetrics.taux;
+  const globalN = globalMetrics.n;
   const tests = cells
     .filter((c) => c.n >= o.minLeagueN)
     .map((c) =>
       twoProportionPValue(
         round((c.taux / 100) * c.n),
         c.n,
-        round(((globalRate ?? 0) / 100) * marketMetrics(records, o).n),
-        marketMetrics(records, o).n
+        round(((globalRate ?? 0) / 100) * globalN),
+        globalN
       )
     );
   const fdr = fdrAdjust(tests);
@@ -436,24 +449,46 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
   };
 }
 
-/** ROI indicatif sur cotes de clôture, avec hypothèses explicites. */
+/**
+ * Cote utilisée pour le ROI indicatif : clôture si elle existe, sinon la cote
+ * enregistrée dès la collecte du match. Les observations anciennes ne portent
+ * ni `closingOdds` ni `consensusOdds` mais `rawPct = 100 / cote enregistrée` :
+ * on reconstruit la cote à partir de cette valeur réelle, sans en inventer une.
+ */
+export function oddsForRecord(record = {}) {
+  if (!record) return null;
+  for (const value of [record.closingOdds, record.consensusOdds, record.recordedOdds, record.openingOdds]) {
+    if (Number.isFinite(value) && value > 1) return value;
+  }
+  const raw = Number(record.rawPct);
+  if (Number.isFinite(raw) && raw > 0) {
+    const implied = round(100 / raw, 4);
+    if (Number.isFinite(implied) && implied > 1) return implied;
+  }
+  return null;
+}
+
+/** ROI indicatif sur cotes de clôture, avec repli sur la cote enregistrée. */
 export function simulatedRoi(records = [], options = {}) {
   const o = optionsWith(options);
-  const rows = (records || []).filter(
-    (r) => r && Number.isFinite(r.closingOdds) && r.closingOdds > 1 && r.outcome != null
-  );
-  const staked = rows.length;
+  const priced = (records || [])
+    .filter((r) => r && r.outcome != null)
+    .map((r) => ({ record: r, odds: oddsForRecord(r) }))
+    .filter((x) => x.odds !== null);
+  const staked = priced.length;
   if (!staked) return { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote de clôture disponible' };
-  const profit = rows.reduce(
-    (acc, r) => acc + (r.outcome === r.favoriteLabel ? r.closingOdds - 1 : -1),
+  const profit = priced.reduce(
+    (acc, { record, odds }) => acc + (record.outcome === record.favoriteLabel ? odds - 1 : -1),
     0
   );
+  const fromClosing = priced.filter(({ record }) => Number.isFinite(record.closingOdds) && record.closingOdds > 1).length;
   return {
     staked,
     profitUnits: round(profit),
     roiPct: round((profit / staked) * 100),
     avertissement:
-      'ROI indicatif uniquement : calculé sur les cotes de clôture, pas sur une cote réellement obtenue au moment du pari.',
+      'ROI indicatif uniquement : calculé sur les cotes de clôture, à défaut sur la cote enregistrée lors de la collecte du match, pas sur une cote réellement obtenue au moment du pari.',
+    bases: { cloture: fromClosing, enregistree: staked - fromClosing },
     version: configurationVersion(o),
   };
 }

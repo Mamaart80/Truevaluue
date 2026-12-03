@@ -1,11 +1,11 @@
-# Laboratoire v2 — Flashscore comme source unique
+# Observatoire des marchés — Flashscore comme source unique
 
-Le Lab v2 n'utilise **que Flashscore** (feed des matchs + GraphQL de cotes).
+L’Observatoire n'utilise **que Flashscore** (feed des matchs + GraphQL de cotes).
 API-Football et TheRundown ne sont plus configurés ni collectés : les variables
 `API_FOOTBALL_*` et `THERUNDOWN_*` ont été retirées, la route
-`/api/lab/v2/collect` reste supprimée et la collecte TheRundown a été remplacée
-par `/api/lab/v2/collect-flashscore`. Arbworld/Polymarket/ESPN restent en place
-pour les écarts et les alertes du site principal, pas pour le Lab.
+`/api/observatoire/collect` reste supprimée et la collecte TheRundown a été remplacée
+par `/api/observatoire/collect-flashscore`. Arbworld/Polymarket/ESPN restent en place
+pour les écarts et les alertes du site principal, pas pour l’Observatoire.
 
 L'apport par rapport à TheRundown : **le BTTS est enfin disponible**, sur
 `FULL_TIME`, en plus du 1X2, du résultat mi-temps et de l'Over/Under 1,5 / 2,5 /
@@ -18,8 +18,8 @@ bookmakers le permettent.
 |---|---|---|
 | Data Hub | `src/flashscore.js` | Feed de la date (`x-fsign`), cotes par match (GraphQL `_hash=oce`), agrégation des bookmakers en une cote par issue, score mi-temps, throttling et disjoncteur anti-ban. |
 | Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
-| API | `server.js` (`/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
-| UI | `site/modules/views/labV2.js` | Onglet « Lab v2 » avec 9 vues reliées, recherche locale et fiches détail. |
+| API | `server.js` (`/api/observatoire/*`, alias historique `/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
+| UI | `site/modules/views/labV2.js` | Onglet « Observatoire » avec 9 vues reliées, recherche locale et fiches détail. |
 
 Le stockage persistant ajoute deux fichiers dans Cloudflare KV :
 `lab-observations.json` et `lab-meta.json`, écrits en JSON compact. Chaque
@@ -40,12 +40,12 @@ L'UI est un tableau de bord navigable, pas une suite d'écrans isolés :
 - la recherche locale filtre la liste affichée sans recharger les données, et les filtres restent actifs pendant la navigation ;
 - le comparateur gère une sélection de 6 codes max avec retrait individuel.
 
-Les réponses `/api/lab/v2/convergences`, `contradictions` et `movements`
+Les réponses `/api/observatoire/convergences`, `contradictions` et `movements`
 exposent `code` pour permettre ce lien vers la configuration correspondante.
 
 ### Vue « Matchs »
 
-`GET /api/lab/v2/matches` expose une liste **compacte** des matchs enregistrés :
+`GET /api/observatoire/matches` expose une liste **compacte** des matchs enregistrés :
 date, compétition, équipes, score final et score mi-temps (ou `null` tant que le
 match n'est pas terminé), favori 1X2, signature, nombre de marchés et statut de
 vérification du résultat (`verified` : `true` / `false` / `null`). Les filtres
@@ -96,7 +96,7 @@ stored` : c'est le point de fragilité principal.
 
 ### Marchés collectés
 
-| Marché Lab | Source Flashscore |
+| Marché Observatoire | Source Flashscore |
 |---|---|
 | `1x2` | `HOME_DRAW_AWAY` / `FULL_TIME` |
 | `half-time` | `HOME_DRAW_AWAY` / `FIRST_HALF` |
@@ -106,7 +106,7 @@ stored` : c'est le point de fragilité principal.
 | `over-under-3-5` | `OVER_UNDER` / `FULL_TIME`, ligne 3,5 |
 
 Un match n'est retenu que si **les six marchés ci-dessus** sont tous présents
-après agrégation : le Lab ne stocke pas de signature partielle. Les autres
+après agrégation : l’Observatoire ne stocke pas de signature partielle. Les autres
 matchs sont comptés dans `ignores` dans le rapport de collecte.
 
 Flashscore publie aussi double chance, draw no bet, handicaps asiatique et
@@ -136,7 +136,7 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
   `half-time` reste alors sans résultat, sans invention.
 - **Source unique** : le score Flashscore fait foi pour l'affichage et pour
   toutes les métriques (taux, Brier, log-loss, ROI). Aucun appel à ESPN ou
-  SportScore n'est effectué pour le Lab v2. `results.resultVerified` ne reflète
+  SportScore n'est effectué pour l’Observatoire. `results.resultVerified` ne reflète
   que le contrôle interne Flashscore (cohérence feed / somme des périodes) et
   ne conditionne ni l'affichage du résultat ni les performances.
 - La collecte est idempotente par `(fixtureId, date)` : relancer la même date
@@ -157,7 +157,7 @@ C'est le point le plus sensible : Flashscore n'est pas une API publique.
   journée, au lieu d'un bloc de plusieurs centaines d'appels.
 - **Aucun plafond de compétitions ni de matchs** : tous les matchs à venir ou
   terminés du feed sont tentés. Un match à venir coûte 1 appel (cotes), un match
-  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent les six marchés Lab sont
+  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent les six marchés Observatoire sont
   stockés.
 - **Durée** : une journée complète peut représenter plusieurs centaines de
   matchs. Découpée en lots d'environ 20 matchs, elle s'étale sur la journée au
@@ -173,7 +173,7 @@ C'est le point le plus sensible : Flashscore n'est pas une API publique.
 - **Verrou d'exécution** : le cron et la route admin ne peuvent pas lancer deux
   collectes en parallèle.
 - **Journal** : `source.calls`, `source.lastStatus`, `source.blockedUntil` sont
-  exposés par `/api/lab/v2/overview` et par les rapports de collecte.
+  exposés par `/api/observatoire/overview` et par les rapports de collecte.
 
 ## Collecte automatique et rattrapage
 
@@ -203,7 +203,7 @@ répondu ; une collecte manuelle du jour courant ne la retire jamais de la file.
 
 ```bash
 # 1. Se connecter comme admin (POST /api/auth/admin/login avec le passcode)
-# 2. POST /api/lab/v2/collect-flashscore  Authorization: Bearer <token>
+# 2. POST /api/observatoire/collect-flashscore  Authorization: Bearer <token>
 #    {"date":"2026-11-29"}
 ```
 
@@ -232,8 +232,14 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
   « échantillon insuffisant » ; entre 20 et 100, « fiabilité faible ».
 - Les comparaisons de ligues utilisent une correction FDR et le nombre de tests
   explorés est affiché.
-- Le ROI est indicatif uniquement (cotes de clôture, pas de cote réellement
-  obtenue).
+- Le ROI est indicatif uniquement (pas de cote réellement obtenue). Il utilise
+  la cote de clôture ; à défaut, la cote enregistrée dès la collecte du match
+  (`consensusOdds`, puis `odds[0]` ou `rawPct` pour les anciennes observations).
+  Le seuil d'affichage (10) porte sur le nombre de paris cotés `staked`, pas sur
+  le nombre de matchs : un match couvre jusqu'à six marchés.
+- Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
+  « Moins de 2,5 buts »). La clé de marché (`over-under-2-5`) reste stable pour
+  les filtres et les suivis.
 - Une journée complète peut durer 20–40 min : la collecte est assemblée en
   mémoire et persistée à la fin. Un redémarrage du process pendant ce temps perd
   le travail en cours ; la date n'est pas marquée collectée et sera reprise.

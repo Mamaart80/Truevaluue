@@ -2,6 +2,14 @@
 
 Fichier de suivi : chaque changement fait sur la maquette est noté ici, avec les fichiers du dépôt à mettre à jour. Statut : ⏳ à reporter dans le code · ✅ reporté.
 
+## 3 décembre 2026 — « Lab v2 » devient « Observatoire »
+
+✅ Reporté. Le nom provisoire est remplacé par **Observatoire** (long : « Observatoire des marchés ») dans la navigation, les fiches, les traductions et la documentation (`docs/OBSERVATOIRE.md`). Les routes `/api/lab/v2/*` restent servies ; `/api/observatoire/*` est le nouveau préfixe canonique et l'ancien est conservé comme alias.
+
+- **ROI** : le seuil de 10 s'applique désormais aux paris cotés (`staked`) et non au nombre de matchs (un match couvre jusqu'à six marchés). À défaut de cote de clôture, le ROI utilise la cote enregistrée lors de la collecte, conservée explicitement sur l'observation.
+- **Marchés de buts** : les libellés précisent le favori (« Plus de 2,5 buts » / « Moins de 2,5 buts ») et les profils G1–G4 sont développés en clair dans les fiches.
+- **Navigation** : nouvel onglet « Matchs » avec filtres ligue / statut / date, ligne détaillée (score, mi-temps, favori, signature, marchés, vérification) et liste des matchs dans chaque fiche de ligue.
+
 - **Maquette de référence** : https://claude.ai/artifact/8nvyfLMwRGhzZBjarmXSqF (fichier `truevalue-ui.html`)
 - **Dépôt** : https://github.com/Mamaart80/Truevaluue (branche `main`)
 - **Inspiration** : captures de l'app Walt (Wallet) sur Telegram

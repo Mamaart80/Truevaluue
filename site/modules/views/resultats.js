@@ -66,7 +66,7 @@ export function renderResultats() {
   return `${state.error?.rs ? `<div class="bn down" role="alert">${esc(state.error.rs)}</div>` : ''}
   <div class="chips lgc"><span class="mu" style="align-self:center">Trier :</span>${[['d', 'Date'], ['l', 'Ligue'], ['m', 'Marché'], ['s', 'Signal']].map((x) => `<button type="button" data-rg="${x[0]}" class="${gb === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
   <div class="chips lgc">${[['all', 'Tous'], ['live', `Direct · ${liveCount}`], ['fw', '♥ Suivis']].map((x) => `<button type="button" data-rf="${x[0]}" class="${rf === x[0] ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
-  ${body}<p class="foot">Scores : ESPN, à défaut la source de données du Lab v2.</p>`;
+  ${body}<p class="foot">Scores : ESPN, à défaut la source de données de l’Observatoire.</p>`;
 }
 
 export function renderResultDetail(m) {

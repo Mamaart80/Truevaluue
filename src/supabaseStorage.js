@@ -22,6 +22,8 @@ export const SUPABASE_FILES = Object.freeze([
   'signal_history.json',
   'store-meta.json',
   'gap_snapshots.json',
+  // Dernier jeu de données /api/v2 : évite une collecte réseau au cold start.
+  'api-snapshot.json',
 ]);
 
 export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {

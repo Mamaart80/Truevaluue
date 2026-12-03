@@ -26,8 +26,8 @@ Un seul modèle : la table `app_state` (`key text PRIMARY KEY`, `value jsonb`, `
 | `signal_history.json` | historique des signaux |
 | `store-meta.json` | réglages, abonnements, heartbeats des sources |
 | `gap_snapshots.json` | points historiques des écarts |
-| `lab-observations.json` | observations Lab v2 (Flashscore) |
-| `lab-meta.json` | curseurs et état de collecte Lab v2 |
+| `lab-observations.json` | observations Observatoire (Flashscore) |
+| `lab-meta.json` | curseurs et état de collecte Observatoire |
 
 Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS est activée sans politique anon/authenticated : aucune clé publique ne peut lire ou écrire ces données. La clé anon n'est pas utilisée par le projet.
 
@@ -51,7 +51,7 @@ Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS
 - `CRON_SECRET` — secret partagé avec le Worker.
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` — base de données.
 - Optionnels : `SPORTSCORE_API_KEY`, `SCRAPER_CONTACT`.
-- Lab v2 : `FLASHSCORE_ENABLED`, `FLASHSCORE_GEO`, `FLASHSCORE_DELAY_MS`, `LAB_BACKFILL_DAYS`, `LAB_BATCH_SIZE`.
+- Observatoire : `FLASHSCORE_ENABLED`, `FLASHSCORE_GEO`, `FLASHSCORE_DELAY_MS`, `LAB_BACKFILL_DAYS`, `LAB_BATCH_SIZE`.
 
 `PAYMENTS_ENABLED=0` reste la valeur par défaut. `SHOW_PM_LINKS` doit être validé par le propriétaire.
 

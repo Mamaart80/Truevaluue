@@ -74,7 +74,7 @@ try {
   }
   await page.locator('[data-t="lab"]').click();
   await page.locator('[data-seg="cfg"]').waitFor();
-  await axe(page, 'Lab v2');
+  await axe(page, 'Observatoire');
   await page.locator('[data-seg="mk"]').click();
   await page.locator('[data-seg="lg"]').click();
   await page.waitForTimeout(150);

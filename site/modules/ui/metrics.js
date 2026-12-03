@@ -1,4 +1,4 @@
-// Échelles et couleurs partagées entre l'Écarts, le Bilan et le Lab v2.
+// Échelles et couleurs partagées entre l'Écarts, le Bilan et l'Observatoire.
 
 import { NBSP, f1 } from './format.js';
 
@@ -29,7 +29,9 @@ export const ro = (x) => (isN(x) ? `${x > 0 ? '+' : ''}${f1(x)}${NBSP}%` : '—'
 // Un ROI sur moins de 10 signaux/paris cotés est trop instable pour être affiché.
 export const MIN_ROI_STAKED = 10;
 export const roiFrom = (o, min = MIN_ROI_STAKED, signals = null) => {
-  const count = signals ?? o?.n;
+  // `staked` compte les paris cotés (un match = plusieurs marchés) ; `n` est un
+  // simple effectif d'observations et ne doit primer que si `staked` est absent.
+  const count = signals ?? o?.staked ?? o?.n;
   return (count != null && +count < min) || !isN(o?.staked) || +o.staked < min || !isN(o?.roiPct)
     ? null
     : +o.roiPct;

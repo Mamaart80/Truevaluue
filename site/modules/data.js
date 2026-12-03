@@ -46,6 +46,26 @@ export const MARKET_LABELS = Object.freeze({
 export const marketLabel = (key) =>
   MARKET_LABELS[String(key || '').toLowerCase()] || txt(key) || 'Marché';
 
+// Un marché de buts couvre les deux sens : le libellé doit dire lequel est
+// favorisé. La clé (`k`) reste stable pour les filtres et les suivis, seul le
+// libellé affiché (`dl`) devient précis.
+export function goalMarketLabel(key, favorite = null) {
+  const parts = /^over-under-(\d)-(\d)$/.exec(String(key || ''));
+  if (!parts || (favorite !== 'Over' && favorite !== 'Under')) return marketLabel(key);
+  const direction = favorite === 'Over' ? 'Plus de' : 'Moins de';
+  return `${direction} ${parts[1]},${parts[2]} buts`;
+}
+
+export const GOALS_PROFILE_LABELS = Object.freeze({
+  G1: 'Moins de 1,5 · Moins de 2,5 · Moins de 3,5 buts',
+  G2: 'Plus de 1,5 · Moins de 2,5 · Moins de 3,5 buts',
+  G3: 'Plus de 1,5 · Plus de 2,5 · Moins de 3,5 buts',
+  G4: 'Plus de 1,5 · Plus de 2,5 · Plus de 3,5 buts',
+});
+export const goalsProfileLabel = (code) => GOALS_PROFILE_LABELS[String(code || '').trim()] || txt(code);
+
+export const BLOCK_LABELS = Object.freeze(['Résultat', 'BTTS', 'Mi-temps', 'Profil de buts']);
+
 const KNOWN_LEAGUES = Object.freeze({
   ligue1: ['#2f6bd6', 'L1'],
   premierleague: ['#8e44ad', 'PL'],
@@ -184,7 +204,7 @@ export async function loadBilan(periode = '30', force = false) {
       n: null,
       sc: txt(r.score) || '—',
       res: RESULT_LABEL[r.resultat] || null,
-      src: 'Lab v2',
+      src: 'Observatoire',
     };
   });
   const ok = F.filter((m) => m.res === 'c').length;
@@ -234,7 +254,7 @@ export async function loadResultats(force = false) {
       st: r.st === 'live' ? 'live' : 'ft',
       sc: txt(r.sc) || '—',
       res: ['c', 'i', 'r'].includes(r.res) ? r.res : null,
-      src: txt(r.src) || 'Lab v2',
+      src: txt(r.src) || 'Observatoire',
       min: txt(r.min) || null,
       d: Number.isFinite(at) ? at : 0,
       t: r.date ? new Date(r.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : '—',
@@ -259,6 +279,22 @@ export function outcomeOf(score) {
   return h > a ? '1' : a > h ? '2' : 'N';
 }
 
+// Le nul est « X » côté favori Lab et « N » côté score : on unifie les deux.
+const normDraw = (x) => (x === 'N' || x === 'X' ? 'X' : x);
+
+/**
+ * Un match « confirmé » si le favori 1X2 correspond à l'issue réelle.
+ * Renvoie `null` si le score ou le favori manque, ou si le favori n'est pas 1/X/2.
+ */
+export function matchHit(favorite, score) {
+  if (!score || !favorite) return null;
+  const outcome = outcomeOf(score);
+  if (!outcome) return null;
+  const fav = normDraw(String(favorite).toUpperCase());
+  if (!['1', 'X', '2'].includes(fav)) return null;
+  return normDraw(outcome) === fav;
+}
+
 export async function loadLab(force = false) {
   if (!force && state.cache.lab) return state.cache.lab;
   const [cfgRes, perfRes, matchRes] = await Promise.all([
@@ -267,7 +303,10 @@ export async function loadLab(force = false) {
     api.labMatches({ limit: 500, source: 'flashscore' }),
   ]);
   const matchesRaw = Array.isArray(matchRes?.matchs) ? matchRes.matchs : [];
-  const names = [...new Set(matchesRaw.map((m) => txt(m.league)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+  // La liste de ligues vient de l'API : une ligue sans match dans la page
+  // courante ne doit pas disparaître de la navigation.
+  const names = [...new Set([...(Array.isArray(matchRes?.leagues) ? matchRes.leagues : []), ...matchesRaw.map((m) => m.league)].map(txt).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'fr'));
   const LG = names.map((name) => {
     const info = lgInfo(name);
     return [name, info.col, [], info.short];
@@ -275,7 +314,9 @@ export async function loadLab(force = false) {
   const lgIndex = new Map(LG.map((l, i) => [l[0], i]));
   const perMarket = perfRes?.par_marche || {};
   const perLeague = perfRes?.par_ligue || {};
-  const roiGlobal = num(perfRes?.roi_indicatif?.roiPct);
+  // Le seuil s'applique au nombre de paris cotés (`staked`), pas au nombre de
+  // matchs : un match couvre jusqu'à six marchés.
+  const roiGlobal = roiFrom(perfRes?.roi_indicatif, MIN_ROI_STAKED);
   const mkKeys = Object.keys(perMarket);
   const MK = (mkKeys.length ? mkKeys : ['1x2', 'btts', 'half-time', 'over-under-2-5']).map(marketLabel);
   const MKA = [...mkKeys]
@@ -288,7 +329,9 @@ export async function loadLab(force = false) {
         t: num(m.taux),
         br: num(m.brier),
         // ROI du marché, pas le ROI global recopié partout.
-        roi: roiFrom(m.roi_indicatif, MIN_ROI_STAKED, m.n),
+        roi: roiFrom(m.roi_indicatif, MIN_ROI_STAKED),
+        dl: goalMarketLabel(k, m.favorite),
+        favorite: txt(m.favorite) || null,
       };
     })
     .filter((m) => m.n > 0)
@@ -300,8 +343,7 @@ export async function loadLab(force = false) {
     const played = Boolean(m.score);
     const favorite = txt(m.favori?.label);
     const prob = num(m.favori?.probPct);
-    const outcome = played ? outcomeOf(m.score) : null;
-    const hit = played && favorite && ['1', 'N', '2'].includes(favorite.toUpperCase()) ? outcome === favorite.toUpperCase() : null;
+    const hit = played ? matchHit(favorite, m.score) : null;
     return {
       d: Date.parse(`${txt(m.date)}T00:00:00Z`) || 0,
       tm: txt(m.date).slice(5),
@@ -314,6 +356,13 @@ export async function loadLab(force = false) {
       up: !played,
       res: played && hit != null ? (hit ? 'c' : 'i') : null,
       sc: txt(m.score) || null,
+      ht: txt(m.miTemps) || null,
+      ver: m.verified ?? null,
+      complet: Boolean(m.complet),
+      intensity: txt(m.intensity) || null,
+      marches: num(m.marches),
+      fav: txt(m.favori?.label) || null,
+      src: txt(m.source) || 'flashscore',
       k: 'Résultat',
       cc: txt(m.signature) || '—',
       fixtureId: txt(m.fixtureId),
@@ -351,7 +400,7 @@ export async function loadLab(force = false) {
         n: num(c.n) ?? own.length,
         t: s.t ?? num(c.taux),
         br: s.br,
-        roi: roiFrom(c.roi_indicatif, MIN_ROI_STAKED, c.n),
+        roi: roiFrom(c.roi_indicatif, MIN_ROI_STAKED),
         roiLigue: c.roi_par_ligue || {},
         // Statistiques de CE marché dans CETTE configuration, pas les
         // métriques globales du marché.
@@ -364,7 +413,8 @@ export async function loadLab(force = false) {
             n: num(d.n) ?? 0,
             t: num(d.taux),
             br: num(d.brier),
-            roi: roiFrom(d.roi_indicatif, MIN_ROI_STAKED, d.n),
+            roi: roiFrom(d.roi_indicatif, MIN_ROI_STAKED),
+            dl: goalMarketLabel(m.key, d.favorite),
           };
         }).filter(Boolean),
         joues: s.n,
@@ -382,10 +432,10 @@ export async function loadLab(force = false) {
       col: l[1],
       short: l[3],
       ...s,
-      roi: roiFrom(perLeague[l[0]]?.roi_indicatif, MIN_ROI_STAKED, s.n),
+      roi: roiFrom(perLeague[l[0]]?.roi_indicatif, MIN_ROI_STAKED),
       matchs: own,
     };
-  }).filter((l) => l.n > 0);
+  });
 
   state.cache.lab = {
     CF,

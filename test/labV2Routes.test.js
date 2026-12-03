@@ -800,3 +800,90 @@ test('Lab v2 : /matches filtres date/ligue, tri asc et pagination défensive', a
     sources.labStore.observations = rows;
   });
 });
+
+test('Lab v2 : /patterns place les q-values nulles en dernier, pas en tête', async () => {
+  const rows = [];
+  // Beaucoup de matchs pour qu'une config atteigne le seuil et produise une p mensurable.
+  for (let i = 0; i < 200; i += 1) {
+    rows.push(observation(i, { fixtureId: `p-${i}`, date: '2026-11-20', results: { homeScore: 1, awayScore: 0, homeHt: null, awayHt: null }, signature: { code: 'SIG-STRONG', complet: true, coherent: true, flags: {}, version: 'v' } }));
+  }
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/patterns');
+    assert.equal(r.status, 200);
+    const valued = r.body.motifs.filter((m) => m.qValue != null);
+    // toutes les entrées à qValue null sont après toutes les entrées valuées
+    const firstNull = r.body.motifs.findIndex((m) => m.qValue == null);
+    const lastValued = r.body.motifs.map((m) => m.qValue != null).lastIndexOf(true);
+    assert.ok(valued.length === 0 || firstNull === -1 || firstNull > lastValued, 'nulls last');
+    assert.ok(r.body.motifs.every((m) => (m.qValue == null ? m.significant === false : true)));
+  }, (sources) => { sources.labStore.observations = rows; });
+});
+
+test('Lab v2 : /matches?source=X filtre sur la source demandée, source=all tout inclure', async () => {
+  await withApp(async (base) => {
+    const def = await get(base, '/api/lab/v2/matches');
+    assert.equal(def.body.total, 1, 'par défaut : flashscore seulement');
+    const other = await get(base, '/api/lab/v2/matches?source=therundown');
+    assert.equal(other.body.total, 1, 'source=X filtre sur X');
+    assert.equal(other.body.matchs[0].source, 'therundown');
+    const all = await get(base, '/api/lab/v2/matches?source=all');
+    assert.equal(all.body.total, 2);
+  }, (sources) => {
+    sources.labStore.observations = [
+      observation(0, { fixtureId: 'a', source: 'flashscore' }),
+      observation(1, { fixtureId: 'b', source: 'therundown', signature: null }),
+    ];
+  });
+});
+
+test('Observatoire : /api/observatoire sert les mêmes données que l’alias historique /api/lab/v2', async () => {
+  await withApp(async (base) => {
+    const old = await get(base, '/api/lab/v2/overview');
+    const renamed = await get(base, '/api/observatoire/overview');
+    assert.equal(renamed.status, 200);
+    assert.deepEqual(renamed.body, old.body);
+    const perf = await get(base, '/api/observatoire/performance');
+    assert.equal(perf.status, 200);
+    assert.ok(perf.body.roi_indicatif.staked >= 1);
+  });
+});
+
+test('Observatoire : ROI calculé sur les paris cotés, avec repli sur la cote enregistrée', async () => {
+  await withApp(async (base) => {
+    const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
+    const c = cfg.body.configurations.find((x) => x.code === '1 | Oui | ? | G2');
+    assert.equal(c.roi_indicatif.staked, 6, '2 observations × 3 marchés, pas 2 matchs');
+    assert.ok(c.roi_indicatif.roiPct != null);
+    assert.equal(c.roi_par_ligue['Ligue A'].staked, 6);
+
+    const noClosing = await get(base, '/api/observatoire/configurations?minN=1');
+    const fallback = noClosing.body.configurations.find((x) => x.code === 'SANS-CLOTURE');
+    // rawPct = 100 / 2 : la cote enregistrée répare l'absence de cote de clôture.
+    assert.equal(fallback.roi_indicatif.staked, 2);
+    assert.equal(fallback.roi_indicatif.roiPct, 100);
+    assert.equal(fallback.roi_indicatif.bases.enregistree, 2);
+  }, (sources) => {
+    const saved = [0, 1].map((i) => observation(i, {
+      fixtureId: `saved-${i}`,
+      signature: { code: 'SANS-CLOTURE', complet: false, coherent: true, flags: {}, version: 'v' },
+      markets: { '1x2': [{ label: '1', probPct: 60, rawPct: 50 }] },
+    }));
+    sources.labStore.observations = [...sources.labStore.observations, ...saved];
+  });
+});
+
+test('Lab v2 : /compare prend le match le plus récent (date), pas le dernier inséré', async () => {
+  await withApp(async (base) => {
+    const r = await get(base, `/api/lab/v2/compare?codes=${encodeURIComponent('1 | Oui | ? | G2')}`);
+    assert.equal(r.status, 200);
+    const item = r.body.comparaison.find((c) => c.code === '1 | Oui | ? | G2');
+    assert.equal(item.signature.version, 'recent', 'signature du match au date le plus récent');
+    assert.equal(item.favori, '1');
+  }, (sources) => {
+    // inséré dans le désordre : l'ancien passe après le récent
+    sources.labStore.observations = [
+      observation(0, { fixtureId: 'new', date: '2026-11-25', signature: { code: '1 | Oui | ? | G2', complet: true, coherent: true, flags: {}, version: 'recent' }, markets: { '1x2': [{ label: '1', probPct: 70, odds: [1.4], consensusOdds: 1.4, bookmaker: 'B' }] } }),
+      observation(1, { fixtureId: 'old', date: '2026-11-10', signature: { code: '1 | Oui | ? | G2', complet: true, coherent: true, flags: {}, version: 'old' }, markets: { '1x2': [{ label: '1', probPct: 60, odds: [1.7], consensusOdds: 1.7, bookmaker: 'B' }] } }),
+    ];
+  });
+});

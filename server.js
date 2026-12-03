@@ -43,8 +43,15 @@ import {
 import { CalibrationStore } from './src/calibration.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
 import { buildComparison } from './src/compare.js';
-import { buildConfigurations, buildSignals, SIGNAL_PRESETS } from './src/configurations.js';
+import {
+  buildConfigurations,
+  buildConfigurationsFromData,
+  buildSignals,
+  buildSignalsFromData,
+  SIGNAL_PRESETS,
+} from './src/configurations.js';
 import { loadConfig } from './src/config.js';
+import { createLiveData } from './src/liveData.js';
 import { enrich, fixtureKey, normalizeTeam, parseKickoff, round2 } from './src/enrich.js';
 import {
   DEFAULT_LEAGUES,
@@ -179,7 +186,8 @@ function sendJson(req, res, status, payload) {
 
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   if (body.length >= GZIP_JSON_MIN_BYTES && acceptsGzip(req)) {
-    const zipped = zlib.gzipSync(body, { level: 6 });
+    // Niveau 1 : compression quasi identique, beaucoup moins de CPU par requête.
+    const zipped = zlib.gzipSync(body, { level: 1 });
     res.setHeader('Content-Encoding', 'gzip');
     res.status(status).send(zipped);
     return;
@@ -291,6 +299,8 @@ export function createApp(sourcesOrCfg = null) {
   // Empêche deux collectes simultanées (cron + route admin) : le débit est
   // volontairement faible pour ne pas faire bannir l'IP par Flashscore.
   let labRunInProgress = false;
+  // Nombre maximal de snapshots conservés par côté et par match (voir collectLabDate).
+  const MAX_SNAPSHOTS_PER_SIDE = 50;
   sources.lab = sources.lab || {
     flashscore: createFlashscoreClient({ cfg }),
     options: labOptions,
@@ -304,14 +314,60 @@ export function createApp(sourcesOrCfg = null) {
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
 
+  // Collecte live partagée : une seule acquisition par fenêtre pour toutes les
+  // routes v2, avec reprise immédiate sur instantané disque au démarrage.
+  const liveData =
+    sources.liveData ||
+    createLiveData({
+      scraper,
+      polymarket,
+      maxPmLookup: 28,
+      ttlMs: Number(cfg.apiCacheTtlSecs) > 0 ? Number(cfg.apiCacheTtlSecs) * 1000 : 30_000,
+      staleMaxMs: Number(cfg.apiCacheStaleMaxSecs) > 0 ? Number(cfg.apiCacheStaleMaxSecs) * 1000 : 30 * 60_000,
+      snapshotPath: path.join(path.dirname(calibration.filePath), 'api-snapshot.json'),
+    });
+  sources.liveData = liveData;
+
+  // Signaux et configurations sont deux vues du même jeu de données : on ne
+  // le collecte qu'une fois, puis on dérive les deux moteurs (routes v2 + alertes).
+  async function derivedV2Data() {
+    const { fixtures, quotesByKey, warnings } = await liveData.getDataset();
+    return {
+      signals: buildSignalsFromData(fixtures, quotesByKey, { warnings }),
+      configurations: buildConfigurationsFromData(fixtures, quotesByKey, { warnings }),
+    };
+  }
+
+  // Cache de réponses propre à cette instance : plusieurs onglets/clients
+  // partagent le même travail sans contaminer une autre application de test.
+  const v2ResponseCache = new Map();
+  const v2ResponseInflight = new Map();
+  async function cachedV2(key, ttlMs, build) {
+    const hit = v2ResponseCache.get(key);
+    if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+    if (v2ResponseInflight.has(key)) return v2ResponseInflight.get(key);
+    const task = (async () => {
+      const value = await build();
+      if (v2ResponseCache.size >= 200) {
+        const oldest = v2ResponseCache.keys().next().value;
+        if (oldest !== undefined) v2ResponseCache.delete(oldest);
+      }
+      v2ResponseCache.set(key, { at: Date.now(), value });
+      return value;
+    })();
+    v2ResponseInflight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      v2ResponseInflight.delete(key);
+    }
+  }
+
   // Déclenchement des alertes après chaque synchronisation (5.1), sans jamais
   // exposer de promesse de gain. Sans bot token ou sans abonné, aucun appel réseau.
   const runAlertTick = async () => {
     try {
-      const [signals, configurations] = await Promise.all([
-        buildSignals({ scraper, polymarket, force: false, maxPmLookup: 28 }),
-        buildConfigurations({ scraper, polymarket, force: false, maxPmLookup: 28 }),
-      ]);
+      const { signals, configurations } = await derivedV2Data();
       const ecarts = buildEcarts({
         signals,
         configurations,
@@ -357,6 +413,13 @@ export function createApp(sourcesOrCfg = null) {
     }
     if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
     const alertes = await runAlertTick();
+    // Le cron alimente aussi le cache des routes v2 : la prochaine requête
+    // utilisateur est servie depuis ce jeu de données sans attendre le réseau.
+    try {
+      await sources.liveData?.refresh();
+    } catch (err) {
+      console.warn('Rafraîchissement cache API impossible :', err?.message || err);
+    }
     const stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
     return {
       recorded,
@@ -399,17 +462,32 @@ export function createApp(sourcesOrCfg = null) {
   // Le webhook Telegram est exclu : ce sont des updates poussés par Telegram,
   // pas des appels clients, et un 429 provoquerait des réessais inutiles.
   app.use(
-    ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/calibration/sync', '/api/cron/sync'],
+    ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/calibration/sync', '/api/cron/sync'],
     sensitiveLimiter
   );
 
   // Les routes /api/* historiques restent intactes mais sont marquées dépréciées (§2.7).
   app.use('/api', (req, res, next) => {
     const sub = req.path || '';
-    if (!sub.startsWith('/v2/') && !sub.startsWith('/auth/') && !sub.startsWith('/billing/')) {
+    if (
+      !sub.startsWith('/v2/') &&
+      !sub.startsWith('/observatoire/') &&
+      !sub.startsWith('/auth/') &&
+      !sub.startsWith('/billing/')
+    ) {
       res.setHeader('Deprecation', 'true');
       res.setHeader('Sunset', 'Wed, 31 Dec 2027 23:59:59 GMT');
       res.setHeader('Link', '</api/v2/ecarts>; rel="successor-version"');
+    }
+    return next();
+  });
+
+  // « Observatoire » est le nouveau nom de l'ancien Lab v2. Les routes
+  // historiques /api/lab/v2/* restent servies telles quelles ; on réécrit
+  // seulement les nouvelles vers le même gestionnaire, sans dupliquer de code.
+  app.use((req, _res, next) => {
+    if (req.url?.startsWith('/api/observatoire/')) {
+      req.url = req.url.replace('/api/observatoire/', '/api/lab/v2/');
     }
     return next();
   });
@@ -1331,26 +1409,23 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   /* ---- API v2 : surface publique, snake_case, aucune clé interne ---- */
-  const v2Configurations = () =>
-    buildConfigurations({ scraper, polymarket, force: false, maxPmLookup: 28 });
-  const v2Signals = () =>
-    buildSignals({ scraper, polymarket, force: false, maxPmLookup: 28 });
+  const v2CacheMs = Number(cfg.apiCacheTtlSecs) > 0 ? Number(cfg.apiCacheTtlSecs) * 1000 : 30_000;
+  const v2Configurations = async () => (await derivedV2Data()).configurations;
 
   app.get('/api/v2/ecarts', async (req, res) => {
     try {
-      const [signals, configurations] = await Promise.all([v2Signals(), v2Configurations()]);
-      return sendJson(
-        req,
-        res,
-        200,
-        buildEcarts({
+      const type = String(req.query?.type || 'all');
+      const payload = await cachedV2(`ecarts:${type}`, v2CacheMs, async () => {
+        const { signals, configurations } = await derivedV2Data();
+        return buildEcarts({
           signals,
           configurations,
-          type: String(req.query?.type || 'all'),
+          type,
           showPmLinks: cfg.showPmLinks !== false,
           heartbeats: calibration.getSourceHeartbeats?.(),
-        })
-      );
+        });
+      });
+      return sendJson(req, res, 200, payload);
     } catch (err) {
       console.error('Erreur /api/v2/ecarts:', err);
       return sendError(req, res, 502, 'Écarts momentanément indisponibles.');
@@ -1359,14 +1434,17 @@ export function createApp(sourcesOrCfg = null) {
 
   app.get('/api/v2/ecarts/:id', async (req, res) => {
     try {
-      const [signals, configurations] = await Promise.all([v2Signals(), v2Configurations()]);
-      const detail = buildEcartDetail({
-        id: req.params.id,
-        signals,
-        configurations,
-        gapStore,
-        showPmLinks: cfg.showPmLinks !== false,
-        heartbeats: calibration.getSourceHeartbeats?.(),
+      const id = req.params.id;
+      const detail = await cachedV2(`ecart:${id}`, v2CacheMs, async () => {
+        const { signals, configurations } = await derivedV2Data();
+        return buildEcartDetail({
+          id,
+          signals,
+          configurations,
+          gapStore,
+          showPmLinks: cfg.showPmLinks !== false,
+          heartbeats: calibration.getSourceHeartbeats?.(),
+        });
       });
       if (!detail) return sendError(req, res, 404, 'Écart introuvable.');
       return sendJson(req, res, 200, detail);
@@ -1378,8 +1456,12 @@ export function createApp(sourcesOrCfg = null) {
 
   app.get('/api/v2/matchs', async (req, res) => {
     try {
-      const configurations = await v2Configurations();
-      return sendJson(req, res, 200, buildMatchs({ configurations, q: req.query?.q || '' }));
+      const q = String(req.query?.q || '');
+      const payload = await cachedV2(`matchs:${q}`, v2CacheMs, async () => {
+        const configurations = await v2Configurations();
+        return buildMatchs({ configurations, q });
+      });
+      return sendJson(req, res, 200, payload);
     } catch (err) {
       console.error('Erreur /api/v2/matchs:', err);
       return sendError(req, res, 502, 'Matchs momentanément indisponibles.');
@@ -1409,83 +1491,96 @@ export function createApp(sourcesOrCfg = null) {
     return Number.isFinite(at) ? at : null;
   };
 
+  let resultatsRefreshing = null;
+  function refreshResultats() {
+    if (resultatsRefreshing) return resultatsRefreshing;
+    resultatsRefreshing = (async () => {
+      let events = [];
+      let espnError = null;
+      if (cfg.espnEnabled !== false) {
+        try {
+          const answer = await Promise.race([
+            espn.many(DEFAULT_LEAGUES, null, 4),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('ESPN : délai dépassé')), 5000)),
+          ]);
+          events = Array.isArray(answer?.events) ? answer.events : [];
+        } catch (err) {
+          espnError = err?.message || 'ESPN indisponible';
+          console.warn('Résultats ESPN indisponibles :', espnError);
+        }
+      }
+
+      const items = [];
+      const seenKeys = new Set();
+      for (const ev of events) {
+        if (ev.state !== MatchState.InProgress && ev.state !== MatchState.Finished) continue;
+        const live = ev.state === MatchState.InProgress;
+        const key = resultatsKey(ev.home_team, ev.away_team, ev.date);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        items.push({
+          id: `espn:${ev.id}`,
+          h: ev.home_team || null,
+          a: ev.away_team || null,
+          lg: ev.league_name || null,
+          st: live ? 'live' : 'ft',
+          sc: [ev.home_score, ev.away_score].every(Number.isFinite) ? `${ev.home_score}-${ev.away_score}` : null,
+          res: null, // le résultat du signal n'est pas fourni par ESPN
+          src: 'ESPN',
+          min: live ? ev.status_detail || null : null,
+          date: String(ev.date || '').slice(0, 10),
+          d: resultatDate(ev.date),
+        });
+      }
+
+      // Repli : observations Lab v2 (Flashscore). Le score Flashscore fait foi :
+      // aucun recoupement n'est requis pour afficher le résultat du signal.
+      for (const o of labStore.observations || []) {
+        const r = o.results || {};
+        if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
+        const key = resultatsKey(o.home, o.away, o.date);
+        if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
+        seenKeys.add(key);
+        const favorite = favoriteOf(o.markets?.['1x2'] || [])?.label || null;
+        const outcome = labOutcomeFor('1x2', r);
+        items.push({
+          id: `lab:${o.fixtureId || key}`,
+          h: o.home || null,
+          a: o.away || null,
+          lg: o.league || null,
+          st: 'ft',
+          sc: `${r.homeScore}-${r.awayScore}`,
+          res: favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
+          src: 'Lab v2',
+          min: null,
+          date: String(o.date || '').slice(0, 10),
+          d: resultatDate(o.date),
+        });
+      }
+
+      items.sort((x, y) => (y.st === 'live') - (x.st === 'live') || (y.d ?? 0) - (x.d ?? 0));
+      resultatsCache.at = Date.now();
+      resultatsCache.payload = {
+        ok: true,
+        resultats: items,
+        count: items.length,
+        sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
+        avertissement: 'Scores : ESPN, à défaut la source de données du Lab v2 (Flashscore).',
+      };
+      return resultatsCache.payload;
+    })().finally(() => {
+      resultatsRefreshing = null;
+    });
+    return resultatsRefreshing;
+  }
+
   app.get('/api/v2/resultats', async (req, res) => {
     try {
-      // Rafraîchissement court (30 s) : les matchs en direct doivent rester frais.
-      if (!resultatsCache.payload || Date.now() - resultatsCache.at > 30_000) {
-        let events = [];
-        let espnError = null;
-        if (cfg.espnEnabled !== false) {
-          try {
-            const answer = await Promise.race([
-              espn.many(DEFAULT_LEAGUES, null, 4),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('ESPN : délai dépassé')), 5000)),
-            ]);
-            events = Array.isArray(answer?.events) ? answer.events : [];
-          } catch (err) {
-            espnError = err?.message || 'ESPN indisponible';
-            console.warn('Résultats ESPN indisponibles :', espnError);
-          }
-        }
-
-        const items = [];
-        const seenKeys = new Set();
-        for (const ev of events) {
-          if (ev.state !== MatchState.InProgress && ev.state !== MatchState.Finished) continue;
-          const live = ev.state === MatchState.InProgress;
-          const key = resultatsKey(ev.home_team, ev.away_team, ev.date);
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
-          items.push({
-            id: `espn:${ev.id}`,
-            h: ev.home_team || null,
-            a: ev.away_team || null,
-            lg: ev.league_name || null,
-            st: live ? 'live' : 'ft',
-            sc: [ev.home_score, ev.away_score].every(Number.isFinite) ? `${ev.home_score}-${ev.away_score}` : null,
-            res: null, // le résultat du signal n'est pas fourni par ESPN
-            src: 'ESPN',
-            min: live ? ev.status_detail || null : null,
-            date: String(ev.date || '').slice(0, 10),
-            d: resultatDate(ev.date),
-          });
-        }
-
-        // Repli : observations Lab v2 (Flashscore). Le score Flashscore fait foi :
-        // aucun recoupement n'est requis pour afficher le résultat du signal.
-        for (const o of labStore.observations || []) {
-          const r = o.results || {};
-          if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
-          const key = resultatsKey(o.home, o.away, o.date);
-          if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
-          seenKeys.add(key);
-          const favorite = favoriteOf(o.markets?.['1x2'] || [])?.label || null;
-          const outcome = labOutcomeFor('1x2', r);
-          items.push({
-            id: `lab:${o.fixtureId || key}`,
-            h: o.home || null,
-            a: o.away || null,
-            lg: o.league || null,
-            st: 'ft',
-            sc: `${r.homeScore}-${r.awayScore}`,
-            res: favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
-            src: 'Lab v2',
-            min: null,
-            date: String(o.date || '').slice(0, 10),
-            d: resultatDate(o.date),
-          });
-        }
-
-        items.sort((x, y) => (y.st === 'live') - (x.st === 'live') || (y.d ?? 0) - (x.d ?? 0));
-        resultatsCache.at = Date.now();
-        resultatsCache.payload = {
-          ok: true,
-          resultats: items,
-          count: items.length,
-          sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
-          avertissement:
-            'Scores : ESPN, à défaut la source de données du Lab v2 (Flashscore).',
-        };
+      // Les matchs en direct restent frais (30 s) mais aucun utilisateur
+      // n'attend ESPN : on sert la dernière réponse pendant le rechargement.
+      if (!resultatsCache.payload) await refreshResultats();
+      else if (Date.now() - resultatsCache.at > 30_000) {
+        refreshResultats().catch((err) => console.warn('Rafraîchissement résultats impossible :', err?.message || err));
       }
       return sendJson(req, res, 200, resultatsCache.payload);
     } catch (err) {
@@ -1537,7 +1632,7 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, { ok: true, actif: false, desabonne: removed });
   });
 
-  /* ---- LABORATOIRE v2 (Phase 0/1, source API-Football complémentaire) ---- */
+  /* ---- OBSERVATOIRE DES MARCHÉS (ex-Lab v2, source Flashscore unique) ---- */
   const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
   const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
 
@@ -1558,6 +1653,18 @@ export function createApp(sourcesOrCfg = null) {
     return hs + as > line ? 'Over' : 'Under';
   };
 
+  // Les observations antérieures à la persistance de `consensusOdds` gardent
+  // le détail par bookmaker : la médiane se recalcule, plutôt que de prendre
+  // arbitrairement le premier prix du tableau.
+  const consensusFromBookmakers = (side) => {
+    const values = Object.values(side?.oddsByBookmaker || {})
+      .filter((v) => Number.isFinite(v) && v > 1)
+      .sort((a, b) => a - b);
+    if (!values.length) return null;
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  };
+
   const labRecords = (list = labStore.observations) => {
     const records = [];
     for (const obs of list || []) {
@@ -1567,6 +1674,19 @@ export function createApp(sourcesOrCfg = null) {
         const fav = favoriteOf(sides);
         const outcome = labOutcomeFor(market, obs?.results || {});
         if (!fav || outcome === null) continue;
+        // Cote enregistrée dès la collecte : conservée explicitement sur les
+        // nouvelles observations, reconstruite depuis `rawPct` (= 100/cote)
+        // pour les anciennes. Sert de repli quand la clôture manque.
+        const median = consensusFromBookmakers(fav);
+        const recordedOdds = Number.isFinite(fav.recordedOdds)
+          ? fav.recordedOdds
+          : Number.isFinite(median)
+          ? median
+          : Number.isFinite(fav.rawPct) && fav.rawPct > 0
+          ? 100 / fav.rawPct
+          : Number.isFinite(fav.openingOdds)
+          ? fav.openingOdds
+          : null;
         records.push({
           market,
           league: obs.league || '?',
@@ -1578,9 +1698,13 @@ export function createApp(sourcesOrCfg = null) {
           intensity: obs.intensity || null,
           closingOdds: Number.isFinite(fav.consensusOdds)
             ? fav.consensusOdds
+            : Number.isFinite(median)
+            ? median
             : Number.isFinite(fav.odds?.[0])
             ? fav.odds[0]
             : null,
+          recordedOdds,
+          rawPct: fav.rawPct ?? null,
         });
       }
     }
@@ -1605,14 +1729,26 @@ export function createApp(sourcesOrCfg = null) {
     const markets = {};
     for (const [key, sides] of Object.entries(odds.markets || {})) {
       const normalized = normalizeOdds(sides.map((s) => s.consensusOdds ?? s.odds?.[0]), options);
-      markets[key] = sides.map((s, i) => ({
-        label: s.label,
-        odds: s.odds,
-        probPct: normalized.values[i] ?? null,
-        rawPct: normalized.rawValues[i] ?? null,
-        bookmaker: s.bookmaker || null,
-        oddsByBookmaker: s.oddsByBookmaker || {},
-      }));
+      markets[key] = sides.map((s, i) => {
+        // Ces cotes réelles doivent survivre à la persistance : le ROI les lit
+        // et les snapshots d'ouverture en ont besoin.
+        const savedOdds = Number.isFinite(s.consensusOdds)
+          ? s.consensusOdds
+          : Number.isFinite(s.odds?.[0])
+          ? s.odds[0]
+          : null;
+        return {
+          label: s.label,
+          odds: s.odds,
+          consensusOdds: savedOdds,
+          openingOdds: Number.isFinite(s.openingOdds) ? s.openingOdds : null,
+          recordedOdds: savedOdds,
+          probPct: normalized.values[i] ?? null,
+          rawPct: normalized.rawValues[i] ?? null,
+          bookmaker: s.bookmaker || null,
+          oddsByBookmaker: s.oddsByBookmaker || {},
+        };
+      });
     }
     const blockFor = (key) => {
       const sides = markets[key] || [];
@@ -1787,6 +1923,28 @@ export function createApp(sourcesOrCfg = null) {
     // Index `fixtureId|date` : l'ancien `findIndex` relançait une comparaison
     // linéaire pour chaque observation, soit un coût quadratique à chaque lot.
     const mergedIndex = new Map(merged.map((obs, i) => [`${obs.fixtureId}|${obs.date}`, i]));
+    // Plafond par côté pour ne pas faire croître `snapshots` indéfiniment
+    // (fichier KV + `/api/lab/v2/movements`). On garde l'ouverture la plus
+    // ancienne + les N-1 relevés de clôture les plus récents.
+    const capSnapshots = (snapshots) => {
+      const byKey = new Map();
+      for (const s of snapshots || []) {
+        const k = `${s.market}|${s.side}`;
+        if (!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k).push(s);
+      }
+      const out = [];
+      for (const list of byKey.values()) {
+        list.sort(
+          (a, b) => (a.phase === 'opening' ? 0 : 1) - (b.phase === 'opening' ? 0 : 1) || String(a.at).localeCompare(String(b.at))
+        );
+        const openings = list.filter((s) => s.phase === 'opening').slice(0, 1);
+        const others = list.filter((s) => s.phase !== 'opening');
+        out.push(...openings, ...others.slice(-(MAX_SNAPSHOTS_PER_SIDE - openings.length)));
+      }
+      out.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      return out;
+    };
     for (const obs of built) {
       const key = `${obs.fixtureId}|${obs.date}`;
       const idx = mergedIndex.get(key);
@@ -1796,12 +1954,22 @@ export function createApp(sourcesOrCfg = null) {
         // trajectoire réelle au lieu d'un unique point écrasé.
         const snapshotKey = (s) => `${s.at}|${s.phase || 'close'}|${s.market}|${s.side}`;
         const seen = new Set((merged[idx].snapshots || []).map(snapshotKey));
-        obs.snapshots = [
+        obs.snapshots = capSnapshots([
           ...(merged[idx].snapshots || []),
           ...obs.snapshots.filter((s) => !seen.has(snapshotKey(s))),
-        ];
+        ]);
+        // La cote « enregistrée dès la collecte » reste celle du premier passage :
+        // un rafraîchissement de cotes ne doit pas réécrire cette référence.
+        for (const [market, sides] of Object.entries(obs.markets || {})) {
+          for (const side of sides) {
+            const previous = (merged[idx].markets?.[market] || []).find((s) => s.label === side.label);
+            if (previous && Number.isFinite(previous.recordedOdds)) side.recordedOdds = previous.recordedOdds;
+          }
+        }
+        obs.firstCapturedAt = merged[idx].firstCapturedAt || merged[idx].capturedAt || obs.capturedAt;
         merged[idx] = obs;
       } else {
+        obs.firstCapturedAt = obs.capturedAt;
         mergedIndex.set(key, merged.length);
         merged.push(obs);
       }
@@ -1839,7 +2007,8 @@ export function createApp(sourcesOrCfg = null) {
     // une collecte interrompue par un 403 reste à refaire. Le jour courant ne
     // sort jamais de la file : il est repris à chaque passage pour rafraîchir
     // les cotes et compléter les scores une fois les matchs terminés.
-    if (!report.blocked && complete && !cotesIndisponibles && date < today && !collectedDays.includes(date)) {
+    const markedCollected = !report.blocked && complete && !cotesIndisponibles && date < today && !collectedDays.includes(date);
+    if (markedCollected) {
       collectedDays.push(date);
       collectedDays.sort();
     }
@@ -1851,7 +2020,7 @@ export function createApp(sourcesOrCfg = null) {
         lastCollect:
           report.blocked || cotesIndisponibles
             ? labStore.meta?.lastCollect || null
-            : collectedDays.at(-1) || date,
+            : collectedDays.at(-1) || labStore.meta?.lastCollect || null,
         collectedDays,
         labProgress: progress,
         collectedFrom: 'flashscore',
@@ -2189,9 +2358,9 @@ export function createApp(sourcesOrCfg = null) {
     // Le taux de référence et son effectif doivent venir du MÊME ensemble :
     // précédemment le taux était calculé sur 1X2 seul mais le dénominateur
     // comptait les six marchés, ce qui divisait la variance par ~6 et
-    // fabriquait de la significativité.
+    // fabriquait de la significativité. `null` si pas assez de données : rien inventé.
     const base = records.filter((r) => r.market === '1x2');
-    const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? 50;
+    const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
     const byCode = new Map();
     for (const o of labStore.observations || []) {
       if (!o.signature?.code) continue;
@@ -2207,7 +2376,7 @@ export function createApp(sourcesOrCfg = null) {
       .map(([code, items]) => {
         const played = items.filter((o) => Number.isFinite(o.results?.homeScore));
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
-        const p = twoProportionPValue(hits, played.length, Math.round((globalRate / 100) * base.length), base.length);
+        const p = twoProportionPValue(hits, played.length, Math.round(((globalRate ?? 0) / 100) * base.length), base.length);
         return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
       });
     const fdr = fdrAdjust(candidates.map((c) => c.p));
@@ -2221,7 +2390,8 @@ export function createApp(sourcesOrCfg = null) {
       testsExplored: fdr.testsExplored,
       referenceTauxPct: globalRate,
       avertissement: 'Comparaisons multiples : correction FDR appliquée. Aucun motif n’est déclaré gagnant sans validation hors échantillon.',
-      motifs: candidates.sort((a, b) => a.qValue - b.qValue).slice(0, 50),
+      // nulls last : un motif sans q-value n’est pas significatif et ne remonte pas.
+      motifs: candidates.sort((a, b) => (a.qValue == null) - (b.qValue == null) || a.qValue - b.qValue).slice(0, 50),
     });
   });
 
@@ -2234,14 +2404,15 @@ export function createApp(sourcesOrCfg = null) {
       byCode.get(o.signature.code).push(o);
     }
     const result = codes.map((code) => {
-      const items = byCode.get(code) || [];
-      const fav = items.at(-1) ? favoriteOf(items.at(-1).markets?.['1x2'] || []) : null;
+      const items = (byCode.get(code) || []).sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+      const latest = items.at(-1);
+      const fav = latest ? favoriteOf(latest.markets?.['1x2'] || []) : null;
       return {
         code,
         n: items.length,
         favori: fav?.label ?? null,
         taux_confirmation: marketMetrics(labRecords(items).filter((r) => r.market === '1x2'), labOptions).taux,
-        signature: items.at(-1)?.signature || null,
+        signature: latest?.signature || null,
       };
     });
     return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
@@ -2265,7 +2436,7 @@ export function createApp(sourcesOrCfg = null) {
     const filtered = (labStore.observations || []).filter((o) => {
       if (dateFilter !== 'all' && String(o.date || '').slice(0, 10) !== dateFilter) return false;
       if (leagueFilter !== 'all' && (o.league || '?') !== leagueFilter) return false;
-      if (sourceFilter !== 'all' && (o.source || 'flashscore') !== 'flashscore') return false;
+      if (sourceFilter !== 'all' && (o.source || 'flashscore') !== sourceFilter) return false;
       return true;
     });
 
@@ -2612,6 +2783,11 @@ export async function startServer(
               sportscore: sources.sportscore,
               cfg: sources.cfg,
             });
+            try {
+              await sources.liveData?.refresh();
+            } catch (err) {
+              console.warn('Rafraîchissement cache API impossible :', err?.message || err);
+            }
             if (sources.remoteStorage?.enabled) {
               await sources.remoteStorage.flush(path.dirname(sources.calibration.filePath), { continueOnError: true });
             }

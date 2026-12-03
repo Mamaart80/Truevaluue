@@ -44,9 +44,17 @@ Migration rejouable : `_migrateObservations()` ajoute `first_seen`, `last_pre_ki
 
 Toutes les routes v2 passent par les middlewares `rateLimit.js` et `auth.js`. Aucun champ interne (`sort_key`, `tier`, `confidence_score`, `score_sort`, `interest_score`) n’est exposé.
 
+## Performance du chargement des données
+
+- `src/liveData.js` collecte **une seule fois** le jeu de données Arbworld × Polymarket pour toutes les routes v2 et les alertes. Les deux moteurs (`buildSignalsFromData`, `buildConfigurationsFromData`) en sont dérivés : plus de double collecte par requête.
+- **Stale-while-revalidate** : une donnée périmée (mais âgée de moins de `API_CACHE_STALE_MAX_SECS`, 30 min par défaut) est renvoyée immédiatement ; le rafraîchissement tourne en arrière-plan avec *single-flight*. L'utilisateur n'attend jamais les 10 pages Arbworld ni les 28 recherches Polymarket.
+- Un instantané `api-snapshot.json` est écrit à chaque collecte et réhydraté depuis Supabase/Cloudflare KV au démarrage : un cold start Render sert des données connues au lieu de déclencher une collecte complète.
+- Les réponses `/api/v2/ecarts`, `/ecarts/:id` et `/matchs` sont mémoïsées `API_CACHE_TTL_SECS` (30 s), et `/api/v2/resultats` sert son cache pendant le rechargement ESPN.
+- Les échecs Polymarket sont mis en cache 15 s (au lieu d'être rejoués 28 fois à chaque appel) et la compression JSON utilise le niveau 1 pour réduire le CPU.
+
 ## Interface
 
-- `site/` : ES modules sans framework ni build. `api.js` (appels v2 + session Telegram), `state.js`, `views/{ecarts,matchs,bilan,labV2}.js`, `ui/{sheet,toast,format}.js`, `app.js`. L'ancien Laboratoire a été supprimé ; le Lab v2 est la seule surface de laboratoire.
+- `site/` : ES modules sans framework ni build. `api.js` (appels v2 + session Telegram), `state.js`, `views/{ecarts,matchs,bilan,labV2}.js`, `ui/{sheet,toast,format}.js`, `app.js`. L'ancien Laboratoire a été supprimé ; l’Observatoire est la seule surface de laboratoire.
 - `site-legacy/` : ancienne interface servie sous `/legacy` derrière `ADMIN_PASSCODE` (Basic auth ou session admin). Les routes `/api/*` historiques restent disponibles et marquées dépréciées.
 - États obligatoires sur chaque écran : chargement (squelette), erreur réseau (bouton Réessayer), aucun résultat, source en retard (⚠ > 10 min), source en panne (bandeau).
 - Thème clair/sombre via `prefers-color-scheme` et `themeParams` Telegram, jetons CSS, cibles tactiles natives, `aria-label`, focus visible, `safe-area-inset-*`.

@@ -19,14 +19,14 @@ function escapeHtml(value) {
 const PAGES = {
   about: {
     title: 'À propos de Truevalue — outil statistique 18+',
-    description: 'Découvrez Truevalue : mini-app Telegram de comparaison statistique Betfair/Polymarket, Lab v2 et suivi des résultats. Réservé aux majeurs, sans gain garanti.',
+    description: 'Découvrez Truevalue : mini-app Telegram de comparaison statistique Betfair/Polymarket, Observatoire des marchés et suivi des résultats. Réservé aux majeurs, sans gain garanti.',
     intro: 'Truevalue est un outil d’analyse statistique proposé sous forme de mini-application Telegram. Il compare des probabilités observées sur Betfair (via Arbworld) et Polymarket, puis présente le suivi des résultats afin de montrer comment les écarts évoluent.',
     sections: [
       {
         h: 'Ce que fait Truevalue',
         p: [
           'L’interface affiche les écarts de probabilités entre les deux sources, permet de suivre des matchs et de consulter un bilan. Ces informations sont présentées à titre indicatif et ne constituent pas une recommandation.',
-          'Le Lab v2 est un espace d’expérimentation alimenté par Flashscore. Il sert à observer des configurations et des performances passées, sans garantie de transposition aux événements futurs.',
+          'L’Observatoire des marchés est un espace d’analyse alimenté par Flashscore. Il sert à observer des configurations et des performances passées, sans garantie de transposition aux événements futurs.',
         ],
       },
       {
@@ -71,7 +71,7 @@ const PAGES = {
       {
         h: 'Données stockées sur votre appareil',
         p: [
-          'L’interface utilise le stockage local du navigateur (localStorage) pour trois clés uniquement : <code>truevalue.followed</code> pour les matchs suivis, <code>truevalue.onboarding</code> pour l’état du message d’accueil et <code>truevalue.labCompare</code> pour la sélection comparée dans le Lab v2.',
+          'L’interface utilise le stockage local du navigateur (localStorage) pour trois clés uniquement : <code>truevalue.followed</code> pour les matchs suivis, <code>truevalue.onboarding</code> pour l’état du message d’accueil et <code>truevalue.labCompare</code> pour la sélection comparée dans l’Observatoire des marchés.',
           'Ces préférences restent sur votre appareil et peuvent être supprimées à tout moment depuis les paramètres de votre navigateur.',
         ],
       },
