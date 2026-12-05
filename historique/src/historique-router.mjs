@@ -12,7 +12,7 @@ const asInt = (value, fallback, min, max) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
-export function createHistoriqueRouter({ store, collector, secret = null } = {}) {
+export function createHistoriqueRouter({ store, collector, secret = null, hydration = null } = {}) {
   const router = Router();
 
   router.get('/', (_req, res) => {
@@ -21,6 +21,7 @@ export function createHistoriqueRouter({ store, collector, secret = null } = {})
 
   router.get('/api/status', async (_req, res) => {
     try {
+      if (hydration) await hydration;
       const meta = store.getMeta();
       const latest = collector?.latest?.() || {};
       res.json({
@@ -38,7 +39,8 @@ export function createHistoriqueRouter({ store, collector, secret = null } = {})
     }
   });
 
-  router.get('/api/observations', (req, res) => {
+  router.get('/api/observations', async (req, res) => {
+    if (hydration) await hydration;
     const limit = asInt(req.query.limit, 100, 1, 1000);
     const offset = asInt(req.query.offset, 0, 0, 1_000_000);
     const date = typeof req.query.date === 'string' ? req.query.date.slice(0, 10) : null;
@@ -55,15 +57,17 @@ export function createHistoriqueRouter({ store, collector, secret = null } = {})
     res.json({ total: items.length, limit, offset, items: items.slice(offset, offset + limit) });
   });
 
-  router.get('/api/metrics', (_req, res) => {
+  router.get('/api/metrics', async (_req, res) => {
     try {
+      if (hydration) await hydration;
       res.json({ n: store.getObservations().length, markets: observationMetrics(store.getObservations()) });
     } catch (error) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  router.get('/api/observation/:fixtureId', (req, res) => {
+  router.get('/api/observation/:fixtureId', async (req, res) => {
+    if (hydration) await hydration;
     const found = store.getObservations().find((o) => String(o.fixtureId) === String(req.params.fixtureId));
     if (!found) return res.status(404).json({ error: 'observation introuvable' });
     return res.json(found);

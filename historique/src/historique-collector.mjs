@@ -16,6 +16,7 @@ const DEFAULT_HT =
 
 export function createHistoriqueCollector({
   store,
+  hydration = null,
   seasonUrl = DEFAULT_SEASON,
   htUrl = DEFAULT_HT,
   fetchImpl = fetch,
@@ -135,6 +136,7 @@ export function createHistoriqueCollector({
     running = true;
     const startedAt = new Date().toISOString();
     try {
+      if (hydration) await hydration;
       let meta = store.getMeta();
       if (meta.seasonUrl !== seasonUrl) meta = { ...meta, seasonUrl, cursor: 0, htScores: {} };
       const fixtures = await seasonFixtures();

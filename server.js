@@ -312,16 +312,18 @@ export function createApp(sourcesOrCfg = null) {
   const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
   sources.remoteStorage = remoteStorage;
   // Observatoire historique : module autonome, préfixe et clés Supabase dédiés.
-  const historiquePromise = createHistorique({
-    dataDir: path.dirname(calibration.filePath),
-    cronSecret: cfg.cronSecret,
-  }).then((module) => {
-    app.use('/observatoire-historique', module.router);
-    return module;
-  }).catch((error) => {
+  // Montage synchrone (avant le gestionnaire 404) ; l'hydratation continue en fond.
+  let historique = null;
+  try {
+    historique = createHistorique({
+      dataDir: path.dirname(calibration.filePath),
+      cronSecret: cfg.cronSecret,
+    });
+    app.use('/observatoire-historique', historique.router);
+  } catch (error) {
     console.error('[historique] initialisation impossible:', error?.message || error);
-    return null;
-  });
+    historique = null;
+  }
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
@@ -409,7 +411,6 @@ export function createApp(sourcesOrCfg = null) {
     // Lot court de l'Observatoire historique : même cron, stockage séparé.
     let historiqueBatch = null;
     try {
-      const historique = await historiquePromise;
       historiqueBatch = (await historique?.runBatch({ limit: 8 })) || null;
     } catch (err) {
       historiqueBatch = { error: err?.message || String(err) };
