@@ -42,6 +42,7 @@ import {
 } from './src/auth.js';
 import { CalibrationStore } from './src/calibration.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
+import { createHistorique } from './historique/index.mjs';
 import { buildComparison } from './src/compare.js';
 import {
   buildConfigurations,
@@ -310,6 +311,17 @@ export function createApp(sourcesOrCfg = null) {
   // Stockage distant (Render n'a pas de disque persistant en plan gratuit).
   const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
   sources.remoteStorage = remoteStorage;
+  // Observatoire historique : module autonome, préfixe et clés Supabase dédiés.
+  const historiquePromise = createHistorique({
+    dataDir: path.dirname(calibration.filePath),
+    cronSecret: cfg.cronSecret,
+  }).then((module) => {
+    app.use('/observatoire-historique', module.router);
+    return module;
+  }).catch((error) => {
+    console.error('[historique] initialisation impossible:', error?.message || error);
+    return null;
+  });
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
@@ -394,6 +406,14 @@ export function createApp(sourcesOrCfg = null) {
     } catch (err) {
       lab = { error: err?.message || String(err) };
     }
+    // Lot court de l'Observatoire historique : même cron, stockage séparé.
+    let historiqueBatch = null;
+    try {
+      const historique = await historiquePromise;
+      historiqueBatch = (await historique?.runBatch({ limit: 8 })) || null;
+    } catch (err) {
+      historiqueBatch = { error: err?.message || String(err) };
+    }
     const [cmpResult, sigResult] = await Promise.all([
       buildComparison({ scraper, polymarket, force: false, maxFixtures: 28 }),
       buildSignals({ scraper, polymarket, force: false, maxPmLookup: 28 }),
@@ -428,6 +448,7 @@ export function createApp(sourcesOrCfg = null) {
       gap_snapshots: snapshots,
       alertes,
       lab,
+      historique: historiqueBatch,
       stockage,
     };
   };
