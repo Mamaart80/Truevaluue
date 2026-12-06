@@ -1,7 +1,7 @@
 # Truevalue
 
 - **But** : collecter et comparer les cotes football de 4 sources (Arbworld/Betfair, Polymarket, ESPN, SportScore), explorer les signatures de marché dans l’Observatoire (Flashscore) et publier une calibration empirique. **Outil d’analyse statistique, 18+, aucun gain garanti. Non affilié à Betfair ni Polymarket.**
-- **Prérequis** : Node.js ≥ 20 et npm. `node:sqlite` est utilisé à partir de Node 22.5 ; un repli JSON lecture/écriture couvre les versions antérieures.
+- **Prérequis** : Node.js ≥ 22.13 (voir `engines` dans `package.json`) et npm. `node:sqlite` est utilisé à partir de Node 22.5 ; un repli JSON lecture/écriture couvre les versions antérieures.
 - **Configuration** : copier `.env.example` vers `.env`. `ADMIN_PASSCODE` est obligatoire en production et protège l’ancienne interface sous `/legacy`. Voir la section conformité ci-dessous avant toute monétisation.
 - **Lancement** : `npm install` puis `npm start` (ou `npm run dev`) ; écoute sur `PORT` (3000 par défaut).
 - **Tests** : `npm run build`, `npm run lint` et `npm test` avant chaque commit. `npm run verify:ui` lance la vérification navigateur (Playwright Chromium) de l'interface finale ; `npm run audit:ui` lance le contrôle qualité strict (axe-core accessibilité, erreurs JS/réseau/CSP, responsive, clavier, multilingue) ; captures dans `/tmp/opencode/truevalue-*.png`.
@@ -18,7 +18,7 @@
 
 - **Scraping Arbworld** : vérifier CGU/robots.txt, renseigner `SCRAPER_CONTACT`, respecter cache et rate limit ; un mode dégradé existe si le HTML change.
 - **Contenu lié aux paris** : mention 18+ et absence de promesse de gain dans l’UI et les messages Telegram ; vérifier les règles Telegram/ANJ avant toute monétisation.
-- **Liens Polymarket** : disponibilité légale variable selon le pays (France notamment). `SHOW_PM_LINKS=0` retire tous les liens et garde `pm_url: null` dans l’API v2.
+- **Liens Polymarket** : disponibilité légale variable selon le pays (France notamment). `SHOW_PM_LINKS=0` (défaut en production, `render.yaml`) retire tous les liens et garde `pm_url: null` dans l’API v2 ; ne réactiver (`=1`) qu’après validation juridique par le propriétaire.
 
 Déploiement prévu : Render (plan gratuit) + cron Cloudflare + stockage Cloudflare Workers KV — guide complet dans [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Rien n'est poussé sur GitHub pour l'instant.
 

@@ -37,9 +37,9 @@ function bilanView() {
   const { st, F, avertissement } = data;
   if (state.error?.bi) return errorState(state.error.bi);
   const R = [
-    ['Confirmés', st.ok, '#2fa05a'],
-    ['Infirmés', st.bad, '#d6423a'],
-    ['Remboursés', st.rf, '#8a909c'],
+    ['Confirmés', st.ok, '#478668'],
+    ['Infirmés', st.bad, '#b06b63'],
+    ['Remboursés', st.rf, '#9ba1ab'],
   ];
   const pcnt = (x) => (st.d ? Math.round((x / st.d) * 100) : 0);
   const sh = state.emore ? F : F.slice(0, 8);

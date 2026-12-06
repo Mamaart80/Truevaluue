@@ -136,8 +136,8 @@ const PAGES = {
 };
 
 const LEGAL_STYLE = `
-:root{--bg:#f3f4f7;--cd:#fff;--tx:#161a22;--t2:#5b6372;--bd:#e2e5eb;--ac:#1f5fd1;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--bg:#101319;--cd:#1a1e27;--tx:#eceef3;--t2:#a2a9b8;--bd:#2b303c;--ac:#7fa9f5;color-scheme:dark}}
+:root{--bg:#f4f5f7;--cd:#fff;--tx:#161a22;--t2:#5b6372;--bd:#e2e5eb;--ac:#2f609f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101216;--cd:#1b1e25;--tx:#eceef3;--t2:#a4abb8;--bd:#292e38;--ac:#7ba6d4;color-scheme:dark}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
 #hd{padding:14px 16px;background:var(--cd);border-bottom:.5px solid var(--bd)}#hd h1{font-size:19px;margin:0}#hd h1 a{color:inherit;text-decoration:none}#hd p{margin:2px 0 0;font-size:12px;color:var(--t2)}
 main{max-width:680px;margin:0 auto;padding:22px 18px 40px}main h2{font-size:17px;margin:26px 0 8px}main p{margin:0 0 12px;color:var(--t2)}main .intro{font-size:16px;color:var(--tx)}main a{color:var(--ac)}main code{font-size:13px;background:var(--cd);border:.5px solid var(--bd);border-radius:4px;padding:1px 4px}main .cta{display:inline-block;margin:4px 0 12px;font-weight:600}
@@ -179,7 +179,7 @@ export function renderLegalPage(slug, baseUrl = DEFAULT_BASE_URL) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f3f4f7">
+<meta name="theme-color" content="#f4f5f7">
 <meta name="robots" content="noindex,nofollow">
 <meta name="description" content="${page.description}">
 <link rel="canonical" href="${canonical}">

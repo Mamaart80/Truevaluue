@@ -18,7 +18,7 @@ import {
   twoProportionPValue,
   variationFromSnapshots,
   wilsonInterval,
-} from '../src/labV2.js';
+} from '../src/observatoire.js';
 
 test('normalisation des cotes : méthodes proportionnelle, Shin et puissance', () => {
   const odds = [2, 3.5, 4];

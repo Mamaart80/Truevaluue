@@ -16,6 +16,7 @@ function makeApp() {
     adminPasscode: 'test-admin-secret-123',
     paymentsEnabled: 0,
     telegramWebhookSecret: 'secret',
+    historiqueEnabled: false,
   };
   const calibration = new CalibrationStore(path.join(dir, 'observations.json'));
   return {
@@ -142,7 +143,7 @@ test('Interface finale : vocabulaire corrigé et appels v2 réels dans le code s
     'site/index.html', 'site/app.js', 'site/modules/api.js', 'site/modules/state.js',
     'site/modules/data.js', 'site/modules/follows.js',
     'site/modules/views/ecarts.js', 'site/modules/views/resultats.js',
-    'site/modules/views/labV2.js', 'site/modules/views/profil.js',
+    'site/modules/views/observatoire.js', 'site/modules/views/profil.js',
     'site/modules/ui/format.js', 'site/modules/ui/metrics.js',
     'site/modules/ui/sheet.js', 'site/modules/ui/toast.js',
     'site/style.css',
@@ -176,7 +177,7 @@ test('Interface finale : vocabulaire corrigé et appels v2 réels dans le code s
 });
 
 test('Interface finale : navigation Lab, résultats, suivis et profil', () => {
-  const view = fs.readFileSync(path.join(ROOT, 'site/modules/views/labV2.js'), 'utf8');
+  const view = fs.readFileSync(path.join(ROOT, 'site/modules/views/observatoire.js'), 'utf8');
   const app = fs.readFileSync(path.join(ROOT, 'site/app.js'), 'utf8');
   const stateSrc = fs.readFileSync(path.join(ROOT, 'site/modules/state.js'), 'utf8');
   const resultats = fs.readFileSync(path.join(ROOT, 'site/modules/views/resultats.js'), 'utf8');
@@ -185,7 +186,7 @@ test('Interface finale : navigation Lab, résultats, suivis et profil', () => {
   for (const marker of ['data-seg="cfg"', 'data-cfg', 'data-mk', 'data-lg', 'data-cst', 'cfgSheet', 'mkSheet', 'lgSheet']) {
     assert.ok(view.includes(marker), `${marker} absent du Lab v2`);
   }
-  for (const marker of ['cfgSheet', 'mkSheet', 'lgSheet', 'renderLabV2', 'd.cfg']) {
+  for (const marker of ['cfgSheet', 'mkSheet', 'lgSheet', 'renderObservatoire', 'd.cfg']) {
     assert.ok(app.includes(marker), `${marker} non géré par l’application`);
   }
   for (const marker of ['eseg', 'lseg', 'fw', 'mf', 'pf']) {

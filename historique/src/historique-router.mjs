@@ -1,11 +1,19 @@
+/* global Buffer */
 /**
  * Routeur dédié à monter dans le serveur existant :
  *   app.use('/observatoire-historique', createHistoriqueRouter({ store, collector }));
  * Préfixe, stockage et page sont propres au projet : aucun conflit avec /api/observatoire.
  */
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { PAGE_HTML } from './historique-page.mjs';
 import { observationMetrics } from './lab-observation.mjs';
+
+const secretEqual = (a, b) => {
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+};
 
 const asInt = (value, fallback, min, max) => {
   const n = Number.parseInt(String(value ?? ''), 10);
@@ -76,7 +84,9 @@ export function createHistoriqueRouter({ store, collector, secret = null, hydrat
   // Déclenchement manuel/admin : même secret partagé que le cron existant.
   router.post('/api/collect', async (req, res) => {
     const provided = req.get('X-Cron-Secret') || req.get('X-Historique-Secret') || '';
-    if (secret && provided !== secret) return res.status(401).json({ error: 'secret invalide' });
+    // Fermé par défaut : sans secret configuré, aucune collecte déclenchable.
+    if (!secret) return res.status(503).json({ error: 'secret de collecte non configuré' });
+    if (!secretEqual(provided, secret)) return res.status(401).json({ error: 'secret invalide' });
     if (!collector) return res.status(503).json({ error: 'collecteur non initialisé' });
     try {
       const result = await collector.runBatch({

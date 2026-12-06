@@ -53,7 +53,11 @@ Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS
 - Optionnels : `SPORTSCORE_API_KEY`, `SCRAPER_CONTACT`.
 - Observatoire : `FLASHSCORE_ENABLED`, `FLASHSCORE_GEO`, `FLASHSCORE_DELAY_MS`, `LAB_BACKFILL_DAYS`, `LAB_BATCH_SIZE`.
 
-`PAYMENTS_ENABLED=0` reste la valeur par défaut. `SHOW_PM_LINKS` doit être validé par le propriétaire.
+`PAYMENTS_ENABLED=0` reste la valeur par défaut. `SHOW_PM_LINKS=0` par défaut (liens Polymarket coupés tant que la disponibilité légale selon le pays n'a pas été validée par le propriétaire).
+
+En production, le démarrage **échoue explicitement** si `ADMIN_PASSCODE`, `SESSION_SECRET` (≥ 16 caractères) ou — selon le mode — les variables Supabase / `CRON_SECRET` manquent, plutôt que de servir un état dégradé silencieux. `GET /api/ready` (503 si stockage incohérent, persistance en erreur ou aucune source fraîche passé le délai de grâce) complète `GET /api/health` (liveness).
+
+Sauvegarde applicative de `app_state` : `npm run backup:supabase` exporte toutes les lignes vers `backups/app_state-<horodatage>.json` (dossier gitignoré). Les observations de l'Observatoire terminées sont purgées au-delà de `LAB_RETENTION_DAYS` (défaut 365, 0 = désactivé).
 
 ## Vérification
 
@@ -66,7 +70,7 @@ La réponse contient `stockage: {saved: [...], skipped: [...]}` et `lab.dates[]`
 
 ## Limites
 
-- Si Supabase est indisponible au démarrage, le serveur démarre avec un état local vide et affiche un avertissement ; le cron suivant tentera une nouvelle hydratation.
+- Si Supabase est indisponible au démarrage (délai `SUPABASE_TIMEOUT_SECS`, défaut 10 s), le serveur démarre sur l'état local mais **désactive tout flush distant** : un état non hydraté ne doit jamais écraser l'historique distant. `/api/ready` passe en 503 dans ce cas ; un redémarrage resynchronisera.
 - Les écritures sont des upserts par clé : elles sont idempotentes. Plusieurs synchronizeurs concurrents peuvent se succéder, le dernier gagne.
 - Le cron Cloudflare reste nécessaire pour déclencher `/api/cron/sync` ; seule la persistance a changé (KV → Supabase).
 - Le scraping Arbworld et la disponibilité de Polymarket restent des décisions du propriétaire (`docs/AUDIT.md` §6).

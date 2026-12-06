@@ -42,7 +42,8 @@ test('Supabase : hydratation et sauvegarde des fichiers sans dépendance', async
   assert.deepEqual(hydrated.loaded, ['observations.json', 'signal_history.json']);
   assert.ok(fs.existsSync(path.join(dir, 'observations.json')));
   assert.equal(fs.existsSync(path.join(dir, 'gap_snapshots.json')), false);
-  assert.ok(calls[0].url.endsWith('/rest/v1/app_state?select=key,raw,value'));
+  assert.ok(calls[0].url.endsWith('/rest/v1/app_state?select=key,raw'));
+  assert.ok(calls[0].options.signal instanceof AbortSignal, 'hydratation bornée par un timeout');
   assert.equal(calls[0].options.headers.apikey, 'eyJlegacy-service-role-jwt');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer eyJlegacy-service-role-jwt');
 
@@ -122,8 +123,9 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush Supabase', async () =>
     storageBackend: 'supabase',
     syncMode: 'external',
     // Aucune collecte réelle pendant le test du cron : ni Flashscore, ni
-    // recoupement externe (les sources injectées sont des stubs).
+    // Observatoire historique, ni recoupement externe (sources stubées).
     flashscoreEnabled: false,
+    historiqueEnabled: false,
   };
   const flushed = [];
   const remoteStorage = {
@@ -168,6 +170,79 @@ test('Cron Render : secret X-Cron-Secret, sync puis flush Supabase', async () =>
     assert.deepEqual(body.stockage, { saved: ['observations.json'] });
     assert.ok(body.lab?.skipped, 'le cron ne doit pas lancer de collecte Flashscore réelle');
     assert.equal(flushed.length, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Supabase : un document distant au JSON invalide est ignoré, pas écrasé', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-supabase-corrupt-'));
+  try {
+    const store = createSupabaseStorage({
+      cfg: {
+        storageBackend: 'supabase',
+        supabaseUrl: 'https://p.supabase.co',
+        supabaseServiceKey: 'sb_secret_test',
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => [
+          { key: 'observations.json', raw: '{json invalide' },
+          { key: 'store-meta.json', raw: '{"ok":true}\n' },
+        ],
+      }),
+    });
+    const hydrated = await store.hydrate(dir);
+    assert.deepEqual(hydrated.loaded, ['store-meta.json']);
+    assert.equal(fs.existsSync(path.join(dir, 'observations.json')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Montage : /observatoire-historique répond (et non 404), /api/ready est prêt', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-mount-'));
+  const cfg = {
+    port: 0,
+    adminPasscode: 'test-admin-secret-123',
+    cronSecret: 'cron-secret-test',
+    storageBackend: 'local',
+    syncMode: 'external',
+    flashscoreEnabled: false,
+    dataDir: dir,
+  };
+  const app = createApp({
+    cfg,
+    calibration: new CalibrationStore(path.join(dir, 'observations.json')),
+    scraper: {
+      fetch: async () => ({ rows: [], error: null, ageSeconds: 0 }),
+      cached: () => null,
+    },
+    polymarket: { quote: async () => null, cache: new Map() },
+    espn: { many: async () => ({ events: [] }) },
+    sportscore: { many: async () => ({ events: [] }) },
+  });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const page = await fetch(`${base}/observatoire-historique/`);
+    assert.equal(page.status, 200, 'le routeur historique doit être monté (régression TDZ)');
+    assert.match(page.headers.get('content-type') || '', /text\/html/);
+
+    const status = await fetch(`${base}/observatoire-historique/api/status`);
+    assert.equal(status.status, 200);
+    const statusBody = await status.json();
+    assert.equal(statusBody.storage, 'local');
+
+    const ready = await fetch(`${base}/api/ready`);
+    assert.equal(ready.status, 200);
+    const readyBody = await ready.json();
+    assert.equal(readyBody.ok, true);
+    assert.equal(readyBody.storage, 'local');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

@@ -100,7 +100,7 @@ function matchView() {
   ${!lm.more && list.length > 20 ? `<button type="button" class="cta s" data-lmmore="1">Afficher les ${list.length - 20} autres</button>` : ''}`;
 }
 
-export function renderLabV2() {
+export function renderObservatoire() {
   if (!state.data.lab) return skeleton() + FOOT;
   if (state.error?.lab) return errorState(state.error.lab);
   const best = [...lab().CF].sort((x, y) => (y.t ?? -1) - (x.t ?? -1))[0];

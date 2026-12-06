@@ -10,18 +10,28 @@ export default {
       return;
     }
     const task = (async () => {
-      const res = await fetch(`${base}/api/cron/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Cron-Secret': String(env.CRON_SECRET || ''),
-        },
-        body: '{}',
-      });
-      if (!res.ok) {
-        console.error(`Cron Render HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      try {
+        // Borne d'attente explicite : une synchronisation complète (collecte
+        // Observatoire incluse) peut dépasser largement le délai par défaut.
+        // En cas d'expiration ici, le serveur Render poursuit son traitement
+        // côté serveur ; on l'annote simplement dans les logs.
+        const res = await fetch(`${base}/api/cron/sync`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Cron-Secret': String(env.CRON_SECRET || ''),
+          },
+          body: '{}',
+          signal: AbortSignal.timeout(240_000),
+        });
+        if (!res.ok) {
+          console.error(`Cron Render HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        }
+        return res.status;
+      } catch (err) {
+        console.error(`Cron Render injoignable ou délai dépassé: ${err?.name || err?.message || err}`);
+        return null;
       }
-      return res.status;
     })();
     ctx.waitUntil(task);
   },

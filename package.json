@@ -15,6 +15,7 @@
     "verify:ui": "node scripts/verify-ui.mjs",
     "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
+    "backup:supabase": "node scripts/supabase-export.mjs",
     "probe:sofascore": "node scripts/sofascore-probe.mjs",
     "probe:flashscore": "node scripts/flashscore-probe.mjs"
   },

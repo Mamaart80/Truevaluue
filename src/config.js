@@ -56,6 +56,7 @@ export function loadConfig() {
     syncIntervalSecs: envInt('SYNC_INTERVAL_SECS', 600),
     calibrationMinN: envInt('CALIBRATION_MIN_N', DEFAULT_CALIBRATION_MIN_N),
     adminPasscode: env('ADMIN_PASSCODE'),
+    sessionSecret: env('SESSION_SECRET'),
     paymentsEnabled: env('PAYMENTS_ENABLED') === '1',
     telegramBotToken: env('TELEGRAM_BOT_TOKEN'),
     telegramWebhookSecret: env('TELEGRAM_WEBHOOK_SECRET'),
@@ -67,6 +68,9 @@ export function loadConfig() {
   sourceStaleSecs: envInt('SOURCE_STALE_SECS', 600),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
+  // Délai maximal des appels Supabase Storage (hydratation + flush) : sans
+  // borne, une réponse qui pend bloque le démarrage du serveur.
+  supabaseTimeoutMs: Math.max(1, envInt('SUPABASE_TIMEOUT_SECS', 10)) * 1000,
   supabaseUrl: env('SUPABASE_URL'),
   // Nouvelle clé secrète (sb_secret_...) recommandée ; l'ancien service_role
   // reste accepté pour la compatibilité (dépréciation annoncée pour 2027).
@@ -119,5 +123,16 @@ export function loadConfig() {
   // Taille moyenne d'un lot de collecte par passage de cron. Le client tire
   // ensuite entre 0,6× et 1,4× pour que le débit reste irrégulier.
   labBatchSize: envInt('LAB_BATCH_SIZE', 20),
+  // Rétention des observations Lab terminées (scores présents) : au-delà,
+  // elles sont purgées au moment de la persistance pour borner la croissance
+  // du fichier. 0 = aucune purge. Les observations sans score sont toujours
+  // conservées (leur clôture reste à récupérer).
+  labRetentionDays: envInt('LAB_RETENTION_DAYS', 365),
+  // Observatoire historique (BetExplorer) : activé par défaut ; les tests
+  // qui exercent le cron le désactivent pour ne jamais collecter en réel.
+  historiqueEnabled: env('HISTORIQUE_ENABLED') !== '0',
+  // URL publique stable (canoniques, OG, security.txt). Surchargeable si le
+  // domaine Render change.
+  publicBaseUrl: (env('PUBLIC_BASE_URL') || 'https://truevalue-zsw1.onrender.com').replace(/\/+$/, ''),
   };
 }

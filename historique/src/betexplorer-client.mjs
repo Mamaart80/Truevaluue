@@ -96,7 +96,7 @@ export function parseResultsPage(html = '') {
     .filter((row) => row.includes('class="in-match"'));
   return rows.map((row) => {
     const link = row.match(/href="\/football\/([^"]+)\/([A-Za-z0-9]{8})\/"/);
-    const teams = row.match(/<strong>([^<]+)<\/strong><\/span>\s*-\s*<span>([^<]+)<\/span>/);
+    const teams = row.match(/<span>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/span>\s*-\s*<span>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/span>/);
     const score = row.match(/<td class="h-text-center"><a[^>]*>(\d+):(\d+)<\/a>/);
     const date = row.match(/<td class="h-text-right h-text-no-wrap">([\d.]+)<\/td>/);
     const cells = row.split(/<td class="table-main__odds/).slice(1);

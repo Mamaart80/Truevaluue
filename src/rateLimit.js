@@ -1,5 +1,32 @@
 // Limitation de débit (rate-limiting) en mémoire par adresse IP.
 
+/**
+ * Clé de bucket pour une requête.
+ *
+ * On n'utilise JAMAIS la première entrée de X-Forwarded-For : elle est
+ * fournie par le client et librement forgeable (un attaquant tournant sur
+ * des IP inventées annulerait toute limitation).
+ *
+ * - Derrière Cloudflare, l'en-tête CF-Connecting-IP est écrasé par le bord
+ *   lui-même : c'est l'IP client réelle, non forgeable via ce chemin.
+ * - Sinon, la DERNIÈRE entrée de X-Forwarded-For est celle ajoutée par le
+ *   proxy le plus proche (bord Render, seul saut de confiance déclaré via
+ *   `trust proxy`) : elle correspond à l'adresse vue par ce proxy.
+ * - Repli : req.ip (Express, conscient de `trust proxy`).
+ */
+export function clientKey(req) {
+  const cfIp = req.headers?.['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) {
+    return cfIp.split(',')[0].trim();
+  }
+  const forwarded = req.headers?.['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    const entries = forwarded.split(',').map((e) => e.trim()).filter(Boolean);
+    if (entries.length) return entries[entries.length - 1];
+  }
+  return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
+
 export function createRateLimiter({ windowMs = 60_000, maxRequests = 90, maxBuckets = 5000 } = {}) {
   const buckets = new Map();
 
@@ -20,12 +47,7 @@ export function createRateLimiter({ windowMs = 60_000, maxRequests = 90, maxBuck
   }
 
   return function rateLimitMiddleware(req, res, next) {
-    const forwarded = req.headers?.['x-forwarded-for'];
-    const rawIp =
-      typeof forwarded === 'string' && forwarded.trim()
-        ? forwarded.split(',')[0].trim()
-        : req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = String(rawIp);
+    const key = clientKey(req);
     const now = Date.now();
 
     let entry = buckets.get(key);

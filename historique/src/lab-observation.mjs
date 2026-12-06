@@ -123,7 +123,14 @@ function concordanceOf(markets) {
 }
 
 /** Observation complète, au format attendu par le moteur de l'Observatoire. */
-export function buildObservation({ fixture, markets = {}, options = {}, capturedAt = null } = {}) {
+export function buildObservation({
+  fixture,
+  markets = {},
+  options = {},
+  capturedAt = null,
+  source = 'betexplorer',
+  sourceUrl = null,
+} = {}) {
   const o = optionsWith(options);
   const blockFor = (key) => {
     const sides = markets[key] || [];
@@ -184,10 +191,10 @@ export function buildObservation({ fixture, markets = {}, options = {}, captured
     intensity,
     concordance: concordanceOf(markets),
     snapshots,
-    source: 'betexplorer',
+    source,
     capturedAt: at,
     // Provenance utile pour rejouer / comparer avec l'Observatoire existant.
-    provenance: { source: 'betexplorer', url: fixture.url || null },
+    provenance: { source, url: sourceUrl || fixture.url || null },
   };
 }
 

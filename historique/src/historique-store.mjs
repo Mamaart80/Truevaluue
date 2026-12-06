@@ -1,4 +1,4 @@
-/* global process, console, fetch */
+/* global process, console, fetch, AbortSignal */
 /**
  * Stockage de l'Observatoire historique dans la table `app_state` de Supabase.
  * Clés dédiées : aucune modification du code de stockage existant n'est nécessaire.
@@ -42,11 +42,29 @@ export function createHistoriqueStore({ config = process.env, dataDir = path.res
     }
   };
 
+  // Lecture tolérante d'une ligne distante : un `raw` corrompu ne doit pas
+  // faire échouer toute l'hydratation — on retombe sur le fichier local.
+  const parseRow = (row) => {
+    if (!row) return undefined;
+    if (typeof row.raw === 'string') {
+      try {
+        return JSON.parse(row.raw);
+      } catch {
+        console.error(`[historique] JSON distant illisible pour ${row.key}, fichier local conservé`);
+        return undefined;
+      }
+    }
+    return row.value;
+  };
+
   const hydrate = async () => {
     let fromRemote = null;
     if (enabled) {
       try {
-        const res = await fetchImpl(`${restUrl}?select=key,raw,value`, { headers: headers() });
+        const res = await fetchImpl(`${restUrl}?select=key,raw`, {
+          headers: headers(),
+          signal: AbortSignal.timeout(10_000),
+        });
         if (!res.ok) throw new Error(`Supabase GET ${res.status}`);
         const rows = await res.json();
         fromRemote = new Map((Array.isArray(rows) ? rows : []).map((row) => [row.key, row]));
@@ -54,18 +72,10 @@ export function createHistoriqueStore({ config = process.env, dataDir = path.res
         console.error(`[historique] hydratation Supabase impossible: ${error.message}`);
       }
     }
-    const remoteObs = fromRemote?.get(OBS_KEY);
-    const remoteMeta = fromRemote?.get(META_KEY);
-    observations = remoteObs
-      ? typeof remoteObs.raw === 'string'
-        ? JSON.parse(remoteObs.raw)
-        : remoteObs.value
-      : await readLocal(OBS_KEY, []);
-    meta = remoteMeta
-      ? typeof remoteMeta.raw === 'string'
-        ? JSON.parse(remoteMeta.raw)
-        : remoteMeta.value
-      : await readLocal(META_KEY, { ...DEFAULT_META });
+    const parsedObs = parseRow(fromRemote?.get(OBS_KEY));
+    const parsedMeta = parseRow(fromRemote?.get(META_KEY));
+    observations = parsedObs !== undefined && parsedObs !== null ? parsedObs : await readLocal(OBS_KEY, []);
+    meta = parsedMeta !== undefined && parsedMeta !== null ? parsedMeta : await readLocal(META_KEY, { ...DEFAULT_META });
     if (!Array.isArray(observations)) observations = [];
     meta = { ...DEFAULT_META, ...(meta && typeof meta === 'object' ? meta : {}) };
     await mkdir(dataDir, { recursive: true });
@@ -91,6 +101,7 @@ export function createHistoriqueStore({ config = process.env, dataDir = path.res
           method: 'POST',
           headers: { ...headers(), Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: JSON.stringify({ key: name, value, raw: body }),
+          signal: AbortSignal.timeout(10_000),
         });
         if (!res.ok) throw new Error(`Supabase PUT ${name}: HTTP ${res.status}`);
         saved.push(name);

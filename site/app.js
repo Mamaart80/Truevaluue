@@ -5,7 +5,7 @@ import { toast } from './modules/ui/toast.js';
 import { esc, FOOT } from './modules/ui/format.js';
 import { renderEcarts, renderDetail } from './modules/views/ecarts.js';
 import { renderResultDetail } from './modules/views/resultats.js';
-import { renderLabV2, cfgSheet, mkSheet, lgSheet } from './modules/views/labV2.js';
+import { renderObservatoire, cfgSheet, mkSheet, lgSheet } from './modules/views/observatoire.js';
 import { renderProfil, docSheet, deleteAll } from './modules/views/profil.js';
 import * as follows from './modules/follows.js';
 import { loadSources, loadEcarts, loadEcartDetail, loadBilan, loadResultats, loadLab } from './modules/data.js';
@@ -23,7 +23,7 @@ function render() {
   const app = document.getElementById('app');
   const nav = document.getElementById('nav');
   if (!app || !nav) return;
-  app.innerHTML = translateHtml(state.tab === 'lab' ? renderLabV2() : state.tab === 'pf' ? renderProfil() : renderEcarts());
+  app.innerHTML = translateHtml(state.tab === 'lab' ? renderObservatoire() : state.tab === 'pf' ? renderProfil() : renderEcarts());
   nav.innerHTML = TABS.map(([id, label]) => `<button type="button" data-t="${id}" class="${state.tab === id ? 'on' : ''}" ${state.tab === id ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${t(label)}</button>`).join('');
   const e = document.getElementById('bfn');
   const n = badgeCount();

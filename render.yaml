@@ -7,7 +7,10 @@ services:
     name: truevalue
     runtime: node
     plan: free
-    buildCommand: npm install
+    # npm ci : installation reproductible depuis package-lock.json.
+    # npm run build régénère les assets minifiés servis en production
+    # (sinon app.min.js/style.min.css dépendent d'un build manuel local).
+    buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -32,8 +35,11 @@ services:
         sync: true
       - key: PAYMENTS_ENABLED
         value: "0"
+      # Liens Polymarket coupés par défaut (disponibilité légale variable
+      # selon le pays, France notamment). À repasser à "1" seulement après
+      # validation juridique par le propriétaire.
       - key: SHOW_PM_LINKS
-        value: "1"
+        value: "0"
       - key: ADMIN_PASSCODE
         sync: false
       - key: SESSION_SECRET
@@ -67,4 +73,11 @@ services:
         sync: true
       - key: LAB_BATCH_SIZE
         value: '20'
+        sync: true
+      - key: LAB_RETENTION_DAYS
+        value: '365'
+        sync: true
+      # URL publique stable (canoniques, OG, security.txt).
+      - key: PUBLIC_BASE_URL
+        value: https://truevalue-zsw1.onrender.com
         sync: true

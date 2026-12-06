@@ -2,6 +2,13 @@
 
 Fichier de suivi : chaque changement fait sur la maquette est noté ici, avec les fichiers du dépôt à mettre à jour. Statut : ⏳ à reporter dans le code · ✅ reporté.
 
+## 3 décembre 2026 — Passe « plus calme » sur l'interface
+
+✅ Reporté. Refinement `quieter` sur toute l'application (`site/`) : accents bleus et couleurs de signal désaturés, rayons de cartes réduits, grand chiffre de l'Observatoire ramené à 34 px, ombres et transitions allégées, pastilles et avertissements plus sourds. Identité bleue, repères fonctionnels (niveaux, direct, avertissements) et libellés inchangés.
+
+- **Fichiers** : `site/style.css` (et `style.min.css`), `site/modules/ui/metrics.js`, `site/modules/views/ecarts.js`, `site/index.html`, `site/legal.js`.
+- **Vérification** : `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`, `impeccable detect --changed` (aucun constat).
+
 ## 3 décembre 2026 — « Lab v2 » devient « Observatoire »
 
 ✅ Reporté. Le nom provisoire est remplacé par **Observatoire** (long : « Observatoire des marchés ») dans la navigation, les fiches, les traductions et la documentation (`docs/OBSERVATOIRE.md`). Les routes `/api/lab/v2/*` restent servies ; `/api/observatoire/*` est le nouveau préfixe canonique et l'ancien est conservé comme alias.

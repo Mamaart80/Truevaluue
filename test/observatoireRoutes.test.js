@@ -49,6 +49,7 @@ function testConfig(dir) {
     adminPasscode: 'admin-test',
     cronSecret: 'cron-test',
     flashscoreEnabled: false,
+    historiqueEnabled: false,
     labBackfillDays: 3,
     labMarginMethod: 'proportional',
     labBalancedThresholdPp: 4,

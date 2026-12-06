@@ -1,0 +1,31 @@
+name: CI
+
+# Render déploie automatiquement à chaque push sur main : cette CI est le
+# seul garde-fou avant mise en production. Elle doit rester verte.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Installer les dépendances (reproductible)
+        run: npm ci
+      - name: Build (syntaxe + assets minifiés)
+        run: npm run build
+      - name: Lint
+        run: npm run lint
+      - name: Tests
+        run: npm test

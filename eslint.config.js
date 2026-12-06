@@ -3,7 +3,7 @@ import globals from 'globals';
 
 // Configuration plate (flat config) : ESLint en dépendance de DEV uniquement.
 export default [
-  { ignores: ['node_modules/**', 'data/**', '.cache/**', '.config/**', '.local/**', '**/*.min.js', 'site/style.min.css'] },
+  { ignores: ['node_modules/**', 'data/**', 'backups/**', '.cache/**', '.config/**', '.local/**', '**/*.min.js', 'site/style.min.css'] },
   js.configs.recommended,
   {
     files: ['**/*.js'],

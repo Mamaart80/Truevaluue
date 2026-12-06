@@ -1,12 +1,20 @@
 node_modules/
+historique/node_modules
 .env
 .env.*
 !.env.example
 data/*.db
 data/*.db-*
+data/*.tmp
 data/gap_snapshots.json
+data/api-snapshot.json
 data/lab-*.json
 data/store-meta.json
+# Données collectées par l'Observatoire historique (runtime, pas du code)
+historique/data/
+historique/artifacts/
+# Exports de sauvegarde Supabase (scripts/supabase-export.mjs)
+backups/
 .cache/
 .config/
 .local/

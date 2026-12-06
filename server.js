@@ -27,7 +27,7 @@ import {
   twoProportionPValue,
   variationFromSnapshots,
   wilsonInterval,
-} from './src/labV2.js';
+} from './src/observatoire.js';
 import {
   extractBearerToken,
   hashPasscode,
@@ -89,8 +89,9 @@ const GZIP_JSON_MIN_BYTES = 1024;
 const DEFAULT_SPORTSCORE_SLUGS = ['italian-serie-c', 'greek-super-league-2'];
 const IS_PROD = process.env.NODE_ENV === 'production';
 // Mini App Telegram : pas d'indexation, et URL publique stable pour les
-// balises canoniques/OG et les fichiers de découverte.
-const PUBLIC_BASE_URL = 'https://truevalue-zsw1.onrender.com';
+// balises canoniques/OG et les fichiers de découverte. Surchargeable via
+// PUBLIC_BASE_URL (dashboard Render) si le domaine change.
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || 'https://truevalue-zsw1.onrender.com').replace(/\/+$/, '');
 
 function readJsonFile(file, fallback) {
   let raw;
@@ -297,6 +298,9 @@ export function createApp(sourcesOrCfg = null) {
     meta: readJsonFile(path.join(labDir, 'lab-meta.json'), { version: configurationVersion(labOptions) }),
   };
   sources.labStore = labStore;
+  // Version des données Lab, incrémentée à chaque persistance : sert de
+  // partie de l'empreinte du cache de dérivation (voir labFingerprint).
+  let labDataVersion = 0;
   // Empêche deux collectes simultanées (cron + route admin) : le débit est
   // volontairement faible pour ne pas faire bannir l'IP par Flashscore.
   let labRunInProgress = false;
@@ -308,21 +312,64 @@ export function createApp(sourcesOrCfg = null) {
     version: configurationVersion(labOptions),
   };
 
+  // Application Express : créée AVANT tout montage de routeur (historique
+  // ci-dessous). La déclarer plus bas provoquait une ReferenceError TDZ
+  // avalée par le catch, et le routeur historique n'était jamais monté.
+  const app = express();
+  // Un seul saut de proxy de confiance (bord Render) : req.ip suit alors la
+  // dernière entrée de X-Forwarded-For, ajoutée par Render, et non la
+  // première, entièrement forgeable par le client (voir src/rateLimit.js).
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '64kb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+    );
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Allow', 'GET, POST, OPTIONS');
+      return res.status(204).end();
+    }
+    return next();
+  });
+
+  const publicBaseUrl = cfg.publicBaseUrl || PUBLIC_BASE_URL;
+  const appStartedAt = Date.now();
+
   // Stockage distant (Render n'a pas de disque persistant en plan gratuit).
   const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
   sources.remoteStorage = remoteStorage;
   // Observatoire historique : module autonome, préfixe et clés Supabase dédiés.
   // Montage synchrone (avant le gestionnaire 404) ; l'hydratation continue en fond.
+  // La config Supabase vient de cfg (jamais de process.env brut) : en 'local',
+  // l'historique reste sur les fichiers locaux et ne touche pas la base prod.
   let historique = null;
-  try {
-    historique = createHistorique({
-      dataDir: path.dirname(calibration.filePath),
-      cronSecret: cfg.cronSecret,
-    });
-    app.use('/observatoire-historique', historique.router);
-  } catch (error) {
-    console.error('[historique] initialisation impossible:', error?.message || error);
-    historique = null;
+  if (cfg.historiqueEnabled !== false) {
+    try {
+      historique = createHistorique({
+        dataDir: path.dirname(calibration.filePath),
+        cronSecret: cfg.cronSecret,
+        config:
+          cfg.storageBackend === 'supabase'
+            ? {
+                SUPABASE_URL: cfg.supabaseUrl || '',
+                SUPABASE_SECRET_KEY: cfg.supabaseServiceKey || '',
+              }
+            : {},
+      });
+      app.use('/observatoire-historique', historique.router);
+    } catch (error) {
+      console.error('[historique] initialisation impossible:', error?.message || error);
+      historique = null;
+    }
   }
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
@@ -398,7 +445,7 @@ export function createApp(sourcesOrCfg = null) {
   sources.runAlertTick = runAlertTick;
 
   // Synchronisation complète + sauvegarde Cloudflare, utilisée par le cron externe.
-  const runSyncAndFlush = async () => {
+  const runSyncAndFlushInternal = async () => {
     // Le Lab passe en premier : la collecte Flashscore est la partie lente et
     // elle doit être persistée même si la synchronisation générale dépasse le
     // délai de la requête Render.
@@ -453,29 +500,19 @@ export function createApp(sourcesOrCfg = null) {
       stockage,
     };
   };
+  // Garde anti-concurrence : deux passages de cron (ou un cron + un appel
+  // manuel) ne doivent jamais écrire les mêmes fichiers en parallèle.
+  let syncInProgress = false;
+  const runSyncAndFlush = async () => {
+    if (syncInProgress) return { skipped: 'sync déjà en cours' };
+    syncInProgress = true;
+    try {
+      return await runSyncAndFlushInternal();
+    } finally {
+      syncInProgress = false;
+    }
+  };
   sources.runSyncAndFlush = runSyncAndFlush;
-
-  const app = express();
-
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
-
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self';"
-    );
-    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
-    if (req.method === 'OPTIONS') {
-      res.setHeader('Allow', 'GET, POST, OPTIONS');
-      return res.status(204).end();
-    }
-    return next();
-  });
 
   const apiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 120 });
   const sensitiveLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
@@ -495,7 +532,9 @@ export function createApp(sourcesOrCfg = null) {
       !sub.startsWith('/v2/') &&
       !sub.startsWith('/observatoire/') &&
       !sub.startsWith('/auth/') &&
-      !sub.startsWith('/billing/')
+      !sub.startsWith('/billing/') &&
+      !sub.startsWith('/ready') &&
+      !sub.startsWith('/health')
     ) {
       res.setHeader('Deprecation', 'true');
       res.setHeader('Sunset', 'Wed, 31 Dec 2027 23:59:59 GMT');
@@ -535,10 +574,14 @@ export function createApp(sourcesOrCfg = null) {
     const liveSub = claims.telegramUserId
       ? calibration.getSubscription(claims.telegramUserId)
       : null;
+    // Quand les paiements sont actifs, le statut Pro se recalcule depuis
+    // l'abonnement en base à chaque requête : un jeton émis pendant une
+    // période Pro ne survit pas 7 jours à l'expiration de l'abonnement.
     const isPro =
       claims.proPreviewOff === true
         ? false
-        : isAdmin || Boolean(claims.isPro) || Boolean(liveSub?.active);
+        : isAdmin ||
+          (cfg.paymentsEnabled ? Boolean(liveSub?.active) : Boolean(claims.isPro));
 
     req.auth = {
       authenticated: true,
@@ -1133,6 +1176,34 @@ export function createApp(sourcesOrCfg = null) {
     });
   });
 
+  // Readiness : distingue « le processus répond » (/api/health, liveness)
+  // de « le service peut réellement servir » (stockage cohérent avec la
+  // configuration déclarée, persistance sans erreur, sources pas toutes
+  // périmées passé le délai de grâce du démarrage).
+  app.get('/api/ready', (req, res) => {
+    const problems = [];
+    if (cfg.storageBackend === 'supabase' && !remoteStorage.enabled) {
+      problems.push(`stockage Supabase inactif (manque : ${remoteStorage.missing.join(', ') || 'configuration'})`);
+    }
+    const persistence = calibration.getPersistenceStatus?.();
+    if (persistence && persistence.etat !== 'ok') {
+      const err = persistence.erreur_persistance;
+      problems.push(`persistance en erreur : ${err?.operation || 'inconnue'} — ${err?.message || 'inconnue'}`);
+    }
+    const inGrace = Date.now() - appStartedAt < 120_000;
+    if (!inGrace) {
+      const status = buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore, calibration, gapStore });
+      const anyFresh = (status.sources || []).some((s) => s.etat === 'ok');
+      if (!anyFresh) problems.push('aucune source fraîche');
+    }
+    return sendJson(req, res, problems.length ? 503 : 200, {
+      ok: problems.length === 0,
+      ...(problems.length ? { problems } : {}),
+      storage: remoteStorage.enabled ? 'supabase' : 'local',
+      persistence: persistence?.etat || 'unknown',
+    });
+  });
+
   /* ---- INSPECTEUR SOURCES (ADMIN STRICT) ---- */
   app.get('/api/sources', requireAdmin, (req, res) => {
     return sendJson(req, res, 200, {
@@ -1573,7 +1644,7 @@ export function createApp(sourcesOrCfg = null) {
           st: 'ft',
           sc: `${r.homeScore}-${r.awayScore}`,
           res: favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
-          src: 'Lab v2',
+          src: 'Observatoire',
           min: null,
           date: String(o.date || '').slice(0, 10),
           d: resultatDate(o.date),
@@ -1587,7 +1658,7 @@ export function createApp(sourcesOrCfg = null) {
         resultats: items,
         count: items.length,
         sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
-        avertissement: 'Scores : ESPN, à défaut la source de données du Lab v2 (Flashscore).',
+        avertissement: 'Scores : ESPN, à défaut la source de données de l’Observatoire (Flashscore).',
       };
       return resultatsCache.payload;
     })().finally(() => {
@@ -1687,7 +1758,7 @@ export function createApp(sourcesOrCfg = null) {
     return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
   };
 
-  const labRecords = (list = labStore.observations) => {
+  const computeLabRecords = (list = labStore.observations) => {
     const records = [];
     for (const obs of list || []) {
       for (const market of LAB_MARKETS) {
@@ -1733,16 +1804,80 @@ export function createApp(sourcesOrCfg = null) {
     return records;
   };
 
+  // Empreinte des observations Lab : référentiel (réassignation dans les
+  // tests) + version (persistance) + longueur (push en place). Le hachage ne
+  // se recalcule que si l'un de ces signaux change.
+  let labFpRef = null;
+  let labFpVersion = -1;
+  let labFpLength = -1;
+  let labFpValue = '';
+  const labFingerprint = () => {
+    const obs = labStore.observations || [];
+    if (obs === labFpRef && labDataVersion === labFpVersion && obs.length === labFpLength) {
+      return labFpValue;
+    }
+    labFpValue = crypto.createHash('sha256').update(JSON.stringify(obs)).digest('hex').slice(0, 16);
+    labFpRef = obs;
+    labFpVersion = labDataVersion;
+    labFpLength = obs.length;
+    return labFpValue;
+  };
+
+  // Dérivation Lab mémoïsée : les endpoints performance/configurations/
+  // patterns reconstruisaient la même liste à chaque requête. Le cache ne
+  // sert que la liste complète par défaut ; les sous-listes restent calculées.
+  let labRecordsCache = { fingerprint: null, value: null };
+  const labRecords = (list) => {
+    if (list !== undefined) return computeLabRecords(list);
+    const fingerprint = labFingerprint();
+    if (labRecordsCache.fingerprint === fingerprint) return labRecordsCache.value;
+    const value = computeLabRecords(labStore.observations);
+    labRecordsCache = { fingerprint, value };
+    return value;
+  };
+
+  // Cache de réponses Lab : les dérivations déterministes (performances,
+  // configurations, motifs…) ne sont reconstruites que lorsque les
+  // observations changent (empreinte) — pas à chaque requête.
+  const labResponseCache = new Map();
+  const cachedLab = (key, build) => {
+    const cacheKey = `${labFingerprint()}:${key}`;
+    const hit = labResponseCache.get(cacheKey);
+    if (hit) return hit;
+    const value = build();
+    if (labResponseCache.size >= 100) labResponseCache.clear();
+    labResponseCache.set(cacheKey, value);
+    return value;
+  };
+
   // Le fichier d'observations peut peser plusieurs Mo : inutile de le réécrire
   // quand un lot n'a rien produit. Le Lab écrit en JSON compact, car ce sont
   // ces deux fichiers qui occupent l'essentiel de la valeur KV (25 Mio max).
   const labPersist = (observations, meta, { observationsChanged = true } = {}) => {
+    // Rétention : les observations terminées (scores présents) plus vieilles
+    // que LAB_RETENTION_DAYS sont purgées pour borner la croissance du
+    // fichier. Celles sans score sont toujours gardées : leur clôture peut
+    // encore être récupérée. 0 = désactivé.
+    const retentionDays = Number(cfg.labRetentionDays ?? 365);
+    let retained = observations;
+    if (Number.isFinite(retentionDays) && retentionDays > 0) {
+      const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString().slice(0, 10);
+      retained = observations.filter((o) => {
+        const day = String(o?.date || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= cutoff) return true;
+        return !Number.isFinite(o?.results?.homeScore) || !Number.isFinite(o?.results?.awayScore);
+      });
+      if (retained.length !== observations.length) {
+        console.log(`[lab] rétention : ${observations.length - retained.length} observation(s) purgée(s) avant ${cutoff}`);
+      }
+    }
     if (observationsChanged) {
-      writeJsonFile(labStore.observationsPath, observations, { compact: true });
+      writeJsonFile(labStore.observationsPath, retained, { compact: true });
     }
     writeJsonFile(labStore.metaPath, meta, { compact: true });
-    labStore.observations = observations;
+    labStore.observations = retained;
     labStore.meta = meta;
+    labDataVersion += 1;
   };
 
   const buildLabObservation = (odds, fixturesById, resultsById, options, source = 'flashscore') => {
@@ -2221,6 +2356,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/configurations', (req, res) => {
+    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}`, () => {
     const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minSignatureN), 10) || labOptions.minSignatureN);
     const balanced = ['0', '1', 'true', 'false'].includes(String(req.query?.balanced)) ? String(req.query.balanced) : null;
     const intensity = String(req.query?.intensity || 'all');
@@ -2285,16 +2421,19 @@ export function createApp(sourcesOrCfg = null) {
         };
       })
       .sort((a, b) => b.n - a.n);
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       version: sources.lab.version,
       catalogue: catalogue72(),
       configurations,
       filtres: { minN, balanced, intensity, market },
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/performance', (req, res) => {
+    const payload = cachedLab(`performance:${req.query.market || 'all'}:${req.query.league || 'all'}:${req.query.minN || ''}`, () => {
     const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
     const records = labRecords();
     const market = String(req.query?.market || 'all');
@@ -2316,7 +2455,7 @@ export function createApp(sourcesOrCfg = null) {
         roi_indicatif: simulatedRoi(rows, labOptions),
       };
     }
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       version: sources.lab.version,
       n_observations: filtered.length,
@@ -2325,24 +2464,30 @@ export function createApp(sourcesOrCfg = null) {
       par_ligue_et_marche: performanceByMarketAndLeague(filtered, { ...labOptions, minLeagueN: minN }),
       roi_indicatif: simulatedRoi(filtered, labOptions),
       avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/convergences', (req, res) => {
+    const payload = cachedLab('convergences', () => {
     const items = (labStore.observations || []).filter((o) => (o.concordance?.convergences || 0) > 0);
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       total: items.length,
       items: items.slice(0, 100).map((o) => ({
         fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
         code: o.signature?.code || null, ...o.concordance,
       })),
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/contradictions', (req, res) => {
+    const payload = cachedLab('contradictions', () => {
     const items = (labStore.observations || []).filter((o) => (o.concordance?.contradictions || 0) > 0 || o.signature?.coherent === false);
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       total: items.length,
       items: items.slice(0, 100).map((o) => ({
@@ -2350,10 +2495,13 @@ export function createApp(sourcesOrCfg = null) {
         code: o.signature?.code || null,
         contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
       })),
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/movements', (req, res) => {
+    const payload = cachedLab('movements', () => {
     const items = [];
     for (const o of labStore.observations || []) {
       const bySide = new Map();
@@ -2372,10 +2520,13 @@ export function createApp(sourcesOrCfg = null) {
         });
       }
     }
-    return sendJson(req, res, 200, { ok: true, total: items.length, items: items.slice(0, 100) });
+    return { ok: true, total: items.length, items: items.slice(0, 100) };
+    });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/patterns', (req, res) => {
+    const payload = cachedLab('patterns', () => {
     const records = labRecords();
     // Le taux de référence et son effectif doivent venir du MÊME ensemble :
     // précédemment le taux était calculé sur 1X2 seul mais le dénominateur
@@ -2406,7 +2557,7 @@ export function createApp(sourcesOrCfg = null) {
       c.qValue = fdr.qValues[i];
       c.significant = Number.isFinite(c.qValue) && c.qValue < 0.05;
     });
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       version: sources.lab.version,
       testsExplored: fdr.testsExplored,
@@ -2414,10 +2565,13 @@ export function createApp(sourcesOrCfg = null) {
       avertissement: 'Comparaisons multiples : correction FDR appliquée. Aucun motif n’est déclaré gagnant sans validation hors échantillon.',
       // nulls last : un motif sans q-value n’est pas significatif et ne remonte pas.
       motifs: candidates.sort((a, b) => (a.qValue == null) - (b.qValue == null) || a.qValue - b.qValue).slice(0, 50),
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/compare', (req, res) => {
+    const payload = cachedLab(`compare:${req.query.codes || ''}`, () => {
     const codes = String(req.query?.codes || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
     const byCode = new Map();
     for (const o of labStore.observations || []) {
@@ -2437,12 +2591,15 @@ export function createApp(sourcesOrCfg = null) {
         signature: latest?.signature || null,
       };
     });
-    return sendJson(req, res, 200, { ok: true, version: sources.lab.version, comparaison: result });
+    return { ok: true, version: sources.lab.version, comparaison: result };
+    });
+    return sendJson(req, res, 200, payload);
   });
 
   // Lecture paginée des observations : route en lecture seule, aucun score n'est
   // recalculé ni inventé (les scores viennent exclusivement des observations).
   app.get('/api/lab/v2/matches', (req, res) => {
+    const payload = cachedLab(`matches:${req.query.tri || ''}:${req.query.date || 'all'}:${req.query.league || 'all'}:${req.query.source || 'flashscore'}:${req.query.limit || ''}:${req.query.offset || ''}`, () => {
     const tri = String(req.query?.tri) === 'date-asc' ? 'date-asc' : 'date-desc';
     const dateFilter = String(req.query?.date || 'all');
     const leagueFilter = String(req.query?.league || 'all');
@@ -2497,7 +2654,7 @@ export function createApp(sourcesOrCfg = null) {
       };
     });
 
-    return sendJson(req, res, 200, {
+    return {
       ok: true,
       version: sources.lab.version,
       total: filtered.length,
@@ -2506,7 +2663,9 @@ export function createApp(sourcesOrCfg = null) {
       sources: sourceNames,
       source: sourceFilter,
       matchs,
+    };
     });
+    return sendJson(req, res, 200, payload);
   });
 
   // Collecte Flashscore : source unique du Lab v2.
@@ -2584,7 +2743,7 @@ export function createApp(sourcesOrCfg = null) {
     htmlHeaders(res);
     res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=300' : 'no-cache');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.status(200).send(renderLegalPage(slug, PUBLIC_BASE_URL));
+    return res.status(200).send(renderLegalPage(slug, publicBaseUrl));
   });
 
   app.get('/.well-known/security.txt', (_req, res) => {
@@ -2595,7 +2754,7 @@ export function createApp(sourcesOrCfg = null) {
         `Contact: https://t.me/truvaluebot`,
         'Expires: 2027-11-30T00:00:00.000Z',
         'Preferred-Languages: fr',
-        `Canonical: ${PUBLIC_BASE_URL}/.well-known/security.txt`,
+        `Canonical: ${publicBaseUrl}/.well-known/security.txt`,
         '',
       ].join('\n')
     );
@@ -2624,10 +2783,10 @@ export function createApp(sourcesOrCfg = null) {
         '> Outil d’analyse statistique des probabilités de marchés football, sous forme de Mini App Telegram. Site privé, non indexé, 18+, aucun gain garanti.',
         '',
         '## Pages publiques',
-        `- [À propos](${PUBLIC_BASE_URL}/about) : fonctionnement et sources de l’outil.`,
-        `- [Contact](${PUBLIC_BASE_URL}/contact) : contact via le bot Telegram.`,
-        `- [Confidentialité](${PUBLIC_BASE_URL}/privacy) : données stockées localement et traitement des sessions.`,
-        `- [CGU](${PUBLIC_BASE_URL}/terms) : conditions d’utilisation et avertissements.`,
+        `- [À propos](${publicBaseUrl}/about) : fonctionnement et sources de l’outil.`,
+        `- [Contact](${publicBaseUrl}/contact) : contact via le bot Telegram.`,
+        `- [Confidentialité](${publicBaseUrl}/privacy) : données stockées localement et traitement des sessions.`,
+        `- [CGU](${publicBaseUrl}/terms) : conditions d’utilisation et avertissements.`,
         '',
       ].join('\n')
     );
@@ -2743,6 +2902,26 @@ export async function startServer(
   if (IS_PROD && !sources.cfg?.adminPasscode) {
     throw new Error('ADMIN_PASSCODE doit être défini pour démarrer en production.');
   }
+  if (IS_PROD) {
+    // Fail-fast : en production, une variable manquante ne doit pas produire
+    // un service dégradé silencieux (stockage local éphémère, sessions
+    // régénérées à chaque boot, cron inopérant). Mieux vaut échouer au
+    // démarrage, avec un message actionnable, que perdre des données.
+    const cfgProd = sources.cfg || {};
+    const sessionSecret = String(cfgProd.sessionSecret || process.env.SESSION_SECRET || '').trim();
+    if (sessionSecret.length < 16) {
+      throw new Error('SESSION_SECRET (>= 16 caractères) doit être défini pour démarrer en production.');
+    }
+    if (cfgProd.storageBackend === 'supabase') {
+      const check = createSupabaseStorage({ cfg: cfgProd });
+      if (!check.enabled) {
+        throw new Error(`STORAGE_BACKEND=supabase mais configuration incomplète : ${check.missing.join(', ')}`);
+      }
+    }
+    if (cfgProd.syncMode === 'external' && !cfgProd.cronSecret) {
+      throw new Error('CRON_SECRET doit être défini quand SYNC_MODE=external en production.');
+    }
+  }
 
   // Render gratuit : pas de disque persistant. On hydrate depuis Supabase
   // avant de construire les stores, puis on-force le mode JSON.
@@ -2751,17 +2930,26 @@ export async function startServer(
     sources.remoteStorage = remoteStorage;
     if (remoteStorage.enabled) {
       const dataDir = path.dirname(sources.calibration.filePath);
-      const hydrated = await remoteStorage.hydrate(dataDir);
-      console.log(`Supabase : ${hydrated.loaded.length} fichier(s) hydraté(s).`);
-      sources.calibration = new CalibrationStore(path.join(dataDir, 'observations.json'), {
-        forceJson: true,
-      });
-      sources.gapStore = new GapSnapshotsStore({
-        db: null,
-        filePath: path.join(dataDir, 'gap_snapshots.json'),
-        reportError: (ok, operation, err) => sources.calibration._recordPersistence?.(ok, operation, err),
-      });
-      // Les fichiers Lab sont relus au moment de createApp (voir sources.labStore).
+      try {
+        const hydrated = await remoteStorage.hydrate(dataDir);
+        console.log(`Supabase : ${hydrated.loaded.length} fichier(s) hydraté(s).`);
+        sources.calibration = new CalibrationStore(path.join(dataDir, 'observations.json'), {
+          forceJson: true,
+        });
+        sources.gapStore = new GapSnapshotsStore({
+          db: null,
+          filePath: path.join(dataDir, 'gap_snapshots.json'),
+          reportError: (ok, operation, err) => sources.calibration._recordPersistence?.(ok, operation, err),
+        });
+        // Les fichiers Lab sont relus au moment de createApp (voir sources.labStore).
+      } catch (err) {
+        // Hydratation impossible (réseau, timeout) : on démarre sur l'état
+        // local mais on NE poussera rien vers Supabase — sans hydratation,
+        // un flush écraserait l'historique distant avec un état vide.
+        // /api/ready passera en 503 tant que le stockage est désactivé ainsi.
+        console.error(`Supabase : hydratation impossible (${err?.message || err}) — démarrage en local, flush distant désactivé.`);
+        remoteStorage.enabled = false;
+      }
     } else {
       console.warn(`Supabase inactif — variables manquantes : ${remoteStorage.missing.join(', ')}`);
     }
@@ -2776,7 +2964,10 @@ export async function startServer(
         sources.cfg?.syncMode === 'external' ? 0 : Number(sources.cfg?.syncIntervalSecs ?? 0);
       let syncTimer = null;
       if (Number.isFinite(intervalSecs) && intervalSecs > 0) {
+        let bgSyncRunning = false;
         const runBackgroundSync = async () => {
+          if (bgSyncRunning) return;
+          bgSyncRunning = true;
           try {
             const [cmpResult, sigResult] = await Promise.all([
               buildComparison({
@@ -2815,6 +3006,8 @@ export async function startServer(
             }
           } catch (err) {
             console.error('Erreur synchronisation automatique:', err);
+          } finally {
+            bgSyncRunning = false;
           }
         };
         syncTimer = setInterval(runBackgroundSync, intervalSecs * 1000);

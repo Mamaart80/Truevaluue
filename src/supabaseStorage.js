@@ -31,6 +31,11 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
   const key = cfg.supabaseServiceKey || null;
   const enabled = cfg.storageBackend === 'supabase' && Boolean(url && key);
   const restUrl = `${url}/rest/v1/app_state`;
+  const timeoutMs =
+    Number.isFinite(Number(cfg.supabaseTimeoutMs)) && Number(cfg.supabaseTimeoutMs) > 0
+      ? Number(cfg.supabaseTimeoutMs)
+      : 10_000;
+  const withTimeout = () => AbortSignal.timeout(timeoutMs);
 
   const missing = [];
   if (cfg.storageBackend === 'supabase') {
@@ -69,14 +74,33 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
       if (!enabled) {
         return { loaded, reason: missing.length ? `config manquante: ${missing.join(', ')}` : 'backend local' };
       }
-      const res = await fetchImpl(`${restUrl}?select=key,raw,value`, { headers: headers() });
+      // On ne récupère que `raw` (les octets exacts) : `value` fait double
+      // emploi en transfert à chaque démarrage. Toutes les écritures du
+      // flush incluent `raw`, donc aucune ligne légitime n'en est dépourvue.
+      const res = await fetchImpl(`${restUrl}?select=key,raw`, {
+        headers: headers(),
+        signal: withTimeout(),
+      });
       await check(res, 'get', 'app_state');
       const rows = await res.json();
       const byKey = new Map((Array.isArray(rows) ? rows : []).map((row) => [row.key, row]));
       for (const file of SUPABASE_FILES) {
         const row = byKey.get(file);
         if (!row) continue;
-        const text = typeof row.raw === 'string' ? row.raw : JSON.stringify(row.value ?? null);
+        if (typeof row.raw !== 'string') {
+          console.warn(`Supabase hydrate: pas de contenu raw pour ${file}, ligne ignorée`);
+          continue;
+        }
+        const text = row.raw;
+        // Un document distant illisible ne doit ni écraser le fichier local
+        // ni être marqué synchronisé : sinon le prochain flush pousserait
+        // un état de repli par-dessus des données saines.
+        try {
+          JSON.parse(text);
+        } catch {
+          console.warn(`Supabase hydrate: JSON invalide pour ${file}, ligne ignorée`);
+          continue;
+        }
         const target = path.join(dataDir, file);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, text, 'utf8');
@@ -114,6 +138,7 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
           method: 'POST',
           headers: { ...headers(), Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: JSON.stringify({ key: file, value, raw: body }),
+          signal: withTimeout(),
         });
         try {
           await check(res, 'put', file);
