@@ -70,7 +70,7 @@ La réponse contient `stockage: {saved: [...], skipped: [...]}` et `lab.dates[]`
 
 ## Limites
 
-- Si Supabase est indisponible au démarrage (délai `SUPABASE_TIMEOUT_SECS`, défaut 10 s), le serveur démarre sur l'état local mais **désactive tout flush distant** : un état non hydraté ne doit jamais écraser l'historique distant. `/api/ready` passe en 503 dans ce cas ; un redémarrage resynchronisera.
+- Si Supabase est indisponible au démarrage (délai d'hydratation `SUPABASE_HYDRATE_TIMEOUT_SECS`, défaut 90 s avec un second essai ; flush borné par `SUPABASE_TIMEOUT_SECS`, défaut 30 s), le serveur démarre sur l'état local mais **désactive tout flush distant** : un état non hydraté ne doit jamais écraser l'historique distant. `/api/ready` passe en 503 dans ce cas ; un redémarrage resynchronisera.
 - Les écritures sont des upserts par clé : elles sont idempotentes. Plusieurs synchronizeurs concurrents peuvent se succéder, le dernier gagne.
 - Le cron Cloudflare reste nécessaire pour déclencher `/api/cron/sync` ; seule la persistance a changé (KV → Supabase).
 - Le scraping Arbworld et la disponibilité de Polymarket restent des décisions du propriétaire (`docs/AUDIT.md` §6).

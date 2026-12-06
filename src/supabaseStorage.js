@@ -34,8 +34,12 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
   const timeoutMs =
     Number.isFinite(Number(cfg.supabaseTimeoutMs)) && Number(cfg.supabaseTimeoutMs) > 0
       ? Number(cfg.supabaseTimeoutMs)
-      : 10_000;
-  const withTimeout = () => AbortSignal.timeout(timeoutMs);
+      : 30_000;
+  const hydrateTimeoutMs =
+    Number.isFinite(Number(cfg.supabaseHydrateTimeoutMs)) && Number(cfg.supabaseHydrateTimeoutMs) > 0
+      ? Number(cfg.supabaseHydrateTimeoutMs)
+      : Math.max(timeoutMs, 90_000);
+  const withTimeout = (ms = timeoutMs) => AbortSignal.timeout(ms);
 
   const missing = [];
   if (cfg.storageBackend === 'supabase') {
@@ -77,10 +81,22 @@ export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {
       // On ne récupère que `raw` (les octets exacts) : `value` fait double
       // emploi en transfert à chaque démarrage. Toutes les écritures du
       // flush incluent `raw`, donc aucune ligne légitime n'en est dépourvue.
-      const res = await fetchImpl(`${restUrl}?select=key,raw`, {
-        headers: headers(),
-        signal: withTimeout(),
-      });
+      // Téléchargement complet de l'état : délai dédié, large, et un second
+      // essai sur échec réseau avant d'abandonner l'hydratation.
+      let res = null;
+      let lastError = null;
+      for (let attempt = 0; attempt < 2 && !res; attempt += 1) {
+        try {
+          res = await fetchImpl(`${restUrl}?select=key,raw`, {
+            headers: headers(),
+            signal: withTimeout(hydrateTimeoutMs),
+          });
+        } catch (err) {
+          lastError = err;
+          if (attempt === 0) console.warn(`Supabase hydrate: tentative 1 échouée (${err?.message || err}), nouvel essai…`);
+        }
+      }
+      if (!res) throw lastError || new Error('Supabase hydrate: réseau indisponible');
       await check(res, 'get', 'app_state');
       const rows = await res.json();
       const byKey = new Map((Array.isArray(rows) ? rows : []).map((row) => [row.key, row]));

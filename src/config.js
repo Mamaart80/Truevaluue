@@ -68,9 +68,12 @@ export function loadConfig() {
   sourceStaleSecs: envInt('SOURCE_STALE_SECS', 600),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
-  // Délai maximal des appels Supabase Storage (hydratation + flush) : sans
-  // borne, une réponse qui pend bloque le démarrage du serveur.
-  supabaseTimeoutMs: Math.max(1, envInt('SUPABASE_TIMEOUT_SECS', 10)) * 1000,
+  // Délai maximal des appels Supabase Storage : sans borne, une réponse qui
+  // pend bloque le démarrage du serveur. Le flush porte sur un fichier à la
+  // fois ; l'hydratation télécharge tout l'état (plusieurs Mo), donc un
+  // délai propre, très supérieur.
+  supabaseTimeoutMs: Math.max(1, envInt('SUPABASE_TIMEOUT_SECS', 30)) * 1000,
+  supabaseHydrateTimeoutMs: Math.max(1, envInt('SUPABASE_HYDRATE_TIMEOUT_SECS', 90)) * 1000,
   supabaseUrl: env('SUPABASE_URL'),
   // Nouvelle clé secrète (sb_secret_...) recommandée ; l'ancien service_role
   // reste accepté pour la compatibilité (dépréciation annoncée pour 2027).
