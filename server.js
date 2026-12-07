@@ -2455,6 +2455,18 @@ export function createApp(sourcesOrCfg = null) {
           roiParMarche[key] = roi.roiPct;
           marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate }), roi_indicatif: roi };
         }
+        // Couverture des six marchés Lab de la configuration : une
+        // observation « complète » au sens de la signature peut manquer
+        // un marché en probabilités — on compte les deux séparément.
+        const couvertureMarches = {};
+        for (const key of LAB_MARKETS) {
+          couvertureMarches[key] = items.filter((o) =>
+            (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))
+          ).length;
+        }
+        const sixMarches = items.filter((o) =>
+          LAB_MARKETS.every((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct)))
+        ).length;
         const roiParLigue = {};
         for (const lg of new Set(items.map((o) => o.league || '?'))) {
           const leagueItems = items.filter((o) => (o.league || '?') === lg);
@@ -2475,6 +2487,8 @@ export function createApp(sourcesOrCfg = null) {
           roi_par_marche: roiParMarche,
           roi_par_ligue: roiParLigue,
           marches,
+          six_marches: sixMarches,
+          couverture_marches: couvertureMarches,
           // Le statut se juge sur le seuil configuré, pas sur le minN de la
           // requête : ?minN=1 ne doit pas déclarer un échantillon exploitable.
           statut: played.length === 0 ? 'aucun résultat' : played.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',

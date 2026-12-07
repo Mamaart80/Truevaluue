@@ -887,6 +887,32 @@ test('Observatoire : les observations en conflit de score sont exclues des métr
   });
 });
 
+test('Observatoire : configurations expose la couverture des six marchés', async () => {
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/configurations?minN=1');
+    assert.equal(r.status, 200);
+    const cfg = r.body.configurations.find((c) => c.code === '1 | Oui | ? | G2');
+    assert.ok(cfg, 'code présent');
+    assert.equal(cfg.six_marches, 1, 'une seule des deux observations a les six marchés');
+    assert.equal(cfg.couverture_marches['1x2'], 2);
+    assert.equal(cfg.couverture_marches['half-time'], 1);
+    assert.equal(cfg.couverture_marches['over-under-1-5'], 1);
+  }, (sources) => {
+    const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
+    const full = observation(7, {
+      markets: {
+        '1x2': [side('1', 60, 1.7), side('X', 25, 4), side('2', 15, 6)],
+        btts: [side('Oui', 65, 1.6), side('Non', 35, 2.2)],
+        'half-time': [side('1', 40, 2.4), side('X', 35, 2.6), side('2', 25, 3.8)],
+        'over-under-1-5': [side('Over', 75, 1.3), side('Under', 25, 3.4)],
+        'over-under-2-5': [side('Under', 55, 1.9), side('Over', 45, 1.95)],
+        'over-under-3-5': [side('Under', 80, 1.25), side('Over', 20, 4.2)],
+      },
+    });
+    sources.labStore.observations = [observation(0), full];
+  });
+});
+
 test('Lab v2 : /compare prend le match le plus récent (date), pas le dernier inséré', async () => {
   await withApp(async (base) => {
     const r = await get(base, `/api/lab/v2/compare?codes=${encodeURIComponent('1 | Oui | ? | G2')}`);
