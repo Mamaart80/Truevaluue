@@ -1,6 +1,7 @@
 // Suivis : filtres de l'Observatoire (cfg | mk | lg) et suivis de matchs, avec carte de
-// réglages (changelog, entrées 006/007/010). Stockage local : aucune alerte
-// réelle n'est envoyée par cette maquette d'interface.
+// réglages (changelog, entrées 006/007/010). Stockage local, synchronisé au
+// serveur (state.syncAlertFollows, branché dans app.js) pour filtrer les
+// alertes Telegram réellement envoyées.
 
 import { state, saveFollows, saveMatchFollows } from './state.js';
 import { openCard, closeCard } from './ui/sheet.js';
@@ -112,6 +113,7 @@ export function saveF() {
   state.fw = state.fw.filter((x) => x.k !== d.old && x.k !== k);
   state.fw.push({ k, cfg: d.cfg, mk: d.mk, lg: d.lg, mode: d.mode, ev: d.ev, min: d.min });
   saveFollows();
+  state.syncAlertFollows?.();
   closeCard();
   toast(d.old ? 'Suivi mis à jour.' : 'Suivi ajouté.');
   state.re?.();
@@ -121,6 +123,7 @@ export function saveF() {
 export function delF() {
   state.fw = state.fw.filter((x) => x.k !== state.fd.old);
   saveFollows();
+  state.syncAlertFollows?.();
   closeCard();
   toast('Vous ne suivez plus ceci.');
   state.re?.();
@@ -198,6 +201,7 @@ export function saveMF() {
   state.mf = state.mf.filter((x) => x.id !== d.id);
   state.mf.push({ id: d.id, mk: d.mk, mode: d.mode, ev: d.ev, th: d.th });
   saveMatchFollows();
+  state.syncAlertFollows?.();
   closeCard();
   toast(d.old ? 'Suivi mis à jour.' : 'Match suivi.');
   state.re?.();
@@ -207,6 +211,7 @@ export function saveMF() {
 export function delMF() {
   state.mf = state.mf.filter((x) => x.id !== state.md.id);
   saveMatchFollows();
+  state.syncAlertFollows?.();
   closeCard();
   toast('Vous ne suivez plus ce match.');
   state.re?.();

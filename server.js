@@ -436,7 +436,20 @@ export function createApp(sourcesOrCfg = null) {
         heartbeats: calibration.getSourceHeartbeats?.(),
       }).ecarts;
       const sourcesStatus = buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore, calibration, gapStore });
-      return await alerts.evaluateAndSend({ ecarts, sourcesStatus });
+      const ecartResult = await alerts.evaluateAndSend({ ecarts, sourcesStatus });
+      // Alertes Observatoire : nouveautés Flashscore (signatures complètes
+      // fortes du jour) déjà collectées par le cron — même anti-spam/plafond.
+      let labResult = { envoyees: 0 };
+      try {
+        labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      } catch (err) {
+        console.error('Tick alertes Observatoire impossible:', err?.message || err);
+      }
+      return {
+        ...ecartResult,
+        envoyees: (ecartResult.envoyees || 0) + (labResult.envoyees || 0),
+        observatoire: labResult,
+      };
     } catch (err) {
       console.error('Tick alertes Telegram impossible:', err?.message || err);
       return { envoyees: 0, erreur: err?.message || String(err) };
@@ -592,6 +605,7 @@ export function createApp(sourcesOrCfg = null) {
       telegramUserId: claims.telegramUserId || null,
       username: claims.username || null,
       firstName: claims.firstName || null,
+      lang: claims.lang || null,
     };
     return next();
   });
@@ -685,6 +699,7 @@ export function createApp(sourcesOrCfg = null) {
       telegramUserId: verified.user.id,
       username: verified.user.username,
       firstName: verified.user.first_name,
+      lang: verified.user.language_code || null,
     });
 
     return sendJson(req, res, 200, {
@@ -1708,7 +1723,10 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, {
       ok: true,
       actif: Boolean(sub?.actif),
-      regles: sub?.rules || alerts.rules,
+      // Un abonnement sans chat_id connu ne peut rien recevoir : l'UI doit
+      // pouvoir l'afficher au lieu de prétendre que tout est actif.
+      chat_id_connu: Boolean(sub?.chat_id),
+      regles: alerts.rulesFor(sub),
       abonnement_souscrit: Boolean(calibration.getSubscription?.(userId)?.active),
     });
   });
@@ -1716,10 +1734,36 @@ export function createApp(sourcesOrCfg = null) {
   app.post('/api/v2/alertes', (req, res) => {
     const userId = req.auth?.telegramUserId;
     if (!userId) return sendError(req, res, 401, 'Authentification Telegram requise.');
+    // Réglages seuls (Profil/Suivis) : aucun changement d'activation.
+    if (req.body?.actif === undefined && req.body?.regles && typeof req.body.regles === 'object') {
+      const sub = alerts.updateRules(userId, req.body.regles, req.auth.lang);
+      return sendJson(req, res, 200, {
+        ok: true,
+        actif: Boolean(sub?.actif),
+        chat_id_connu: Boolean(sub?.chat_id),
+        regles: alerts.rulesFor(sub),
+      });
+    }
     const actif = req.body?.actif === true || req.body?.actif === '1';
     if (actif) {
-      const sub = alerts.subscribe(userId, req.body?.chat_id ?? null, req.body?.regles || {});
-      return sendJson(req, res, 200, { ok: true, actif: true, regles: sub?.rules || alerts.rules });
+      // Le chat_id n'est JAMAIS accepté du client (forgeable) : on conserve
+      // celui appris par le bot. Sans lui, activer ici ne livrerait rien.
+      const existing = alerts.getSubscription(userId);
+      if (!existing?.chat_id) {
+        return sendError(
+          req,
+          res,
+          409,
+          'Ouvrez le bot Telegram et envoyez /alertes pour activer vos alertes.'
+        );
+      }
+      const sub = alerts.subscribe(userId, null, req.body?.regles || {}, req.auth.lang);
+      return sendJson(req, res, 200, {
+        ok: true,
+        actif: true,
+        chat_id_connu: Boolean(sub?.chat_id),
+        regles: alerts.rulesFor(sub),
+      });
     }
     const removed = alerts.unsubscribe(userId);
     return sendJson(req, res, 200, { ok: true, actif: false, desabonne: removed });

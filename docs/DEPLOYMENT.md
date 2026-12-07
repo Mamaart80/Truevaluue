@@ -59,6 +59,15 @@ En production, le démarrage **échoue explicitement** si `ADMIN_PASSCODE`, `SES
 
 Sauvegarde applicative de `app_state` : `npm run backup:supabase` exporte toutes les lignes vers `backups/app_state-<horodatage>.json` (dossier gitignoré). Les observations de l'Observatoire terminées sont purgées au-delà de `LAB_RETENTION_DAYS` (défaut 365, 0 = désactivé).
 
+## Alertes Telegram
+
+Deux familles, même anti-spam par abonné et plafond quotidien (`ALERT_DAILY_CAP`, mergé avec les réglages par abonné validés et bornés côté serveur) :
+
+- **Écarts nets** Betfair × Polymarket : valeur nette, liquidité, fraîcheur des deux sources et coup d'envoi futur exigés (`ALERT_NET_MIN_PP`, `ALERT_PM_MIN_LIQUIDITY_USD`, `ALERT_MAX_AGE_S`) ; filtre optionnel « matchs suivis » synchronisé depuis l'UI (clé + seuil par suivi).
+- **Observatoire** : uniquement les nouveautés — observation jamais signalée (`firstCapturedAt` il y a moins de 6 h), match du jour non terminé, signature complète d'intensité forte/extrême ; désactivable par abonné (`observatoire: false`), filtre optionnel « suivis Observatoire » (configuration/marché/ligue/niveau).
+
+Le `chat_id` d'un abonné ne vient que des commandes du bot (`/start` le mémorise sans activer, `/alertes` active) : l'API `/api/v2/alertes` refuse une activation sans chat connu (409) et n'accepte jamais un `chat_id` fourni par le client. Heures calmes optionnelles par abonné : 22 h–8 h dans `ALERT_QUIET_TZ` (défaut `Europe/Paris`). Un échec 403/400 de Telegram désactive l'abonnement concerné au lieu de réessayer indéfiniment ; les journaux d'envoi des jours anciens sont purgés à chaque tick.
+
 ## Vérification
 
 ```bash

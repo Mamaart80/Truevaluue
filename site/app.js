@@ -154,11 +154,32 @@ async function alertSheet() {
     const a = await api.alertes();
     alertState = Boolean(a.actif);
     const tg = window.Telegram?.WebApp;
-    openSheet(`<h2 style="margin:0">Alertes Telegram</h2><p class="sm">État : ${alertState ? 'activées' : 'désactivées'} · valeur nette ≥ ${a.regles?.netMinPp ?? 4} pts · liquidité ≥ ${a.regles?.pmMinLiquidityUsd ?? 5000} $ · plafond ${a.regles?.dailyCap ?? 10}/jour.</p><button type="button" class="btn" data-alertes-set="1">${alertState ? 'Désactiver' : 'Activer'}</button><p class="sm">${esc(tg ? 'Les alertes sont liées à votre compte Telegram.' : 'Ouvrez cette page depuis Telegram pour gérer les alertes.')}</p>${FOOT}`, { label: 'Alertes Telegram' });
+    openSheet(`<h2 style="margin:0">Alertes Telegram</h2><p class="sm">État : ${alertState ? 'activées' : 'désactivées'} · valeur nette ≥ ${a.regles?.netMinPp ?? 4} pts · liquidité ≥ ${a.regles?.pmMinLiquidityUsd ?? 5000} $ · plafond ${a.regles?.dailyCap ?? 10}/jour · nouvelles signatures Observatoire incluses.</p>${alertState && a.chat_id_connu === false ? '<p class="sm">Aucun chat Telegram lié pour l’instant : envoyez /alertes à @truvaluebot, sinon rien ne peut vous être livré.</p>' : ''}<button type="button" class="btn" data-alertes-set="1">${alertState ? 'Désactiver' : 'Activer'}</button><p class="sm">${esc(tg ? 'Les alertes sont liées à votre compte Telegram.' : 'Ouvrez cette page depuis Telegram pour gérer les alertes.')}</p>${FOOT}`, { label: 'Alertes Telegram' });
   } catch (err) {
     openSheet(`<div class="bn down" role="alert">${esc(err?.message || 'Alertes indisponibles.')}</div>${FOOT}`);
   }
 }
+
+// Synchronise les suivis locaux au serveur : le moteur d'alerte filtre
+// alors les écarts (matchs suivis + seuil) et les nouveautés Observatoire
+// (configuration/marché/ligue + niveau) au lieu de tout envoyer à tous.
+function syncAlertFollows() {
+  const followedMatches = state.mf
+    .filter((f) => f.mode !== 'none' && !(f.mode === 'custom' && f.ev?.th === false))
+    .map((f) => ({ key: f.id, th: f.mode === 'custom' ? (f.th ?? 2) : 0 }));
+  const followedObservatoire = state.fw
+    .filter((f) => f.mode !== 'none')
+    .map((f) => ({
+      cfg: f.cfg || null,
+      mk: f.mk || null,
+      lg: f.lg != null ? (state.cache.lab?.LG?.[f.lg]?.[0] ?? null) : null,
+      min: f.min || 'all',
+    }));
+  return api
+    .setAlertRules({ onlyFollowedMatches: true, onlyFollowedObservatoire: true, followedMatches, followedObservatoire })
+    .catch(() => {});
+}
+state.syncAlertFollows = syncAlertFollows;
 
 function applyTelegramTheme(tg) {
   const root = document.documentElement;
@@ -271,8 +292,40 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (d.pft) { state.pf.theme = d.pft; saveProfile(); applyTheme(); return render(); }
-  if (d.pf) { state.pf[d.pf] = !state.pf[d.pf]; saveProfile(); return render(); }
-  if (d.pfc) { state.pf.cap = Number(d.pfc); saveProfile(); return render(); }
+  if (d.pf) {
+    // Les réglages de notifications sont synchronisés au serveur (sinon
+    // l'interrupteur ne ferait que changer une préférence locale).
+    state.pf[d.pf] = !state.pf[d.pf];
+    saveProfile();
+    const view = state.pf[d.pf];
+    if (d.pf === 'al') {
+      api.setAlertes(view).catch((err) => {
+        state.pf.al = !view;
+        saveProfile();
+        toast(err?.message || 'Alertes indisponibles hors Telegram.');
+        render();
+      });
+    } else if (d.pf === 'quiet') {
+      api.setAlertRules({ quietHours: view }).catch(() => {
+        state.pf.quiet = !view;
+        saveProfile();
+        render();
+      });
+    }
+    return render();
+  }
+  if (d.pfc) {
+    const previousCap = state.pf.cap;
+    state.pf.cap = Number(d.pfc);
+    saveProfile();
+    const cap = state.pf.cap;
+    api.setAlertRules({ dailyCap: cap }).catch(() => {
+      state.pf.cap = previousCap;
+      saveProfile();
+      render();
+    });
+    return render();
+  }
   if (d.doc) return openSheet(docSheet(d.doc), { label: 'Information' });
   if (d.pa) {
     const x = d.pa;
@@ -281,7 +334,7 @@ document.addEventListener('click', async (e) => {
     if (x === 'gloss') return glossary();
     if (x === 'exp') return toast('Export demandé : le fichier sera envoyé sur Telegram.');
     if (x === 'del') return openSheet(docSheet('del'), { label: 'Suppression' });
-    if (x === 'delok') { deleteAll(); return render(); }
+    if (x === 'delok') { api.setAlertes(false).catch(() => {}); deleteAll(); return render(); }
     return toast('Bientôt disponible.');
   }
 

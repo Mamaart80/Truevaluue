@@ -79,11 +79,18 @@ export const api = {
   resultats: (params = {}) => request(`/resultats?${new URLSearchParams(params)}`),
   sources: () => request('/sources/status'),
   alertes: () => request('/alertes'),
-  setAlertes: (actif, chatId = null) =>
+  // Le chat_id n'est jamais envoyé par le client : seul le bot le connaît.
+  setAlertes: (actif, regles = null) =>
     request('/alertes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actif, chat_id: chatId }),
+      body: JSON.stringify({ actif, ...(regles ? { regles } : {}) }),
+    }),
+  setAlertRules: (regles) =>
+    request('/alertes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ regles }),
     }),
   // Observatoire des marchés (ex-Lab v2) — Flashscore (source unique).
   labOverview: () => requestLab('/overview'),

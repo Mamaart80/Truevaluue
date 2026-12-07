@@ -134,6 +134,7 @@ export function verifyTelegramInitData(initData, botToken, maxAgeSecs = 86400) {
           id: String(parsed.id),
           username: typeof parsed.username === 'string' ? parsed.username : null,
           first_name: typeof parsed.first_name === 'string' ? parsed.first_name : null,
+          language_code: typeof parsed.language_code === 'string' ? parsed.language_code : null,
         };
       }
     } catch {

@@ -60,6 +60,8 @@ export function loadConfig() {
     paymentsEnabled: env('PAYMENTS_ENABLED') === '1',
     telegramBotToken: env('TELEGRAM_BOT_TOKEN'),
     telegramWebhookSecret: env('TELEGRAM_WEBHOOK_SECRET'),
+    telegramBotUsername: env('TELEGRAM_BOT_USERNAME'),
+    alertQuietTz: env('ALERT_QUIET_TZ') || 'Europe/Paris',
     telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 1500),
   alertNetMinPp: envInt('ALERT_NET_MIN_PP', 4),
   alertPmMinLiquidityUsd: envInt('ALERT_PM_MIN_LIQUIDITY_USD', 5000),
