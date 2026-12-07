@@ -178,14 +178,20 @@ test('Flashscore : domicile par vote majoritaire, un bookmaker inversé ne méla
   const payloadVote = {
     data: {
       findOddsByEventId: {
-        settings: { bookmakers: [{ bookmaker: { id: 1, name: 'BookA' } }, { bookmaker: { id: 2, name: 'BookB' } }] },
-        odds: [entry(1, 2.0, 3.4, 3.4), entry(2, 2.4, 2.8, 3.3, true)],
+        settings: {
+          bookmakers: [
+            { bookmaker: { id: 1, name: 'BookA' } },
+            { bookmaker: { id: 2, name: 'BookB' } },
+            { bookmaker: { id: 3, name: 'BookC' } },
+          ],
+        },
+        odds: [entry(1, 2.0, 3.4, 3.4), entry(2, 2.4, 2.8, 3.3, true), entry(3, 2.2, 3.2, 3.5)],
       },
     },
   };
   const m = normalizeOddsPayload(payloadVote).markets['1x2'];
-  assert.equal(m.find((s) => s.label === '1').consensusOdds, 2.2, 'médiane des cotes domicile (2.0, 2.4), pas un mélange');
-  assert.equal(m.find((s) => s.label === '2').consensusOdds, 3.1, 'médiane des cotes extérieur (3.4, 2.8)');
+  assert.equal(m.find((s) => s.label === '1').consensusOdds, 2.2, 'médiane des cotes domicile (2.0, 2.4, 2.2), pas un mélange');
+  assert.equal(m.find((s) => s.label === '2').consensusOdds, 3.2, 'médiane des cotes extérieur (3.4, 2.8, 3.2)');
   assert.equal(m.find((s) => s.label === '1').oddsByBookmaker.BookB, 2.4, 'le book inversé est rattaché par identifiant');
 });
 
@@ -215,6 +221,45 @@ test('Flashscore : consensus restreint aux books proposant toutes les issues', (
   const m = normalizeOddsPayload(payloadPartial).markets['1x2'];
   assert.equal(m.find((s) => s.label === '2').consensusOdds, 3.0, 'le book incomplet ne pollue pas la médiane extérieur');
   assert.deepEqual(Object.keys(m.find((s) => s.label === '1').oddsByBookmaker), ['BookA']);
+});
+
+test('Flashscore : votes domicile à égalité parfaite -> marché rejeté plutôt que deviné', () => {
+  const item = (pid, value) => ({ value: String(value), opening: String(value), active: true, eventParticipantId: pid });
+  const entry = (bookmakerId, reversed) => ({
+    bookmakerId,
+    bettingType: 'HOME_DRAW_AWAY',
+    bettingScope: 'FULL_TIME',
+    odds: reversed
+      ? [item('AWAYID', 3.0), item('HOMEID', 2.0), item(null, 3.4)]
+      : [item('HOMEID', 2.0), item('AWAYID', 3.0), item(null, 3.4)],
+  });
+  const tiePayload = {
+    data: {
+      findOddsByEventId: {
+        settings: { bookmakers: [{ bookmaker: { id: 1, name: 'BookA' } }, { bookmaker: { id: 2, name: 'BookB' } }] },
+        odds: [entry(1, false), entry(2, true)],
+      },
+    },
+  };
+  assert.equal(normalizeOddsPayload(tiePayload).markets['1x2'], undefined, 'égalité 1-1 : aucune issue 1/2 publiée');
+});
+
+test('Flashscore : aucun book complet -> marché abandonné, pas de consensus asymétrique', () => {
+  const item = (pid, value) => ({ value: String(value), opening: String(value), active: true, eventParticipantId: pid });
+  const partialOnly = {
+    data: {
+      findOddsByEventId: {
+        settings: { bookmakers: [{ bookmaker: { id: 1, name: 'BookA' } }] },
+        odds: [{
+          bookmakerId: 1,
+          bettingType: 'HOME_DRAW_AWAY',
+          bettingScope: 'FULL_TIME',
+          odds: [item('HOMEID', 1.0), item('AWAYID', 3.0), item(null, 3.4)],
+        }],
+      },
+    },
+  };
+  assert.equal(normalizeOddsPayload(partialOnly).markets['1x2'], undefined);
 });
 
 test('Flashscore : désactivé sans opt-in explicite', async () => {

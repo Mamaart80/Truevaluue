@@ -171,11 +171,12 @@ export function parsePeriodScores(text = '') {
 function aggregateSides(perBookmaker, labels) {
   // Médianes calculées sur les seuls books proposant TOUTES les issues :
   // mélanger des ensembles de books différents par issue fausserait la
-  // marge retirée ensuite. Repli sur tous les books si aucun n'est complet.
-  const complete = [...perBookmaker.entries()].filter(([, bucket]) =>
+  // marge retirée ensuite. Si aucun book n'est complet, le marché est
+  // abandonné (null) plutôt que de publier un consensus incohérent.
+  const source = [...perBookmaker.entries()].filter(([, bucket]) =>
     labels.every((l) => bucket[l] !== undefined)
   );
-  const source = complete.length ? complete : [...perBookmaker.entries()];
+  if (!source.length) return null;
   const sides = [];
   for (const label of labels) {
     const oddsByBookmaker = {};
@@ -254,11 +255,14 @@ export function normalizeOddsPayload(payload = {}) {
   let votedHomeId = null;
   let votedAwayId = null;
   let bestVotes = 0;
-  for (const [pair, count] of pairVotes) {
-    if (count > bestVotes) {
-      bestVotes = count;
-      [votedHomeId, votedAwayId] = pair.split('|');
-    }
+  for (const [, count] of pairVotes) bestVotes = Math.max(bestVotes, count);
+  const winningPairs = [...pairVotes.entries()].filter(([, count]) => count === bestVotes);
+  // Égalité parfaite entre paires différentes : aucune circonscription
+  // fiable du domicile — les entrées concernées seront ignorées (marché
+  // perdu) plutôt que de risquer une inversion silencieuse 1/2.
+  const ambiguousHome = winningPairs.length > 1;
+  if (!ambiguousHome && winningPairs.length === 1) {
+    [votedHomeId, votedAwayId] = winningPairs[0][0].split('|');
   }
 
   const collect = (bettingType, bettingScope, extract) => {
@@ -293,11 +297,11 @@ export function normalizeOddsPayload(payload = {}) {
     const home =
       byId(homeIds) ||
       (votedHomeId ? byId(new Set([votedHomeId])) : null) ||
-      (!votedHomeId ? withParticipant[0] : null);
+      (!votedHomeId && !ambiguousHome ? withParticipant[0] : null);
     const away =
       byId(awayIds) ||
       (votedAwayId ? byId(new Set([votedAwayId])) : null) ||
-      (!votedHomeId ? withParticipant.find((item) => item !== home) || withParticipant[1] : null);
+      (!votedHomeId && !ambiguousHome ? withParticipant.find((item) => item !== home) || withParticipant[1] : null);
     if (!home || !away) return null;
     return { 1: sideOf(home), X: sideOf(draw), 2: sideOf(away) };
   };
