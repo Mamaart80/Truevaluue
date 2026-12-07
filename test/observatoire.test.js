@@ -34,12 +34,23 @@ test('normalisation des cotes : méthodes proportionnelle, Shin et puissance', (
     assert.equal(Math.round(result.values.reduce((a, b) => a + b, 0)), 100);
     assert.ok(result.values[0] > 0);
   }
+
+  // Shin/Power ne doivent pas dégénérer en proportionnel (racine triviale
+  // sur probabilités normalisées par la somme) : sur un marché à favori
+  // court, les trois méthodes donnent des valeurs distinctes.
+  const fancy = [1.6, 3.8, 5.5];
+  const prop = normalizeOdds(fancy).values;
+  assert.notDeepEqual(normalizeOdds(fancy, { marginMethod: 'power' }).values, prop);
+  assert.notDeepEqual(normalizeOdds(fancy, { marginMethod: 'shin' }).values, prop);
+  assert.equal(normalizeOdds(fancy, { marginMethod: 'power' }).method, 'power');
 });
 
 test('aucune cote manquante n’est inventée', () => {
   const result = normalizeOdds([2, null, 4]);
   assert.equal(result.complete, false);
   assert.equal(result.values[1], null);
+  assert.equal(result.values[0], null, 'marché incomplet : aucune probabilité publiée, pas de brute gonflée de la marge');
+  assert.equal(result.rawValues[0], 50, 'la brute reste disponible en rawValues');
   assert.equal(result.marginPct, null);
 });
 
@@ -55,7 +66,8 @@ test('normalisation des cotes : entrées invalides ou vides', () => {
   const invalid = normalizeOdds([1, 0, -2, 'abc', Number.NaN, 2]);
   assert.equal(invalid.complete, false);
   assert.deepEqual(invalid.values.slice(0, 5), [null, null, null, null, null]);
-  assert.equal(invalid.values[5], 50);
+  assert.equal(invalid.values[5], null, 'ensemble incomplet : même la cote valide ne publie pas sa brute');
+  assert.equal(invalid.rawValues[5], 50);
   assert.equal(invalid.marginPct, null);
   assert.equal(normalizeOdds([2, undefined, 4]).complete, false);
 });
@@ -476,6 +488,24 @@ test('marketMetrics : définition unique du succès (taux=baseRate=brier-cible),
   assert.equal(m.baseRate, 50, 'baseRate == taux');
   assert.equal(m.intensity.faible.taux, 50, 'intensity == taux');
   assert.equal(m.ic95.length, 2);
+});
+
+test('marketMetrics : hits exposé, Brier qualifié, rétrécissement vers le priorRate', () => {
+  const recs = Array.from({ length: 10 }, (_, i) => ({
+    market: '1x2', league: 'L', date: '2026-01-01', probPct: 60,
+    outcome: i < 8 ? '1' : 'X', favoriteLabel: '1', intensity: 'forte',
+    sides: [{ label: '1', probPct: 60 }, { label: 'X', probPct: 25 }, { label: '2', probPct: 15 }],
+  }));
+  const m = marketMetrics(recs, { priorRate: 0.5 });
+  assert.equal(m.hits, 8);
+  assert.equal(m.taux, 80);
+  assert.equal(m.brier_favori, m.brier, 'brier historique = qualification explicite favori');
+  assert.ok(Number.isFinite(m.brier_multiclasse) && m.brier_multiclasse > 0, 'Brier multiclasse calculé depuis sides');
+  // 8/10 rétréci vers 50 % avec 100 pseudo-observations : (8 + 50) / 110 ≈ 52,7
+  assert.ok(Math.abs(m.taux_shrink - 52.73) < 0.1, `rétrécissement vers le prior, pas vers 0 : ${m.taux_shrink}`);
+  assert.equal(m.favorite, '1');
+  const sansSides = marketMetrics(recs.map(({ sides: _sides, ...r }) => r));
+  assert.equal(sansSides.brier_multiclasse, null, 'pas de sides -> pas de multiclasse inventé');
 });
 
 test('marketMetrics : probabilité 100 comptée dans le dernier bucket de calibration', () => {

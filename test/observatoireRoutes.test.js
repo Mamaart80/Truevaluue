@@ -222,16 +222,16 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
   });
 });
 
-test('Lab v2 : le score Flashscore fait foi, même sans recoupement externe', async () => {
+test('Lab v2 : le score Flashscore fait foi, sauf conflit interne de la source', async () => {
   await withApp(
     async (base) => {
       const perf = await get(base, '/api/lab/v2/performance?minN=1');
-      assert.equal(perf.body.par_marche['1x2'].n, 2, 'les deux scores Flashscore sont comptés');
+      assert.equal(perf.body.par_marche['1x2'].n, 1, 'le score en conflit (résultat non vérifié) est exclu des métriques');
       assert.equal(perf.body.par_marche['1x2'].taux, 100);
 
       const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
       assert.equal(cfg.body.configurations[0].taux, 100);
-      assert.equal(cfg.body.configurations[0].joues, 2);
+      assert.equal(cfg.body.configurations[0].joues, 1);
     },
     (sources) => {
       sources.labStore.observations = [
@@ -870,6 +870,20 @@ test('Observatoire : ROI calculé sur les paris cotés, avec repli sur la cote e
       markets: { '1x2': [{ label: '1', probPct: 60, rawPct: 50 }] },
     }));
     sources.labStore.observations = [...sources.labStore.observations, ...saved];
+  });
+});
+
+test('Observatoire : les observations en conflit de score sont exclues des métriques', async () => {
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/performance?market=1x2');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.par_marche['1x2'].n, 1, 'seule l’observation au score cohérent compte');
+    assert.equal(r.body.par_marche['1x2'].hits, 1);
+  }, (sources) => {
+    sources.labStore.observations = [
+      observation(0),
+      observation(1, { fixtureId: 999, results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0, resultVerified: false } }),
+    ];
   });
 });
 

@@ -69,39 +69,41 @@ function solveByBisection(fn, lo, hi, iterations = 80) {
   return (a + b) / 2;
 }
 
-// Shin (1993) : résout z tel que sum(p_i(z)) = 1.
+// Shin (1993) : on résout z sur les probabilités implicites BRUTES
+// q_i = 100/cote_i (dont la somme dépasse 1 à cause de la marge) :
+// sum_i [sqrt(z² + 4(1−z) q_i²) − z] / [2(1−z)] = 1.
+// NB : normaliser d'abord par la somme rendrait z = 0 racine triviale
+// et Shin identique au proportionnel — c'était le bug précédent.
 function shinProbabilities(raw) {
-  const sum = raw.reduce((a, b) => a + b, 0);
+  const q = raw.map((p) => p / 100);
+  const term = (z, p) =>
+    (Math.sqrt(z ** 2 + 4 * (1 - z) * p ** 2) - z) / (2 * (1 - z));
   const z = solveByBisection(
     (candidate) => {
       if (candidate >= 1) return -1;
-      const total = raw.reduce(
-        (acc, p) =>
-          acc + (Math.sqrt(candidate ** 2 + 4 * (1 - candidate) * (p / sum) ** 2) - candidate) / (2 * (1 - candidate)),
-        0
-      );
-      return total - 1;
+      return q.reduce((acc, p) => acc + term(candidate, p), 0) - 1;
     },
     0,
-    0.99
+    0.999999
   );
   if (z === null) return null;
-  return raw.map((p) => {
-    const value = (Math.sqrt(z ** 2 + 4 * (1 - z) * (p / sum) ** 2) - z) / (2 * (1 - z));
-    return value * 100;
-  });
+  return q.map((p) => term(z, p) * 100);
 }
 
-// Méthode puissance : p_i = pi_i^k tel que sum = 1.
+// Méthode puissance : q_i^k dont la somme vaut 1, sur les probabilités
+// implicites brutes. Normaliser d'abord par la somme rendrait k = 1
+// toujours racine (méthode dégénérée en proportionnel).
 function powerProbabilities(raw) {
-  const sum = raw.reduce((a, b) => a + b, 0);
+  const q = raw.map((p) => p / 100);
+  const sum = q.reduce((a, b) => a + b, 0);
+  if (sum <= 1) return q.map((p) => (p / sum) * 100);
   const k = solveByBisection(
-    (exponent) => raw.reduce((acc, p) => acc + (p / sum) ** exponent, 0) - 1,
+    (exponent) => q.reduce((acc, p) => acc + p ** exponent, 0) - 1,
     1,
-    5
+    100
   );
   if (k === null) return null;
-  return raw.map((p) => (p / sum) ** k * 100);
+  return q.map((p) => p ** k * 100);
 }
 
 /**
@@ -114,18 +116,31 @@ export function normalizeOdds(odds, options = {}) {
   const raw = values.map((v) => (Number.isFinite(v) && v > 1 ? 100 / v : null));
   const complete = raw.every((v) => v !== null) && raw.length > 0;
   if (!complete) {
-    return { values: raw, rawValues: raw, marginPct: null, method: o.marginMethod, complete: false };
+    // Marché incomplet : aucune probabilité n'est publiée. Servir les
+    // valeurs brutes des autres issues les mélangerait aux probabilités
+    // normalisées (gonflées de la marge) dans toutes les métriques.
+    return {
+      values: raw.map(() => null),
+      rawValues: raw.map((v) => round(v)),
+      marginPct: null,
+      method: o.marginMethod,
+      complete: false,
+    };
   }
   const sum = raw.reduce((a, b) => a + b, 0);
   let normalized = null;
+  let usedMethod = o.marginMethod;
   if (o.marginMethod === 'shin') normalized = shinProbabilities(raw);
   else if (o.marginMethod === 'power') normalized = powerProbabilities(raw);
-  if (!normalized) normalized = raw.map((v) => (v / sum) * 100);
+  if (!normalized) {
+    normalized = raw.map((v) => (v / sum) * 100);
+    usedMethod = 'proportional';
+  }
   return {
     values: normalized.map((v) => round(v)),
     rawValues: raw.map((v) => round(v)),
     marginPct: round(sum - 100),
-    method: o.marginMethod,
+    method: usedMethod,
     complete: true,
   };
 }
@@ -328,7 +343,7 @@ export function marketMetrics(records = [], options = {}) {
   const list = records.filter((r) => r && Number.isFinite(r.probPct) && r.outcome != null);
   const n = list.length;
   if (n === 0) {
-    return { n: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, logloss: null, calibration: [], baseRate: null };
+    return { n: 0, hits: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, brier_favori: null, brier_multiclasse: null, logloss: null, calibration: [], baseRate: null };
   }
   const dates = list.map((r) => String(r.date || '').slice(0, 10)).filter(Boolean).sort();
   // Définition unique du « succès » : l'issue réelle égale le favori. `isFavorite`
@@ -339,6 +354,22 @@ export function marketMetrics(records = [], options = {}) {
   const probs = list.map((r) => Math.min(1, Math.max(0, r.probPct / 100)));
   const outcomes = list.map((r) => (hitOf(r) ? 1 : 0));
   const brier = round(probs.reduce((a, p, i) => a + (p - outcomes[i]) ** 2, 0) / n, 4);
+  // Brier multiclasse (toutes les issues, 0..2) seulement si chaque
+  // enregistrement porte ses probabilités par issue ; sinon null plutôt
+  // qu'un mélange partiel. `brier` reste l'historique binaire sur le favori.
+  const brierMulticlasse = list.every((r) => Array.isArray(r.sides) && r.sides.length > 0)
+    ? round(
+        list.reduce(
+          (acc, r) =>
+            acc + r.sides.reduce((a, s) => {
+              const p = Math.min(1, Math.max(0, s.probPct / 100));
+              return a + (p - (s.label === r.outcome ? 1 : 0)) ** 2;
+            }, 0),
+          0
+        ) / n,
+        4
+      )
+    : null;
   const logloss = round(
     -probs.reduce((a, p, i) => a + (outcomes[i] ? Math.log(Math.max(p, 1e-9)) : Math.log(Math.max(1 - p, 1e-9))), 0) / n,
     4
@@ -368,15 +399,36 @@ export function marketMetrics(records = [], options = {}) {
       : n < o.lowReliabilityMaxN
       ? 'fiabilité faible'
       : 'exploitable';
+  // Rétrécissement vers le taux de référence (global si l'appelant le
+  // fournit via priorRate, sinon 50 %) : rétrécir vers 0 % biaiserait
+  // systématiquement les petits échantillons vers le bas.
+  const priorRate = Math.min(1, Math.max(0, Number(o.priorRate ?? 0.5)));
+  const favoriteMode = (() => {
+    const counts = new Map();
+    for (const r of list) {
+      if (r.favoriteLabel != null) counts.set(r.favoriteLabel, (counts.get(r.favoriteLabel) || 0) + 1);
+    }
+    let best = null;
+    let bestCount = 0;
+    for (const [label, count] of counts) {
+      if (count > bestCount) { best = label; bestCount = count; }
+    }
+    return best;
+  })();
   return {
     n,
+    hits: favoriteHits,
     status,
     periode: dates.length ? { min: dates[0], max: dates.at(-1) } : null,
-    favorite: [...list].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).at(-1)?.favoriteLabel ?? null,
+    // Favori le plus fréquent dans l'échantillon (l'agrégat n'a pas de
+    // favori unique ; l'ancien champ désignait celui du dernier match).
+    favorite: favoriteMode,
     taux: round((favoriteHits / n) * 100, 1),
     ic95: [lo, hi],
-    taux_shrink: shrinkRate(favoriteHits, n, 0, o.shrinkageStrength),
+    taux_shrink: shrinkRate(favoriteHits, n, priorRate * o.shrinkageStrength, o.shrinkageStrength),
     brier,
+    brier_favori: brier,
+    brier_multiclasse: brierMulticlasse,
     logloss,
     calibration: buckets,
     baseRate: round(baseRate, 1),
@@ -410,24 +462,23 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(r);
   }
-  const cells = [...byKey.entries()].map(([key, rows]) => {
-    const [market, league] = key.split('||');
-    const metrics = marketMetrics(rows, o);
-    return { market, league, ...metrics };
-  });
-  // Taux global + effectif calculés une seule fois (avant, recalculés 3×/cellule).
+  // Taux global d'abord : il sert de prior au rétrécissement des cellules
+  // et de référence aux tests — contre le RESTE du global (échantillons
+  // indépendants), pas contre un global qui inclut la cellule testée.
   const globalMetrics = marketMetrics(records, o);
   const globalRate = globalMetrics.taux;
   const globalN = globalMetrics.n;
+  const globalHits = globalMetrics.hits;
+  const cellOptions = { ...o, priorRate: globalRate !== null ? globalRate / 100 : 0.5 };
+  const cells = [...byKey.entries()].map(([key, rows]) => {
+    const [market, league] = key.split('||');
+    const metrics = marketMetrics(rows, cellOptions);
+    return { market, league, ...metrics };
+  });
   const tests = cells
     .filter((c) => c.n >= o.minLeagueN)
     .map((c) =>
-      twoProportionPValue(
-        round((c.taux / 100) * c.n),
-        c.n,
-        round(((globalRate ?? 0) / 100) * globalN),
-        globalN
-      )
+      twoProportionPValue(c.hits, c.n, globalHits - c.hits, globalN - c.n)
     );
   const fdr = fdrAdjust(tests);
   let idx = 0;

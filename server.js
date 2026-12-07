@@ -1646,6 +1646,7 @@ export function createApp(sourcesOrCfg = null) {
       for (const o of labStore.observations || []) {
         const r = o.results || {};
         if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
+        if (r.resultVerified === false) continue; // score en conflit interne : ne pas l'afficher comme résultat
         const key = resultatsKey(o.home, o.away, o.date);
         if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
         seenKeys.add(key);
@@ -1805,6 +1806,10 @@ export function createApp(sourcesOrCfg = null) {
   const computeLabRecords = (list = labStore.observations) => {
     const records = [];
     for (const obs of list || []) {
+      // Scores en conflit interne (somme des périodes ≠ score feed) :
+      // exclus des métriques tant que la source ne les a pas réconciliés —
+      // les compter reviendrait à entraîner les taux sur du suspect.
+      if (obs?.results?.resultVerified === false) continue;
       for (const market of LAB_MARKETS) {
         // Source unique Flashscore : le score du feed fait foi pour les métriques.
         const sides = obs?.markets?.[market] || [];
@@ -1842,6 +1847,10 @@ export function createApp(sourcesOrCfg = null) {
             : null,
           recordedOdds,
           rawPct: fav.rawPct ?? null,
+          sides: sides
+            .filter((s) => Number.isFinite(s.probPct))
+            .map((s) => ({ label: s.label, probPct: s.probPct })),
+          resultVerified: obs.results?.resultVerified ?? null,
         });
       }
     }
@@ -1978,11 +1987,14 @@ export function createApp(sourcesOrCfg = null) {
     const concordance = { convergences: 0, neutrals: 0, contradictions: 0, unavailable: 0 };
     for (const [key, sides] of Object.entries(markets)) {
       const byBook = new Map();
+      // Le favori d'un bookmaker se déduit de SES cotes (la plus basse),
+      // pas de la probabilité consensus — sinon tous les books convergent
+      // mécaniquement vers le favori consensus et la mesure ne sert à rien.
       for (const s of sides) {
-        for (const [name] of Object.entries(s.oddsByBookmaker || {})) {
-          if (!name || !Number.isFinite(s.probPct)) continue;
-          const current = byBook.get(name) || { label: null, prob: -1 };
-          if (s.probPct > current.prob) byBook.set(name, { label: s.label, prob: s.probPct });
+        for (const [name, odds] of Object.entries(s.oddsByBookmaker || {})) {
+          if (!name || !Number.isFinite(odds) || odds <= 1) continue;
+          const current = byBook.get(name);
+          if (!current || odds < current.odds) byBook.set(name, { label: s.label, odds });
         }
       }
       if (byBook.size === 0) {
@@ -2426,12 +2438,14 @@ export function createApp(sourcesOrCfg = null) {
         const played = items.filter(
           (o) =>
             Number.isFinite(o.results?.homeScore) &&
-            Number.isFinite(o.results?.awayScore)
+            Number.isFinite(o.results?.awayScore) &&
+            o.results?.resultVerified !== false
         );
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
         const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
         // Le ROI dépend de la configuration : ne jamais réutiliser le ROI global.
         const records = labRecords(items);
+        const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
         const roiParMarche = {};
         const marches = {};
         for (const key of LAB_MARKETS) {
@@ -2439,7 +2453,7 @@ export function createApp(sourcesOrCfg = null) {
           if (!rows.length) continue;
           const roi = simulatedRoi(rows, labOptions);
           roiParMarche[key] = roi.roiPct;
-          marches[key] = { ...marketMetrics(rows, labOptions), roi_indicatif: roi };
+          marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate }), roi_indicatif: roi };
         }
         const roiParLigue = {};
         for (const lg of new Set(items.map((o) => o.league || '?'))) {
@@ -2461,7 +2475,9 @@ export function createApp(sourcesOrCfg = null) {
           roi_par_marche: roiParMarche,
           roi_par_ligue: roiParLigue,
           marches,
-          statut: played.length === 0 ? 'aucun résultat' : played.length < minN ? 'échantillon insuffisant' : 'exploitable',
+          // Le statut se juge sur le seuil configuré, pas sur le minN de la
+          // requête : ?minN=1 ne doit pas déclarer un échantillon exploitable.
+          statut: played.length === 0 ? 'aucun résultat' : played.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',
         };
       })
       .sort((a, b) => b.n - a.n);
@@ -2483,11 +2499,12 @@ export function createApp(sourcesOrCfg = null) {
     const market = String(req.query?.market || 'all');
     const league = String(req.query?.league || 'all');
     const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
+    const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
     const perMarket = {};
     for (const key of new Set(filtered.map((r) => r.market))) {
       const rows = filtered.filter((r) => r.market === key);
       perMarket[key] = {
-        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN }),
+        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
         roi_indicatif: simulatedRoi(rows, labOptions),
       };
     }
@@ -2495,7 +2512,7 @@ export function createApp(sourcesOrCfg = null) {
     for (const name of new Set(filtered.map((r) => r.league))) {
       const rows = filtered.filter((r) => r.league === name);
       perLeague[name] = {
-        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN }),
+        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
         roi_indicatif: simulatedRoi(rows, labOptions),
       };
     }
@@ -2584,16 +2601,28 @@ export function createApp(sourcesOrCfg = null) {
       if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
       byCode.get(o.signature.code).push(o);
     }
+    const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
     const candidates = [...byCode.entries()]
       .filter(
         ([, items]) =>
-          items.filter((o) => Number.isFinite(o.results?.homeScore)).length >=
-          labOptions.minSignatureN
+          items.filter(
+            (o) =>
+              Number.isFinite(o.results?.homeScore) &&
+              Number.isFinite(o.results?.awayScore) &&
+              o.results?.resultVerified !== false
+          ).length >= labOptions.minSignatureN
       )
       .map(([code, items]) => {
-        const played = items.filter((o) => Number.isFinite(o.results?.homeScore));
+        const played = items.filter(
+          (o) =>
+            Number.isFinite(o.results?.homeScore) &&
+            Number.isFinite(o.results?.awayScore) &&
+            o.results?.resultVerified !== false
+        );
         const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
-        const p = twoProportionPValue(hits, played.length, Math.round(((globalRate ?? 0) / 100) * base.length), base.length);
+        // Comparaison au RESTE de la base (le motif en fait partie) :
+        // comparer au global complet mélangerait des échantillons non indépendants.
+        const p = twoProportionPValue(hits, played.length, baseHits - hits, base.length - played.length);
         return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
       });
     const fdr = fdrAdjust(candidates.map((c) => c.p));

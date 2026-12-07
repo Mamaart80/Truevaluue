@@ -169,12 +169,19 @@ export function parsePeriodScores(text = '') {
 }
 
 function aggregateSides(perBookmaker, labels) {
+  // Médianes calculées sur les seuls books proposant TOUTES les issues :
+  // mélanger des ensembles de books différents par issue fausserait la
+  // marge retirée ensuite. Repli sur tous les books si aucun n'est complet.
+  const complete = [...perBookmaker.entries()].filter(([, bucket]) =>
+    labels.every((l) => bucket[l] !== undefined)
+  );
+  const source = complete.length ? complete : [...perBookmaker.entries()];
   const sides = [];
   for (const label of labels) {
     const oddsByBookmaker = {};
     const values = [];
     const openings = [];
-    for (const [bookmaker, bucket] of perBookmaker) {
+    for (const [bookmaker, bucket] of source) {
       const side = bucket[label];
       if (!side) continue;
       oddsByBookmaker[bookmaker] = side.value;
@@ -228,6 +235,31 @@ export function normalizeOddsPayload(payload = {}) {
   const awayIds = new Set(
     participants.filter((p) => p?.away === true || p?.isAway === true || role(p) === 'away').map(participantId).filter(Boolean)
   );
+  // Sans participants explicites (cas réel observé : le payload n'en expose
+  // aucun), l'identité domicile se détermine UNE fois par événement : vote
+  // majoritaire sur la paire ordonnée (premier, second participant) des
+  // entrées HOME_DRAW_AWAY. Une entrée bookmaker qui ne contient pas cette
+  // paire est ensuite ignorée plutôt que de supposer sa propre position —
+  // c'est ce qui empêchait un mélange silencieux 1/2 entre books.
+  const pairVotes = new Map();
+  for (const entry of entries) {
+    if (entry?.bettingType !== 'HOME_DRAW_AWAY') continue;
+    const ids = (entry.odds || [])
+      .filter((item) => item?.active !== false && item.eventParticipantId)
+      .map((item) => String(item.eventParticipantId));
+    if (ids.length < 2) continue;
+    const pair = `${ids[0]}|${ids[1]}`;
+    pairVotes.set(pair, (pairVotes.get(pair) || 0) + 1);
+  }
+  let votedHomeId = null;
+  let votedAwayId = null;
+  let bestVotes = 0;
+  for (const [pair, count] of pairVotes) {
+    if (count > bestVotes) {
+      bestVotes = count;
+      [votedHomeId, votedAwayId] = pair.split('|');
+    }
+  }
 
   const collect = (bettingType, bettingScope, extract) => {
     const perBookmaker = new Map();
@@ -258,8 +290,15 @@ export function normalizeOddsPayload(payload = {}) {
     const draw = items.find((item) => !item.eventParticipantId);
     if (withParticipant.length < 2 || !draw) return null;
     const byId = (ids) => withParticipant.find((item) => ids.has(String(item.eventParticipantId)));
-    const home = byId(homeIds) || withParticipant[0];
-    const away = byId(awayIds) || withParticipant.find((item) => item !== home) || withParticipant[1];
+    const home =
+      byId(homeIds) ||
+      (votedHomeId ? byId(new Set([votedHomeId])) : null) ||
+      (!votedHomeId ? withParticipant[0] : null);
+    const away =
+      byId(awayIds) ||
+      (votedAwayId ? byId(new Set([votedAwayId])) : null) ||
+      (!votedHomeId ? withParticipant.find((item) => item !== home) || withParticipant[1] : null);
+    if (!home || !away) return null;
     return { 1: sideOf(home), X: sideOf(draw), 2: sideOf(away) };
   };
 
