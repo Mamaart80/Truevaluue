@@ -105,9 +105,13 @@ stored` : c'est le point de fragilité principal.
 | `over-under-2-5` | `OVER_UNDER` / `FULL_TIME`, ligne 2,5 |
 | `over-under-3-5` | `OVER_UNDER` / `FULL_TIME`, ligne 3,5 |
 
-Un match n'est retenu que si **les six marchés ci-dessus** sont tous présents
-après agrégation : l’Observatoire ne stocke pas de signature partielle. Les autres
-matchs sont comptés dans `ignores` dans le rapport de collecte.
+Un match n'est retenu que si **au moins trois des six marchés ci-dessus** sont
+présents après agrégation : les signatures partielles (blocs manquants notés
+`?`) sont stockées et visibles dès qu'un match est enregistré dans la
+configuration ; le catalogue complet des 72 signatures reste généré dans le
+code, mais seules les catégories avec au moins un match sont affichées
+(`/configurations` par défaut `minN=1`). Les matchs sous le seuil sont
+comptés dans `ignores` dans le rapport de collecte.
 
 Flashscore publie aussi double chance, draw no bet, handicaps asiatique et
 européen, score exact, pair/impair et mi-temps/fin de match. Ces marchés ne sont
@@ -157,8 +161,8 @@ C'est le point le plus sensible : Flashscore n'est pas une API publique.
   journée, au lieu d'un bloc de plusieurs centaines d'appels.
 - **Aucun plafond de compétitions ni de matchs** : tous les matchs à venir ou
   terminés du feed sont tentés. Un match à venir coûte 1 appel (cotes), un match
-  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent les six marchés Observatoire sont
-  stockés.
+  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent au moins trois des six
+  marchés Observatoire sont stockés.
 - **Durée** : une journée complète peut représenter plusieurs centaines de
   matchs. Découpée en lots d'environ 20 matchs, elle s'étale sur la journée au
   fil des crons (10 min) plutôt que sur un bloc continu de 20 à 40 minutes.

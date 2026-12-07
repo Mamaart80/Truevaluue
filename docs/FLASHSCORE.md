@@ -164,7 +164,7 @@ agrège les bookmakers en une médiane par issue et conserve le détail dans
 | Ordre des matchs | mélangé à chaque lot |
 | Compétitions | toutes celles du feed, aucun filtre |
 | Matchs par date | aucun plafond, mais des lots de 0,6× à 1,4× `LAB_BATCH_SIZE=20` |
-| Marchés requis | les 6 marchés Lab, sinon le match est écarté (`ignores`) |
+| Marchés requis | au moins 3 des 6 marchés Lab, sinon le match est écarté (`ignores`) ; en dessous de 6, la signature porte des « ? » |
 | Retry 429/5xx | `Retry-After` puis backoff, 2 tentatives |
 | 403 | disjoncteur 30 min, date non marquée collectée |
 | Cotes toutes en échec | date non marquée, lot retenté au même offset |

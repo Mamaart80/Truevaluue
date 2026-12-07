@@ -135,14 +135,27 @@ test('Flashscore : score mi-temps lu sur la 1re période', () => {
   assert.equal(parseHalfTimeScore('AC÷2nd Half¬IG÷1¬IH÷1'), null);
 });
 
-test('Flashscore : un match doit couvrir les six marchés Lab', () => {
+test('Flashscore : un match est accepté dès trois marchés Lab (signature partielle conservée)', () => {
   const complete = normalizeOddsPayload(payload()).markets;
   assert.equal(hasLabMarkets(complete), true);
   assert.deepEqual(Object.keys(complete).sort(), [...LAB_REQUIRED_MARKETS].sort());
 
-  const partial = normalizeOddsPayload(payload()).markets;
-  delete partial['over-under-3-5'];
-  assert.equal(hasLabMarkets(partial), false);
+  const five = normalizeOddsPayload(payload()).markets;
+  delete five['over-under-3-5'];
+  assert.equal(hasLabMarkets(five), true, '5 marchés : accepté (avant : rejeté)');
+
+  const three = normalizeOddsPayload(payload()).markets;
+  delete three['over-under-3-5'];
+  delete three['over-under-1-5'];
+  delete three['half-time'];
+  assert.equal(hasLabMarkets(three), true, 'exactement 3 marchés : accepté');
+
+  const two = normalizeOddsPayload(payload()).markets;
+  delete two['over-under-3-5'];
+  delete two['over-under-1-5'];
+  delete two['half-time'];
+  delete two['btts'];
+  assert.equal(hasLabMarkets(two), false, '2 marchés : sous le seuil, écarté');
   assert.equal(hasLabMarkets({}), false);
 });
 
@@ -501,7 +514,7 @@ test('Flashscore : le journal de warnings plafonne à 50 entrées', async () => 
   assert.equal(report.warningsOmitted, 5);
 });
 
-test('Flashscore : une cote inactive retire le marché et le match', async () => {
+test('Flashscore : une cote inactive retire le marché, le match reste accepté dès 3 marchés', async () => {
   const sparse = payload();
   for (const entry of sparse.data.findOddsByEventId.odds) {
     if (entry.bettingType !== 'HOME_DRAW_AWAY' || entry.bettingScope !== 'FULL_TIME') continue;
@@ -513,10 +526,11 @@ test('Flashscore : une cote inactive retire le marché et le match', async () =>
     return response(SUI);
   };
   const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
-  assert.equal(report.skipped, 3);
-  assert.equal(report.withOdds, 0);
-  assert.equal(report.oddsData.length, 0);
-  assert.match(report.warnings[0], /marchés Lab incomplets/);
+  assert.equal(report.skipped, 0, '5 marchés restants >= seuil 3 : plus d’écartement');
+  assert.equal(report.withOdds, 3);
+  assert.equal(report.oddsData.length, 3);
+  assert.equal(report.oddsData[0].markets['1x2'], undefined, 'le marché 1X2 retiré par les cotes inactives');
+  assert.ok(report.oddsData[0].markets['btts'], 'les autres marchés sont conservés');
 });
 
 test('Flashscore : médiane sur un nombre impair de bookmakers', () => {
@@ -605,7 +619,7 @@ test('Flashscore : domicile/extérieur explicites malgré un ordre inversé', ()
   assert.equal(normalizeOddsPayload(byRole).markets['1x2'][0].consensusOdds, 1.95);
 });
 
-test('Flashscore : un match sans les six marchés est écarté sans appel mi-temps', async () => {
+test('Flashscore : un match sans aucun marché est écarté sans appel mi-temps', async () => {
   const sparse = payload();
   delete sparse.data.findOddsByEventId.odds;
   const calls = [];
@@ -622,5 +636,5 @@ test('Flashscore : un match sans les six marchés est écarté sans appel mi-tem
   assert.equal(report.withOdds, 0);
   assert.equal(report.calls, 4, 'feed + 3 cotes, aucun df_sui');
   assert.equal(calls.filter((url) => url.includes('df_sui')).length, 0);
-  assert.match(report.warnings[0], /marchés Lab incomplets/);
+  assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/6, minimum 3\)/);
 });

@@ -2413,7 +2413,12 @@ export function createApp(sourcesOrCfg = null) {
 
   app.get('/api/lab/v2/configurations', (req, res) => {
     const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}`, () => {
-    const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minSignatureN), 10) || labOptions.minSignatureN);
+    // Par défaut, seules les catégories avec au moins un match enregistré
+    // sont visibles : le catalogue complet des 72 signatures reste dans
+    // le champ `catalogue`, mais la liste `configurations` ne contient
+    // que les codes effectivement observés (n >= 1). ?minN=100 reste
+    // possible pour ne garder que les signatures statistiquement établies.
+    const minN = Math.max(1, Number.parseInt(String(req.query?.minN || '1'), 10) || 1);
     const balanced = ['0', '1', 'true', 'false'].includes(String(req.query?.balanced)) ? String(req.query.balanced) : null;
     const intensity = String(req.query?.intensity || 'all');
     const market = String(req.query?.market || 'all');

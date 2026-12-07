@@ -5,7 +5,8 @@
 // lente. Les appels sont séquentiels, espacés d'un délai irrégulier autour de
 // `delayMs`, avec retry sur 429/5xx et un disjoncteur de 30 min sur 403 pour ne
 // jamais insister sur une IP déjà refusée. Tous les matchs du feed sont tentés,
-// par lots, et seuls ceux qui couvrent les six marchés Lab sont conservés.
+// par lots, et seuls ceux qui couvrent au moins trois des six marchés Lab
+// sont conservés (les signatures partielles portent alors des « ? »).
 
 const DEFAULT_FEED_HOST = 'https://local-global.flashscore.ninja/2/x/feed';
 const DEFAULT_ODDS_URL = 'https://global.ds.lsapp.eu/odds/pq_graphql';
@@ -16,8 +17,9 @@ const DEFAULT_GEO = 'FR';
 const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// Marchés que le moteur Lab v2 consomme réellement. Un match n'est retenu que
-// si les six sont présents : sinon sa signature resterait incomplète.
+// Marchés que le moteur Observatoire consomme réellement. Un match entre
+// dans le Lab dès qu'au moins trois d'entre eux sont présents : la
+// signature porte alors des « ? » sur les blocs manquants, sans être rejetée.
 export const LAB_REQUIRED_MARKETS = Object.freeze([
   '1x2',
   'btts',
@@ -344,9 +346,16 @@ export function normalizeOddsPayload(payload = {}) {
   return { markets, bookmakers, entries: entries.length };
 }
 
-/** Un match n'entre dans le Lab que si ses six marchés sont tous renseignés. */
+/** Nombre de marchés Lab présents (tableau d'issues non vide) d'un match. */
+export function countLabMarkets(markets = {}) {
+  return LAB_REQUIRED_MARKETS.filter((key) => Array.isArray(markets[key]) && markets[key].length > 0).length;
+}
+
+/** Seuil d'acceptation d'un match dans l'Observatoire : au moins 3 des 6 marchés. */
+export const LAB_MIN_MARKETS = 3;
+
 export function hasLabMarkets(markets = {}) {
-  return LAB_REQUIRED_MARKETS.every((key) => Array.isArray(markets[key]) && markets[key].length > 0);
+  return countLabMarkets(markets) >= LAB_MIN_MARKETS;
 }
 
 export function createFlashscoreClient({
@@ -519,9 +528,9 @@ export function createFlashscoreClient({
     report.matches = matches.length;
 
     // Aucun filtre de compétition ni plafond : tous les matchs à venir ou
-    // terminés sont tentés, puis seuls ceux qui couvrent les six marchés Lab
-    // sont conservés. Tri par coup d'envoi pour un curseur stable entre deux
-    // passages.
+    // terminés sont tentés, puis seuls ceux qui couvrent au moins trois
+    // des six marchés Lab sont conservés. Tri par coup d'envoi pour un
+    // curseur stable entre deux passages.
     const sorted = matches
       .filter((match) => match.status === '1' || match.status === '3')
       .sort((a, b) => (a.startTimestamp || 0) - (b.startTimestamp || 0));
@@ -581,7 +590,7 @@ export function createFlashscoreClient({
         report.skipped += 1;
         if (report.skipped <= 5) {
           warn(
-            `${match.id} : marchés Lab incomplets (${Object.keys(normalized.markets).join(', ') || 'aucun'})`
+            `${match.id} : marchés Lab insuffisants (${countLabMarkets(normalized.markets)}/${LAB_REQUIRED_MARKETS.length}, minimum ${LAB_MIN_MARKETS})`
           );
         }
         report.fixtureData.push(fixture);
