@@ -451,3 +451,26 @@ test('worker chargement paresseux : les routes auth ne parsent pas les observati
   assert.equal(overview.status, 200);
   assert.equal(store.parsed.has('lab-observations.json'), true);
 });
+
+test('SupabaseBlobStore : le fetch global par defaut passe par le wrapper (contexte Workers)', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [{ key: 'lab-meta.json', raw: '{"a":1}' }],
+    };
+  };
+  try {
+    const store = new SupabaseBlobStore(
+      { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'eyJtest' },
+    );
+    const loaded = await store.load();
+    assert.deepEqual(loaded.loaded, ['lab-meta.json']);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -386,7 +386,10 @@ export function extractFeedSign(text) {
   return extractSourceConfig(text).feedSign || null;
 }
 
-async function discoverFromBundles({ fetchImpl = fetch, homeUrl = 'https://www.flashscore.com/football/', extraHeaders = {}, throttle = null, maxFetches = 80, wanted = [] } = {}) {
+async function discoverFromBundles({ fetchImpl = null, homeUrl = 'https://www.flashscore.com/football/', extraHeaders = {}, throttle = null, maxFetches = 80, wanted = [] } = {}) {
+  // Wrapper par defaut : extraire la reference globale `fetch` casse
+  // l'appel sous workerd ("Illegal invocation", contexte `this` exige).
+  const doFetch = fetchImpl ?? ((...args) => fetch(...args));
   const seen = new Set();
   let budget = maxFetches;
   const found = {};
@@ -396,7 +399,7 @@ async function discoverFromBundles({ fetchImpl = fetch, homeUrl = 'https://www.f
     seen.add(url);
     if (throttle) await throttle();
     try {
-      const res = await fetchImpl(url, { headers: { ...extraHeaders }, signal: AbortSignal.timeout(20_000) });
+      const res = await doFetch(url, { headers: { ...extraHeaders }, signal: AbortSignal.timeout(20_000) });
       if (res?.status !== 200) return null;
       return await res.text();
     } catch {
@@ -454,10 +457,11 @@ export async function discoverFeedSign(options = {}) {
 
 export function createFlashscoreClient({
   cfg = {},
-  fetchImpl = fetch,
+  fetchImpl = null,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = Date.now,
 } = {}) {
+  const doFetch = fetchImpl ?? ((...args) => fetch(...args));
   const enabled = cfg.flashscoreEnabled !== false;
   const feedHost = String(cfg.flashscoreFeedHost || DEFAULT_FEED_HOST).replace(/\/+$/, '');
   let oddsUrl = String(cfg.flashscoreOddsUrl || cfg.flashscoreDiscoveredOddsUrl || DEFAULT_ODDS_URL);
@@ -516,7 +520,7 @@ export function createFlashscoreClient({
     sourceDiscoveryInFlight = (async () => {
       try {
         const found = await discoverSourceConfig({
-          fetchImpl,
+          fetchImpl: doFetch,
           extraHeaders: headers(),
           throttle: async () => { await sleepImpl(200); },
         });
@@ -556,7 +560,7 @@ export function createFlashscoreClient({
       let res;
       try {
         const requestUrl = typeof url === 'function' ? url() : url;
-        res = await fetchImpl(requestUrl, { headers: { ...headers(), ...(typeof extraHeaders === 'function' ? extraHeaders() : extraHeaders) }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        res = await doFetch(requestUrl, { headers: { ...headers(), ...(typeof extraHeaders === 'function' ? extraHeaders() : extraHeaders) }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       } catch (error) {
         lastCallAt = now();
         calls += 1;

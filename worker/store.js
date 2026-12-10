@@ -13,10 +13,13 @@ const digestOf = (text) =>
   `${text.length}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
 
 export class SupabaseBlobStore {
-  constructor(env = {}, fetchImpl = fetch) {
+  // Defaut : wrapper appelant le fetch global en fonction libre. Passer la
+  // reference globale `fetch` puis l'appeler en methode (this.fetchImpl)
+  // leve "Illegal invocation" sous workerd (contexte `this` exige).
+  constructor(env = {}, fetchImpl = null) {
     this.url = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
     this.key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || null;
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = fetchImpl ?? ((...args) => fetch(...args));
     this.enabled = Boolean(this.url && this.key);
     this.texts = new Map();
     this.parsed = new Map();

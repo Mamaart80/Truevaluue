@@ -195,9 +195,12 @@ function makeLimiter(maxRequests, windowMs = 60_000) {
   };
 }
 
-export function createWorkerApp({ env = {}, store = null, fetchImpl = fetch, createFlashscoreClientImpl = null } = {}) {
+export function createWorkerApp({ env = {}, store = null, fetchImpl = null, createFlashscoreClientImpl = null } = {}) {
   const cfg = cfgFromEnv(env);
-  const blobStore = store || new SupabaseBlobStore(env, fetchImpl);
+  // Meme piege workerd que dans store.js : ne jamais extraire la reference
+  // globale `fetch` pour l'appeler sans son contexte global.
+  const doFetch = fetchImpl ?? ((...args) => fetch(...args));
+  const blobStore = store || new SupabaseBlobStore(env, doFetch);
   const settings = new MiniSettings(blobStore);
   const alerts = new TelegramAlerts({ cfg, calibration: settings });
   const startedAt = Date.now();
@@ -272,7 +275,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = fetch, cre
       onFsignDiscovered: (sgn) => settings.setSetting('flashscore_fsign', sgn),
       onOddsUrlDiscovered: (u) => settings.setSetting('flashscore_odds_url', u),
     };
-    flashClient = (createFlashscoreClientImpl || createFlashscoreClient)({ cfg: labCfg, fetchImpl });
+    flashClient = (createFlashscoreClientImpl || createFlashscoreClient)({ cfg: labCfg, fetchImpl: doFetch });
     return flashClient;
   }
 
@@ -1139,7 +1142,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = fetch, cre
       const amountStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
       const invoicePayload = JSON.stringify({ telegramUserId: auth.telegramUserId, plan: 'pro_monthly', nonce: crypto.randomUUID() });
       try {
-        const tgResp = await fetchImpl(`https://api.telegram.org/bot${cfg.telegramBotToken}/createInvoiceLink`, {
+        const tgResp = await doFetch(`https://api.telegram.org/bot${cfg.telegramBotToken}/createInvoiceLink`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1173,7 +1176,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = fetch, cre
       if (!cfg.paymentsEnabled) return jsonRes({ ok: true, ignored: true, reason: 'paiements désactivés' });
       if (update.pre_checkout_query && cfg.telegramBotToken) {
         try {
-          await fetchImpl(`https://api.telegram.org/bot${cfg.telegramBotToken}/answerPreCheckoutQuery`, {
+          await doFetch(`https://api.telegram.org/bot${cfg.telegramBotToken}/answerPreCheckoutQuery`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ pre_checkout_query_id: update.pre_checkout_query.id, ok: true }),
