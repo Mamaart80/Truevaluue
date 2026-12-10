@@ -3,20 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Collecteur des 4 sources de données football : Arbworld (Betfair), Polymarket, ESPN et SportScore.",
+  "description": "Observatoire des marchés football : collecte Flashscore, signatures de marché et calibration sur résultats vérifiés.",
   "main": "server.js",
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js site/modules/views/*.js site/modules/ui/*.js site-legacy/*.js site-legacy/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done && npm run build:assets",
+    "build": "node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done && npm run build:assets",
     "build:assets": "node scripts/minify-assets.mjs",
-    "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js site/modules/views/*.js site/modules/ui/*.js site-legacy/*.js site-legacy/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
+    "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "test": "node --test",
     "verify:ui": "node scripts/verify-ui.mjs",
     "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
     "backup:supabase": "node scripts/supabase-export.mjs",
-    "probe:sofascore": "node scripts/sofascore-probe.mjs",
     "probe:flashscore": "node scripts/flashscore-probe.mjs"
   },
   "engines": {

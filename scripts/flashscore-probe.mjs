@@ -27,6 +27,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { discoverSourceConfig } from '../src/flashscore.js';
 
 const FEED_HOST = (
   process.env.FLASHSCORE_FEED_HOST || 'https://local-global.flashscore.ninja/2/x/feed'
@@ -52,6 +53,7 @@ const { values: args } = parseArgs({
     event: { type: 'string' },
     bookmaker: { type: 'string' },
     dump: { type: 'string' },
+    discover: { type: 'boolean', default: false },
   },
 });
 
@@ -312,6 +314,21 @@ async function main() {
   if (odds.status === 200) {
     const ok = summarizeOdds(odds.json, args.bookmaker);
     if (!ok) console.log('    structure inattendue : findOddsByEventId absent');
+  }
+
+  if (odds.status === 404 || feed.status === 401 || args.discover) {
+    console.log('\n3. Découverte du hash de requête persisté');
+    const found = await discoverSourceConfig({
+      extraHeaders: { 'User-Agent': UA, Referer: 'https://www.flashscore.com/' },
+      throttle: () => sleep(200),
+    });
+    const show = (label, value, current, envName) => {
+      if (!value) console.log(`    ${label} : aucun découvert dans les bundles consultés.`);
+      else console.log(`    ${label} découvert : ${value}${value === current ? ` (identique à ${envName})` : ` — différent du configuré (${current}) : définir ${envName}=${value}`}`);
+    };
+    show('hash ODDS_EVENT_COMPARISON', found.oddsHash, ODDS_HASH, 'FLASHSCORE_ODDS_HASH');
+    show('x-fsign', found.feedSign, FSIGN, 'FLASHSCORE_FSIGN');
+    show('URL des cotes', found.oddsUrl, ODDS_URL, 'FLASHSCORE_ODDS_URL');
   }
 
   conclude();

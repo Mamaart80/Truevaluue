@@ -1,5 +1,5 @@
-// Alertes Telegram : écarts nets Betfair × Polymarket ET nouveautés
-// Observatoire (nouvelles signatures complètes fortes), règle par abonné
+// Alertes Telegram : nouveautés Observatoire (nouvelles signatures
+// complètes fortes), règle par abonné
 // validée, anti-spam par abonné et par jour, commandes /start /alertes /stop.
 // Aucun langage de promesse de gain. Les abonnements vivent dans
 // SubscriptionStore via CalibrationStore (persistance avant chaque envoi).
@@ -8,18 +8,11 @@
 // (msg.chat.id) : jamais du client (Mini App), qui ne peut pas le connaître
 // de façon fiable et ne doit pas pouvoir le forger.
 
-import { parseKickoff } from './enrich.js';
-
 export const ALERT_RULE_DEFAULTS = Object.freeze({
-  netMinPp: 4,
-  pmMinLiquidityUsd: 5000,
-  maxAgeS: 600,
   dailyCap: 10,
   quietHours: false,
   observatoire: true,
-  onlyFollowedMatches: false,
   onlyFollowedObservatoire: false,
-  followedMatches: [],
   followedObservatoire: [],
 });
 
@@ -27,51 +20,39 @@ const STATE_KEY = 'telegram_alerts_state';
 
 const STR = {
   fr: {
-    disclaimer: '18+ · Outil d’analyse statistique, aucun gain garanti. Non affilié à Betfair ni Polymarket.',
-    netEdge: 'Écart net',
-    netValue: 'Valeur nette',
-    liquidity: 'liquidité',
+    disclaimer: '18+ · Outil d’analyse statistique, aucun gain garanti.',
     stopHint: 'Répondez /stop pour couper les alertes.',
     labTitle: 'Observatoire',
     favorite: 'Favori',
     start: (d) => `Truevalue · ${d}\nUtilise /alertes pour activer les alertes, /stop pour les couper.`,
-    activated: (r, d) => `Alertes activées : valeur nette ≥ ${r.netMinPp} pts, liquidité Polymarket ≥ $${r.pmMinLiquidityUsd}, données fraîches et avant coup d’envoi. Plafond ${r.dailyCap}/jour. ${d}`,
+    activated: (r, d) => `Alertes activées : nouveautés Observatoire fortes, matchs à venir. Plafond ${r.dailyCap}/jour. ${d}`,
     deactivated: (d) => `Alertes désactivées immédiatement. ${d}`,
   },
   en: {
-    disclaimer: '18+ · Statistical analysis tool, no guaranteed gains. Not affiliated with Betfair or Polymarket.',
-    netEdge: 'Net edge',
-    netValue: 'Net edge',
-    liquidity: 'liquidity',
+    disclaimer: '18+ · Statistical analysis tool, no guaranteed gains.',
     stopHint: 'Reply /stop to turn off alerts.',
     labTitle: 'Observatoire',
     favorite: 'Favourite',
     start: (d) => `Truevalue · ${d}\nUse /alertes to enable alerts, /stop to turn them off.`,
-    activated: (r, d) => `Alerts enabled: net edge ≥ ${r.netMinPp} pts, Polymarket liquidity ≥ $${r.pmMinLiquidityUsd}, fresh data before kickoff. Cap ${r.dailyCap}/day. ${d}`,
+    activated: (r, d) => `Alerts enabled: strong Observatoire novelties, upcoming matches. Cap ${r.dailyCap}/day. ${d}`,
     deactivated: (d) => `Alerts turned off immediately. ${d}`,
   },
   es: {
-    disclaimer: '18+ · Herramienta de análisis estadístico, sin ganancias garantizadas. No afiliado a Betfair ni Polymarket.',
-    netEdge: 'Ventaja neta',
-    netValue: 'Valor neto',
-    liquidity: 'liquidez',
+    disclaimer: '18+ · Herramienta de análisis estadístico, sin ganancias garantizadas.',
     stopHint: 'Responda /stop para detener las alertas.',
     labTitle: 'Observatorio',
     favorite: 'Favorito',
     start: (d) => `Truevalue · ${d}\nUse /alertes para activar las alertas, /stop para detenerlas.`,
-    activated: (r, d) => `Alertas activadas: valor neto ≥ ${r.netMinPp} pts, liquidez Polymarket ≥ $${r.pmMinLiquidityUsd}, datos actuales y antes del inicio. Límite ${r.dailyCap}/día. ${d}`,
+    activated: (r, d) => `Alertas activadas: novedades fuertes del Observatorio, partidos próximos. Límite ${r.dailyCap}/día. ${d}`,
     deactivated: (d) => `Alertas desactivadas inmediatamente. ${d}`,
   },
   ru: {
-    disclaimer: '18+ · Инструмент статистического анализа, без гарантии выигрыша. Не аффилирован с Betfair и Polymarket.',
-    netEdge: 'Чистый перевес',
-    netValue: 'Чистая ценность',
-    liquidity: 'ликвидность',
+    disclaimer: '18+ · Инструмент статистического анализа, без гарантии выигрыша.',
     stopHint: 'Ответьте /stop, чтобы отключить оповещения.',
     labTitle: 'Обсерватория',
     favorite: 'Фаворит',
     start: (d) => `Truevalue · ${d}\nИспользуйте /alertes, чтобы включить оповещения, /stop — чтобы отключить.`,
-    activated: (r, d) => `Оповещения включены: чистая ценность ≥ ${r.netMinPp} п., ликвидность Polymarket ≥ $${r.pmMinLiquidityUsd}, свежие данные до начала матча. Лимит ${r.dailyCap} в день. ${d}`,
+    activated: (r, d) => `Оповещения включены: сильные новинки Обсерватории, предстоящие матчи. Лимит ${r.dailyCap} в день. ${d}`,
     deactivated: (d) => `Оповещения немедленно отключены. ${d}`,
   },
 };
@@ -95,31 +76,11 @@ const numIn = (v, min, max) => {
 export function sanitizeRules(input, base = ALERT_RULE_DEFAULTS) {
   const out = { ...base };
   if (!input || typeof input !== 'object') return out;
-  const net = numIn(input.netMinPp, 0, 50);
-  if (net !== null) out.netMinPp = net;
-  const liq = numIn(input.pmMinLiquidityUsd, 0, 1_000_000_000);
-  if (liq !== null) out.pmMinLiquidityUsd = liq;
-  const age = numIn(input.maxAgeS, 30, 86_400);
-  if (age !== null) out.maxAgeS = age;
   const cap = numIn(input.dailyCap, 0, 1000);
   if (cap !== null) out.dailyCap = Math.trunc(cap);
   if (typeof input.quietHours === 'boolean') out.quietHours = input.quietHours;
   if (typeof input.observatoire === 'boolean') out.observatoire = input.observatoire;
-  if (typeof input.onlyFollowedMatches === 'boolean') out.onlyFollowedMatches = input.onlyFollowedMatches;
   if (typeof input.onlyFollowedObservatoire === 'boolean') out.onlyFollowedObservatoire = input.onlyFollowedObservatoire;
-  if (Array.isArray(input.followedMatches)) {
-    const seen = new Set();
-    const list = [];
-    for (const f of input.followedMatches) {
-      if (!f || typeof f !== 'object') continue;
-      const key = String(f.key ?? '').trim().slice(0, 160);
-      if (!key || seen.has(key.toLowerCase())) continue;
-      seen.add(key.toLowerCase());
-      list.push({ key, th: numIn(f.th, 0, 50) ?? 0 });
-      if (list.length >= 200) break;
-    }
-    out.followedMatches = list;
-  }
   if (Array.isArray(input.followedObservatoire)) {
     const list = [];
     for (const f of input.followedObservatoire) {
@@ -155,9 +116,6 @@ export class TelegramAlerts {
     this.cfg = cfg;
     this.calibration = calibration;
     this.rules = sanitizeRules({
-      netMinPp: cfg.alertNetMinPp,
-      pmMinLiquidityUsd: cfg.alertPmMinLiquidityUsd,
-      maxAgeS: cfg.alertMaxAgeS,
       dailyCap: cfg.alertDailyCap,
     });
     this.sendMessage = typeof sendMessage === 'function' ? sendMessage : null;
@@ -314,41 +272,12 @@ export class TelegramAlerts {
       .map(([userId, s]) => ({ telegram_user_id: userId, ...s }));
   }
 
-  followsMatchCard(rules, card) {
-    if (!rules.onlyFollowedMatches) return true;
-    const key = String(card.fixture_key || '').toLowerCase();
-    const follow = (rules.followedMatches || []).find((f) => f.key.toLowerCase() === key);
-    if (!follow) return false;
-    return Number.isFinite(card.valeur_nette_pts) ? card.valeur_nette_pts >= follow.th : false;
-  }
-
-  // Règle de déclenchement écarts : seuils (par abonné si fournis), fraîcheur
-  // des deux sources, coup d'envoi futur, source alimentant l'écart non en panne.
-  isEligible(card, sourcesStatus = null, nowMs = Date.now(), rules = this.rules) {
-    if (!card || card.type !== 'net') return false;
-    const r = sanitizeRules(rules, this.rules);
-    const net = card.valeur_nette_pts;
-    const liq = card.liquidite_polymarket_usd;
-    if (!Number.isFinite(net) || !Number.isFinite(liq)) return false;
-    if (net < r.netMinPp || liq < r.pmMinLiquidityUsd) return false;
-    if (!this.followsMatchCard(r, card)) return false;
-    const kickoff = parseKickoff(card.match?.kickoff);
-    // Kickoff illisible : on ne peut pas prouver que le match n'a pas
-    // commencé — pas d'alerte (plutôt manquer que spammer un match en cours).
-    if (!kickoff || kickoff.getTime() <= nowMs) return false;
-    const ages = [
-      card.fraicheur?.betfair_age_s ?? null,
-      card.fraicheur?.polymarket_age_s ?? null,
-    ].filter((v) => v !== null);
-    if (ages.length < 2) return false;
-    if (ages.some((age) => age > r.maxAgeS)) return false;
-    if (sourcesStatus) {
-      const down = (sourcesStatus.sources || []).some(
-        (s) => ['betfair', 'polymarket'].includes(s.nom) && s.etat === 'panne'
-      );
-      if (down) return false;
-    }
-    return true;
+  // Notification ponctuelle à l'administrateur (santé de la collecte) :
+  // jamais configurée par le client, jamais journalisée avec le chat_id.
+  async notifyAdmin(text) {
+    const chatId = this.cfg.telegramAdminChatId;
+    if (!chatId) return { sent: false, reason: 'TELEGRAM_ADMIN_CHAT_ID non configuré' };
+    return this._deliver(String(chatId), text);
   }
 
   _str(sub) {
@@ -363,57 +292,6 @@ export class TelegramAlerts {
   _withLink(text) {
     const link = this._botLink();
     return link ? `${text}\n${link}` : text;
-  }
-
-  async evaluateAndSend(args = {}) {
-    return this._exclusive(() => this._evaluateEcarts(args));
-  }
-
-  async _evaluateEcarts({ ecarts = [], sourcesStatus = null, nowMs = Date.now() } = {}) {
-    const state = this._prune(this._state(), nowMs);
-    const day = dateKey(nowMs);
-    const sent = state.sent[day] || {};
-    const active = Object.entries(state.subs)
-      .filter(([, s]) => s?.actif)
-      .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
-    if (active.length === 0) return { envoyees: 0, raison: 'aucun abonné' };
-    let envoyees = 0;
-    const deactivated = new Set();
-
-    for (const card of ecarts) {
-      if (!this.isEligible(card, sourcesStatus, nowMs, this.rules)) continue;
-      const matchKey = card.fixture_key || [card.match?.home, card.match?.away, card.match?.kickoff].filter(Boolean).join('-');
-      const signalKey = `${matchKey}::${card.marche || ''}::${card.issue || ''}`.toLocaleLowerCase('fr');
-      for (const sub of active) {
-        const rules = this.rulesFor(sub);
-        if (this.isQuiet(rules, nowMs)) continue;
-        if (!this.isEligible(card, sourcesStatus, nowMs, rules)) continue;
-        // Anti-spam PAR ABONNÉ : un destinataire ne doit pas priver les autres.
-        const key = `${sub.telegram_user_id}|${signalKey}`;
-        if (sent[key]) continue;
-        const dailyKey = `${sub.telegram_user_id}|${day}`;
-        const count = state.daily[dailyKey] || 0;
-        if (count >= rules.dailyCap) continue;
-        const t = this._str(sub);
-        const text = this._withLink(
-          `<b>${t.netEdge}</b> · ${esc(card.match?.home)} – ${esc(card.match?.away)} · ${esc(card.marche)}\n` +
-          `${esc(card.issue)} : Betfair ${card.betfair_pct ?? '—'} % · Polymarket ${card.polymarket_pct ?? '—'} %\n` +
-          `${t.netValue} ${card.valeur_nette_pts} pts · ${t.liquidity} $${Math.round(card.liquidite_polymarket_usd)}\n` +
-          `${t.stopHint}\n${t.disclaimer}`
-        );
-        const res = await this._deliver(sub.chat_id, text);
-        if (!res.ok) {
-          if (res.status === 403 || res.status === 400) deactivated.add(sub.telegram_user_id);
-          continue;
-        }
-        sent[key] = true;
-        state.daily[dailyKey] = count + 1;
-        envoyees += 1;
-      }
-    }
-    state.sent[day] = sent;
-    this._persistTick(state, nowMs, day, deactivated);
-    return { envoyees, compared: ecarts.length };
   }
 
   // Alertes Observatoire : nouveauté = observation jamais signalée, signature

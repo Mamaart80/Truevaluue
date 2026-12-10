@@ -26,19 +26,7 @@ services:
         value: external
       - key: SYNC_INTERVAL_SECS
         value: 600
-      # API v2 : données servies immédiatement, rafraîchissement en arrière-plan.
-      - key: API_CACHE_TTL_SECS
-        value: '30'
-        sync: true
-      - key: API_CACHE_STALE_MAX_SECS
-        value: '1800'
-        sync: true
       - key: PAYMENTS_ENABLED
-        value: "0"
-      # Liens Polymarket coupés par défaut (disponibilité légale variable
-      # selon le pays, France notamment). À repasser à "1" seulement après
-      # validation juridique par le propriétaire.
-      - key: SHOW_PM_LINKS
         value: "0"
       - key: ADMIN_PASSCODE
         sync: false
@@ -48,15 +36,13 @@ services:
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
         sync: false
+      - key: TELEGRAM_ADMIN_CHAT_ID
+        sync: false
       - key: CRON_SECRET
         sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SECRET_KEY
-        sync: false
-      - key: SPORTSCORE_API_KEY
-        sync: false
-      - key: SCRAPER_CONTACT
         sync: false
       # Observatoire — Flashscore (aucune clé ; garde-fous de débit).
       - key: FLASHSCORE_ENABLED

@@ -473,7 +473,7 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
   const cells = [...byKey.entries()].map(([key, rows]) => {
     const [market, league] = key.split('||');
     const metrics = marketMetrics(rows, cellOptions);
-    return { market, league, ...metrics };
+    return { market, league, ...metrics, roi_indicatif: simulatedRoi(rows, o) };
   });
   const tests = cells
     .filter((c) => c.n >= o.minLeagueN)

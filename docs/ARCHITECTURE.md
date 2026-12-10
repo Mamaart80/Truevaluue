@@ -1,64 +1,97 @@
-# Architecture — Truevalue (après refonte v2)
+# Architecture — Truevalue (Observatoire seul)
+
+Truevalue est désormais l'**Observatoire des marchés** uniquement. L'ancienne
+fonctionnalité Écarts (Arbworld × Polymarket, ESPN, SportScore) a été
+abandonnée : ses routes répondent `410 Gone`, ses collecteurs et son
+interface `/legacy` ont été supprimés, et ses jeux de données ont été
+sauvegardés avant purge (`backups/ecarts-purge-2026-12-09/`).
 
 ## Flux des données
 
 ```
-Arbworld (scrape.js) ─┐
-Polymarket (polymarket.js) ─┼─> compare.js ─> configurations.js ─> recommend.js ─> signaux
-ESPN / SportScore ─────────┘                         │                              │
-                                                     │                              v
-                                              calibration.js (observation, règlement, Brier)
-                                                     │
-                                                     v
-                                       API v2 ─> interface site/ ─> alertes Telegram
+Flashscore (feed + GraphQL de cotes)
+        │
+        ▼
+src/flashscore.js (Data Hub : collecte espacée, disjoncteur anti-ban)
+        │
+        ▼
+src/observatoire.js (moteur pur : retrait de marge, signatures, métriques)
+        │
+        ▼
+API /api/observatoire/* ──► interface site/ ──► alertes Telegram (Lab)
 ```
 
-1. `collectFixturesAndQuotes()` (dans `configurations.js`) interroge Arbworld par marché et recherche les cotations Polymarket dans une fenêtre configurable (`pmSearchFutureHours`, `pmSearchPastHours`, `pmLookupMax`).
-2. `analyzeFixtureConfiguration()` produit 4 axes (orientation, intensité, variation **ouverture → actuel**, concordance) et une signature parmi 72.
-3. `evaluateFixtureRecommendations()` (`recommend.js`) calcule une seule fois `net_edge_pp` (valeur nette = écart − spread) et dérive le **Niveau** : Fort ≥ 4, Moyen ≥ 2, Faible < 2, **Limité** sous 5 000 $ de liquidité Polymarket. `high/moderate/low` ne sont que des paliers internes (`CONFIDENCE_TO_NIVEAU`).
-4. `buildSignalsFromData()` produit quatre familles de signaux : écarts nets (`executable`), flux/retards (`flow`), mouvements Betfair (`movement`) et contradictions (`contradiction`). Les **convergences** (accord Betfair × Polymarket sur le même favori d’un marché) sont calculées par `analyzeConcordance()` et exposées comme cartes `conv` sans valeur nette. La liste publique est triée par valeur nette décroissante puis liquidité. Les clés `sort_key`/alias v1 `interest_score`/`score_sort` ne sortent jamais de l’API v2.
-5. À chaque synchronisation (`POST /api/calibration/sync` et tâche de fond), `recordGapSnapshots()` écrit un point réel par issue dans `gap_snapshots` (purge à 7 jours) ; le mini-graphique de la fiche détail lit cette table, sans courbe simulée.
-6. `calibration.js` enregistre les observations, règle les matchs via ESPN/SportScore et calcule Brier, taux de confirmation (avec n) et rendement théorique (avec `roi_n`).
+1. `src/flashscore.js` collecte le feed du jour et les cotes bookmakers
+   (GraphQL), agrège une cote par issue, avec throttling et disjoncteur
+   anti-ban. Source unique : aucun recoupement ESPN/SportScore.
+2. `src/observatoire.js` calcule retrait de marge (proportionnel/Shin/
+   puissance), favori, drapeau d'équilibre, les signatures, profils de buts,
+   variation ouverture→clôture et métriques (n, Wilson, Brier, log-loss,
+   calibration, FDR Benjamini-Hochberg, ROI simulé).
+3. La collecte Observatoire est lente par conception (délai plancher 200 ms,
+   défaut 1 500 ms irrégulier) et tourne par lots via le cron externe
+   (`POST /api/cron/sync`) ou la route admin de collecte.
 
 ## Stockage
 
 | Support | Mode | Données |
 |---|---|---|
-| `node:sqlite` (`data/truevalue.db`) | `sqlite` (Node ≥ 22.5) | `observations`, `signal_records`, `subscriptions`, `app_settings`, `gap_snapshots` |
-| Fichiers JSON | `json` (repli Node < 22.5) | `observations.json`, `signal_history.json`, `store-meta.json`, `gap_snapshots.json` |
+| `node:sqlite` (`data/truevalue.db`) | `sqlite` (Node ≥ 22.5) | `subscriptions`, `app_settings` |
+| Fichiers JSON | `json` (repli) + Lab | `store-meta.json` (réglages/abonnements), `lab-observations.json`, `lab-meta.json` |
 
-Le mode est détecté à l’exécution. Toute erreur de persistance est remontée par `getPersistenceStatus()` dans `/api/v2/sources/status` (`erreur_persistance`, `derniere_reussite_at`). Les écritures d’observations utilisent des upserts par ligne (plus de `DELETE` + réinsertion massive).
+Le mode est détecté à l'exécution. Toute erreur de persistance est remontée
+dans `/api/ready`. En production, l'état est hydraté/persisté via Supabase
+(`app_state`, clés `lab-observations.json`, `lab-meta.json`,
+`store-meta.json` uniquement) ; les fichiers inchangés ne sont pas réécrits.
 
-Migration rejouable : `_migrateObservations()` ajoute `first_seen`, `last_pre_kickoff`, `signature_code`, `signature_complete` avec des `null` pour l’historique existant. Un profil de buts impossible est `quality_status = donnees_incoherentes`, exclu des contradictions et des 72 signatures, compté dans `quality_report`.
+L'ancien `CalibrationStore` ne subsiste que comme façade abonnements/
+réglages adossée à `SubscriptionStore` ; l'enregistrement et le règlement
+Écarts ont disparu avec la fonctionnalité.
 
-## Routes v2 (contrat)
+## Routes
 
 | Route | Contenu |
 |---|---|
-| `GET /api/v2/ecarts?type=all\|net\|mv\|ct\|conv\|flow` | Cartes : match, marché, issue, probabilités, écart, spread, valeur nette, niveau, liquidité, volume, fraîcheur, `pm_url` (si `SHOW_PM_LINKS`). Types d'analyse : `net` écarts nets, `mv` mouvements Betfair, `ct` contradictions, `conv` accords Betfair × Polymarket sur un même marché, `flow` retards/flux sans cote (aucun rendement en unités). |
-| `GET /api/v2/ecarts/:id` | Détail : toutes les issues, causes dédoublonnées, 4 mesures, historique réel `gap_snapshots` |
-| `GET /api/v2/matchs?q=` | Matchs avec `has_betfair` / `has_polymarket` |
-| `GET /api/v2/bilan` | Brier + n, fiabilité par type (n, taux de confirmation, `sample_warning` sous 30), rendement théorique + `roi_n`, derniers résultats Confirmé/Infirmé/Remboursé |
-| `GET /api/v2/sources/status` | Fraîcheur par source (`age_s`, `etat` ok/retard/panne), état de persistance, snapshots |
-| `GET/POST /api/v2/alertes` | État et activation/désactivation des alertes pour l’utilisateur Telegram authentifié |
+| `GET /api/observatoire/overview` | Vue générale de l'Observatoire |
+| `GET /api/observatoire/configurations` | Configurations filtrables (n, taux, métriques) |
+| `GET /api/observatoire/performance` | Performance par marché/ligue |
+| `GET /api/observatoire/convergences` · `contradictions` · `movements` · `patterns` | Motifs, mouvements, compositions |
+| `GET /api/observatoire/compare?codes=` | Comparateur de configurations (6 codes max) |
+| `GET /api/observatoire/matches` | Matchs enregistrés (compact, paginé) |
+| `POST /api/observatoire/collect-flashscore` | Déclenche une collecte (admin) |
+| `GET/POST /api/v2/alertes` | État et activation/désactivation des alertes Telegram (utilisateur authentifié) |
+| `POST /api/cron/sync` | Collecte Lab, tick d'alertes, flush distant (secret cron) |
+| `GET /api/health` · `/api/ready` | Liveness / readiness (stockage, persistance, fraîcheur Lab) |
 
-Toutes les routes v2 passent par les middlewares `rateLimit.js` et `auth.js`. Aucun champ interne (`sort_key`, `tier`, `confidence_score`, `score_sort`, `interest_score`) n’est exposé.
-
-## Performance du chargement des données
-
-- `src/liveData.js` collecte **une seule fois** le jeu de données Arbworld × Polymarket pour toutes les routes v2 et les alertes. Les deux moteurs (`buildSignalsFromData`, `buildConfigurationsFromData`) en sont dérivés : plus de double collecte par requête.
-- **Stale-while-revalidate** : une donnée périmée (mais âgée de moins de `API_CACHE_STALE_MAX_SECS`, 30 min par défaut) est renvoyée immédiatement ; le rafraîchissement tourne en arrière-plan avec *single-flight*. L'utilisateur n'attend jamais les 10 pages Arbworld ni les 28 recherches Polymarket.
-- Un instantané `api-snapshot.json` est écrit à chaque collecte et réhydraté depuis Supabase/Cloudflare KV au démarrage : un cold start Render sert des données connues au lieu de déclencher une collecte complète.
-- Les réponses `/api/v2/ecarts`, `/ecarts/:id` et `/matchs` sont mémoïsées `API_CACHE_TTL_SECS` (30 s), et `/api/v2/resultats` sert son cache pendant le rechargement ESPN.
-- Les échecs Polymarket sont mis en cache 15 s (au lieu d'être rejoués 28 fois à chaque appel) et la compression JSON utilise le niveau 1 pour réduire le CPU.
+Les routes historiques `/api/lab/v2/*` restent servies telles quelles (alias
+de l'Observatoire). Les anciennes routes Écarts (`/api/compare`,
+`/api/signals`, `/api/calibration`, `/api/configurations`,
+`/api/v2/ecarts…`, `/api/sources…`) répondent `410 Gone` avec un en-tête
+`Link: </api/observatoire/…>; rel="successor-version"`.
 
 ## Interface
 
-- `site/` : ES modules sans framework ni build. `api.js` (appels v2 + session Telegram), `state.js`, `views/{ecarts,matchs,bilan,labV2}.js`, `ui/{sheet,toast,format}.js`, `app.js`. L'ancien Laboratoire a été supprimé ; l’Observatoire est la seule surface de laboratoire.
-- `site-legacy/` : ancienne interface servie sous `/legacy` derrière `ADMIN_PASSCODE` (Basic auth ou session admin). Les routes `/api/*` historiques restent disponibles et marquées dépréciées.
-- États obligatoires sur chaque écran : chargement (squelette), erreur réseau (bouton Réessayer), aucun résultat, source en retard (⚠ > 10 min), source en panne (bandeau).
-- Thème clair/sombre via `prefers-color-scheme` et `themeParams` Telegram, jetons CSS, cibles tactiles natives, `aria-label`, focus visible, `safe-area-inset-*`.
+- `site/` : ES modules sans framework ni build. Trois écrans — Découvrir,
+  Explorer, Mon espace — navigation par ancres (`#/…`), alias des anciennes
+  routes de fiches conservés. L'interface historique `/legacy` a été
+  supprimée avec les Écarts.
+- États obligatoires sur chaque écran : chargement (squelette), erreur
+  réseau (bouton Réessayer), aucun résultat.
+- Thème clair/sombre via `prefers-color-scheme` et `themeParams` Telegram,
+  jetons CSS, cibles tactiles natives, `aria-label`, focus visible,
+  `safe-area-inset-*`.
 
 ## Alertes Telegram
 
-Règle configurable : valeur nette ≥ `ALERT_NET_MIN_PP`, liquidité ≥ `ALERT_PM_MIN_LIQUIDITY_USD`, données âgées de moins de `ALERT_MAX_AGE_S`, coup d’envoi à venir. Anti-spam : un message par couple match + issue et par jour, plafond `ALERT_DAILY_CAP` par utilisateur, désabonnement immédiat via `/stop` ou `POST /api/v2/alertes {actif:false}`. `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements Stars ne sont pas modifiés.
+Uniquement les nouveautés Observatoire : observation jamais signalée,
+signature complète d'intensité forte/extrême, match du jour non terminé,
+découverte récente (< 6 h). Anti-spam par abonné et par jour (plafond
+`ALERT_DAILY_CAP` + réglages validés/bornés côté serveur), filtre optionnel
+« suivis Observatoire », opt-out par abonné (`observatoire: false`), heures
+calmes 22 h–8 h (`ALERT_QUIET_TZ`), désabonnement immédiat via `/stop` ou
+`POST /api/v2/alertes {actif:false}`. Le `chat_id` ne vient que des commandes
+du bot. `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
+Stars ne sont pas modifiés. Une alerte admin distincte (chat privé
+configuré par `TELEGRAM_ADMIN_CHAT_ID`) signale les épisodes de santé de
+collecte — blocage anti-abus, absence de succès depuis 2 h, désactivation —
+une fois par épisode, avec notification de rétablissement.

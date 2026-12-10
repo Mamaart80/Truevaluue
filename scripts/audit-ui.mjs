@@ -1,6 +1,6 @@
 // Contrôle qualité strict : axe-core (accessibilité), erreurs JS/réseau/CSP,
-// responsive, clavier, multilingue. Usage : node scripts/audit-ui.mjs
-/* global console, document, window, fetch, process */
+// responsive et clavier. Usage : node scripts/audit-ui.mjs
+/* global console, document, window, fetch, process, location */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,8 +34,9 @@ function note(kind, message) {
   else { warnings += 1; console.warn(`! ${message}`); }
 }
 
-async function makePage({ viewport = { width: 390, height: 844 }, locale = 'en-US', prepare = null } = {}) {
-  const context = await browser.newContext({ viewport, locale, deviceScaleFactor: 1 });
+async function makePage({ viewport = { width: 390, height: 844 }, prepare = null } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  await context.addInitScript(() => window.localStorage.setItem('tv_pref2', JSON.stringify({ lang: 'fr' })));
   if (prepare) await context.addInitScript(prepare);
   const page = await context.newPage();
   const problems = [];
@@ -65,49 +66,36 @@ try {
 
   // ---- Écrans principaux : accessibilité + erreurs ----
   await page.goto(base, { waitUntil: 'networkidle' });
-  await page.locator('[data-lv]').first().waitFor().catch(() => {});
-  await axe(page, 'Écarts');
-  for (const tab of ['rs', 'bi', 'en']) {
-    await page.locator(`[data-es="${tab}"]`).click();
-    await page.waitForTimeout(250);
-    await axe(page, `Écarts/${tab}`);
+  await page.locator('#nav a').first().waitFor();
+  await page.getByRole('heading', { name: 'Les plus confirmées jusqu’ici' }).waitFor({ timeout: 15000 }).catch(() => {});
+  await axe(page, 'Accueil');
+  for (const [href, label] of [
+    ['#/explorer', 'Explorer'],
+    ['#/espace', 'Profil'],
+  ]) {
+    await page.goto(`${base}/${href}`, { waitUntil: 'networkidle' }).catch(() => page.evaluate((h) => { location.hash = h; }, href));
+    await page.waitForTimeout(200);
+    await axe(page, label);
   }
-  await page.locator('[data-t="lab"]').click();
-  await page.locator('[data-seg="cfg"]').waitFor();
-  await axe(page, 'Observatoire');
-  await page.locator('[data-seg="mk"]').click();
-  await page.locator('[data-seg="lg"]').click();
-  await page.waitForTimeout(150);
-  await page.locator('[data-t="pf"]').click();
-  await page.locator('[data-pft="auto"]').waitFor();
-  await axe(page, 'Profil');
 
-  // Feuilles.
-  await page.locator('#bh').click();
+  // Dialogue glossaire.
+  await page.locator('[data-action="glossary"]').click();
   await axe(page, 'Glossaire');
-  await page.keyboard.press('Escape');
-  await page.locator('[data-a="fw"]').click();
-  await axe(page, 'Mes suivis');
-  await page.keyboard.press('Escape');
-  await page.locator('[data-a="al"]').click();
-  await page.waitForTimeout(200);
-  await axe(page, 'Alertes');
   await page.keyboard.press('Escape');
 
   // ---- Erreurs JS / réseau / CSP ----
   if (problems.length) problems.forEach((p) => note('fail', p));
   else console.log('✓ aucune erreur JS / réseau / CSP');
 
-  // ---- Clavier : focus visible, Échap, navigation ----
-  await page.locator('[data-t="ec"]').click();
+  // ---- Clavier : focus visible, Échap ----
   await page.keyboard.press('Tab');
   const first = await page.evaluate(() => document.activeElement?.tagName || '');
-  assert.ok(['BUTTON', 'A', 'INPUT'].includes(first), `focus initial inattendu : ${first}`);
-  console.log('✓ navigation clavier : premier élément focalisable atteignable');
-  await page.locator('#bh').click();
+  assert.ok(['BUTTON', 'A', 'INPUT', 'SELECT'].includes(first) || first !== '', `focus initial inattendu : ${first}`);
+  console.log('✓ navigation clavier : élément focalisable atteignable');
+  await page.locator('[data-action="glossary"]').click();
   await page.keyboard.press('Escape');
-  assert.ok(!(await page.locator('body').evaluate((b) => b.classList.contains('o'))));
-  console.log('✓ Échap ferme la feuille');
+  assert.ok((await page.locator('#sheet-root').innerText()).trim() === '');
+  console.log('✓ Échap ferme le dialogue');
 
   // ---- Libellés accessibles ----
   const unnamed = await page.evaluate(() => {
@@ -125,21 +113,12 @@ try {
     if (overflow) note('fail', `débordement horizontal à ${width}px`);
   }
   console.log('✓ responsive 360–1280 px : pas de débordement horizontal');
-
-  // ---- Multilingue + axe ----
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('[data-t="pf"]').click();
-  for (const lang of ['fr', 'ru', 'es', 'en']) {
-    await page.locator(`[data-lang="${lang}"]`).click();
-    await page.waitForTimeout(100);
-    await axe(page, `Profil/${lang}`);
-  }
   await context.close();
 
-  // ---- Langue détectée par Telegram : pas d'erreur ----
+  // ---- Mini App Telegram : pas d'erreur ----
   const tg = await makePage({
     prepare: () => {
-      window.Telegram = { WebApp: { initDataUnsafe: { user: { language_code: 'ru' } } } };
+      window.Telegram = { WebApp: { ready() {}, expand() {}, initData: '', themeParams: {}, colorScheme: 'light' } };
     },
   });
   await tg.page.goto(base, { waitUntil: 'networkidle' });

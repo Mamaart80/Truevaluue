@@ -9,12 +9,9 @@ export const CLOUDFLARE_FILES = Object.freeze([
   'observations.json',
   'signal_history.json',
   'store-meta.json',
-  'gap_snapshots.json',
   // Laboratoire v2 (source unique Flashscore).
   'lab-observations.json',
   'lab-meta.json',
-  // Dernier jeu de données /api/v2 : évite une collecte réseau au cold start.
-  'api-snapshot.json',
 ]);
 
 export function createCloudflareStorage({ cfg = {}, fetchImpl = fetch } = {}) {

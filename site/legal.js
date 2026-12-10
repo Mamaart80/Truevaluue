@@ -19,14 +19,14 @@ function escapeHtml(value) {
 const PAGES = {
   about: {
     title: 'À propos de Truevalue — outil statistique 18+',
-    description: 'Découvrez Truevalue : mini-app Telegram de comparaison statistique Betfair/Polymarket, Observatoire des marchés et suivi des résultats. Réservé aux majeurs, sans gain garanti.',
-    intro: 'Truevalue est un outil d’analyse statistique proposé sous forme de mini-application Telegram. Il compare des probabilités observées sur Betfair (via Arbworld) et Polymarket, puis présente le suivi des résultats afin de montrer comment les écarts évoluent.',
+    description: 'Découvrez Truevalue : l’Observatoire des marchés suit les configurations, les marchés et les résultats réels. Réservé aux majeurs, sans gain garanti.',
+    intro: 'Truevalue est un outil d’analyse statistique proposé sous forme de mini-application Telegram. Son Observatoire des marchés, alimenté par Flashscore, enregistre les probabilités des matchs et mesure après coup quelles configurations et quels marchés ont réellement fonctionné.',
     sections: [
       {
         h: 'Ce que fait Truevalue',
         p: [
-          'L’interface affiche les écarts de probabilités entre les deux sources, permet de suivre des matchs et de consulter un bilan. Ces informations sont présentées à titre indicatif et ne constituent pas une recommandation.',
-          'L’Observatoire des marchés est un espace d’analyse alimenté par Flashscore. Il sert à observer des configurations et des performances passées, sans garantie de transposition aux événements futurs.',
+          'L’interface affiche les configurations observées, leurs performances passées (taux de confirmation, précision, ROI simulé), les matchs à venir et les résultats joués. Ces informations sont présentées à titre indicatif et ne constituent pas une recommandation.',
+          'Les performances passées ne garantissent pas les résultats futurs : un taux calculé sur un petit nombre de matchs peut varier fortement.',
         ],
       },
       {
@@ -71,7 +71,7 @@ const PAGES = {
       {
         h: 'Données stockées sur votre appareil',
         p: [
-          'L’interface utilise le stockage local du navigateur (localStorage) pour trois clés uniquement : <code>truevalue.followed</code> pour les matchs suivis, <code>truevalue.onboarding</code> pour l’état du message d’accueil et <code>truevalue.labCompare</code> pour la sélection comparée dans l’Observatoire des marchés.',
+          'L’interface utilise le stockage local du navigateur pour deux clés uniquement : <code>tv_fw2</code> pour vos suivis de configurations, marchés et ligues, et <code>tv_pref2</code> pour vos préférences (thème, plafond d’alertes, heures calmes).',
           'Ces préférences restent sur votre appareil et peuvent être supprimées à tout moment depuis les paramètres de votre navigateur.',
         ],
       },
@@ -84,7 +84,7 @@ const PAGES = {
       {
         h: 'Sources de données et mesures',
         p: [
-          'Les données des sources (Betfair via Arbworld, Polymarket et Flashscore) sont récupérées côté serveur. Aucun script d’analytics ni de suivi publicitaire tiers n’est intégré à l’interface.',
+          'La source de données est Flashscore, récupérée côté serveur. Aucun script d’analytics ni de suivi publicitaire tiers n’est intégré à l’interface.',
         ],
       },
       {
@@ -99,18 +99,18 @@ const PAGES = {
   terms: {
     title: 'Conditions générales d’utilisation — Truevalue',
     description: 'CGU de Truevalue : outil statistique informatif, aucun gain garanti, pas de conseil en paris. Mini-app Telegram réservée aux 18 ans et plus.',
-    intro: 'Les présentes conditions d’utilisation encadrent l’accès à Truevalue, mini-application de comparaison statistique réservée aux personnes majeures.',
+    intro: 'Les présentes conditions d’utilisation encadrent l’accès à Truevalue, mini-application d’analyse statistique des marchés réservée aux personnes majeures.',
     sections: [
       {
         h: 'Objet de l’outil',
         p: [
-          'Truevalue est un outil d’information statistique. Il compare des probabilités provenant de Betfair et Polymarket et présente des données de suivi de résultats à titre indicatif.',
+          'Truevalue est un outil d’information statistique. Il présente des observations de probabilités (Flashscore) et des performances passées calculées sur des résultats réels, à titre indicatif.',
         ],
       },
       {
         h: 'Absence de garantie',
         p: [
-          'Les écarts, bilans et observations affichés sont calculés à partir de données externes. Ils ne garantissent aucun résultat et aucun gain n’est promis.',
+          'Les configurations, taux, précisions et ROI affichés sont calculés à partir de données externes et de résultats passés. Ils ne garantissent aucun résultat et aucun gain n’est promis.',
         ],
       },
       {

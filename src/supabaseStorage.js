@@ -14,16 +14,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Le Lab passe en premier : son fichier doit être persisté même si un autre
-// document (notamment gap_snapshots.json, très volumineux) échoue.
+// document échoue.
 export const SUPABASE_FILES = Object.freeze([
   'lab-observations.json',
   'lab-meta.json',
-  'observations.json',
-  'signal_history.json',
   'store-meta.json',
-  'gap_snapshots.json',
-  // Dernier jeu de données /api/v2 : évite une collecte réseau au cold start.
-  'api-snapshot.json',
 ]);
 
 export function createSupabaseStorage({ cfg = {}, fetchImpl = fetch } = {}) {

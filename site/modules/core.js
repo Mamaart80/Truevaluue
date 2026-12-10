@@ -1,0 +1,586 @@
+// Helpers purs et chargement des données de l'Observatoire.
+// Aucune valeur absente n'est inventée : elle reste null et s'affiche « — ».
+
+import { api } from './api.js';
+import { state, saveFollows, followKey } from './state.js';
+
+export const esc = (value) =>
+  String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+// `Number.isFinite(+null)` vaut true : null/vide doivent rester « aucune donnée ».
+export const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(+v);
+export const num = (v) => (isNum(v) ? +v : null);
+export const txt = (v) => (v == null ? '' : String(v));
+
+export const fmtPct = (v) => (isNum(v) ? `${Math.round(+v)}\u00a0%` : '—');
+export const fmt1 = (v) => (isNum(v) ? (+v).toFixed(1).replace('.', ',') : '—');
+export const fmtInt = (v) => (isNum(v) ? new Intl.NumberFormat('fr-FR').format(+v) : '—');
+export const fmtBrier = (v) => (isNum(v) ? (+v).toFixed(3).replace('.', ',') : '—');
+export const fmtRoi = (v) => (isNum(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)}\u00a0%` : '—');
+
+// Un ROI calculé sur moins de 10 paris cotés est trop instable pour être montré.
+export const MIN_ROI_STAKED = 10;
+export function roiFrom(o, min = MIN_ROI_STAKED, signals = null) {
+  if (!o) return null;
+  const count = signals ?? o.staked ?? o.n;
+  if (count == null || +count < min) return null;
+  if (!isNum(o.staked) || +o.staked < min) return null;
+  return isNum(o.roiPct) ? +o.roiPct : null;
+}
+
+// Précision d'une probabilité (Brier) : plus bas = plus précis.
+export const precisionLabel = (br) => (!isNum(br) ? '—' : br <= 0.2 ? 'Haute' : br <= 0.23 ? 'Moyenne' : 'Faible');
+export const precisionColor = (br) => (!isNum(br) ? 'var(--muted)' : br <= 0.2 ? 'var(--good)' : br <= 0.23 ? 'var(--warn-ink)' : 'var(--bad)');
+export const precisionBar = (br) => (isNum(br) ? Math.max(5, Math.min(100, Math.round(((0.3 - br) / 0.13) * 100))) : 0);
+
+// Score réel → issue 1X2 (« N » pour le nul, unifié avec le « X » des favoris).
+export function outcomeOf(score) {
+  if (!score) return null;
+  const [h, a] = String(score).split(/[-–]/).map((v) => Number(v));
+  if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
+  return h > a ? '1' : a > h ? '2' : 'N';
+}
+
+const normDraw = (x) => (x === 'N' || x === 'X' ? 'X' : x);
+
+// Un match est « confirmé » seulement si le favori 1X2 est évaluable et juste.
+export function matchHit(favorite, score) {
+  if (!score || !favorite) return null;
+  const outcome = outcomeOf(score);
+  if (!outcome) return null;
+  const fav = normDraw(String(favorite).toUpperCase());
+  if (!['1', 'X', '2'].includes(fav)) return null;
+  return normDraw(outcome) === fav;
+}
+
+/* ---------- Libellés des marchés et des signatures ---------- */
+
+export const MARKET_LABELS = Object.freeze({
+  '1x2': 'Résultat',
+  btts: 'BTTS',
+  'half-time': 'Mi-temps',
+  'over-under-1-5': 'Buts 1,5',
+  'over-under-2-5': 'Buts 2,5',
+  'over-under-3-5': 'Buts 3,5',
+});
+export const marketLabel = (key) => MARKET_LABELS[String(key || '').toLowerCase()] || txt(key) || 'Marché';
+
+// Sens du favori explicite pour les marchés de buts (« Plus de 2,5 buts »).
+export function goalMarketLabel(key, favorite = null) {
+  const parts = /^over-under-(\d)-(\d)$/.exec(String(key || ''));
+  if (!parts || (favorite !== 'Over' && favorite !== 'Under')) return marketLabel(key);
+  return `${favorite === 'Over' ? 'Plus de' : 'Moins de'} ${parts[1]},${parts[2]} buts`;
+}
+
+export const GOALS_PROFILE_LABELS = Object.freeze({
+  G1: 'Moins de 1,5 · Moins de 2,5 · Moins de 3,5 buts',
+  G2: 'Plus de 1,5 · Moins de 2,5 · Moins de 3,5 buts',
+  G3: 'Plus de 1,5 · Plus de 2,5 · Moins de 3,5 buts',
+  G4: 'Plus de 1,5 · Plus de 2,5 · Plus de 3,5 buts',
+});
+export const goalsProfileLabel = (code) => GOALS_PROFILE_LABELS[String(code || '').trim()] || txt(code);
+
+export const BLOCK_LABELS = Object.freeze(['Résultat', 'BTTS', 'Mi-temps', 'Buts']);
+
+// « 1 | Oui | ? | G2 » → parties lisibles (« ? » = bloc non observé, jamais inventé).
+export function decodeSignature(code) {
+  const parts = String(code || '')
+    .split(/\s*[·|]\s*/)
+    .map((p) => String(p).trim());
+  return [0, 1, 2, 3].map((i) => {
+    const part = parts[i] || '?';
+    if (i === 3) return part === '?' ? 'Buts : non observé' : part === '*' ? 'Buts : tous' : goalsProfileLabel(part);
+    return `${BLOCK_LABELS[i]} : ${part === '?' ? 'non observé' : part === '*' ? 'tous' : part}`;
+  });
+}
+export const signatureLabel = (code) => decodeSignature(code).join(' · ');
+
+/* ---------- Ligues ---------- */
+
+const KNOWN_LEAGUES = Object.freeze({
+  ligue1: ['#2f6bd6', 'L1'],
+  ligue2: ['#4a7dd6', 'L2'],
+  premierleague: ['#8e44ad', 'PL'],
+  seriea: ['#1e8e5a', 'SA'],
+  laliga: ['#e0912a', 'LL'],
+  bundesliga: ['#d6423a', 'BL'],
+});
+
+export function leagueStyle(name) {
+  const key = txt(name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (KNOWN_LEAGUES[key]) return { color: KNOWN_LEAGUES[key][0], short: KNOWN_LEAGUES[key][1] };
+  let h = 0;
+  for (const ch of key) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0;
+  return {
+    color: `hsl(${Math.abs(h) % 360} 52% 42%)`,
+    short: (txt(name).match(/[A-Za-zÀ-ÿ]/g) || []).slice(0, 2).join('').toUpperCase() || 'LG',
+  };
+}
+
+/* ---------- Dates ---------- */
+
+export function fmtDate(ms, opts = {}) {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  return new Intl.DateTimeFormat('fr-FR', opts).format(new Date(ms));
+}
+export const dayLabel = (ms) => fmtDate(ms, { weekday: 'long', day: 'numeric', month: 'long' });
+export const timeLabel = (ms) => fmtDate(ms, { hour: '2-digit', minute: '2-digit' });
+
+/* ---------- Statistiques calculées sur les matchs affichés ---------- */
+
+// Seuls les matchs évaluables (favori présent, résultat connu) pèsent dans
+// le taux et le Brier ; les autres restent comptés dans `played`.
+export function evaluableStats(list) {
+  const played = list.filter((m) => !m.up);
+  const evaluable = played.filter((m) => m.res === 'c' || m.res === 'i');
+  const ok = evaluable.filter((m) => m.res === 'c').length;
+  const scored = evaluable.filter((m) => m.favProb != null);
+  const brier = scored.length
+    ? Math.round((scored.reduce((s, m) => s + (m.favProb / 100 - (m.res === 'c' ? 1 : 0)) ** 2, 0) / scored.length) * 1000) / 1000
+    : null;
+  return {
+    played: played.length,
+    evaluable: evaluable.length,
+    hits: ok,
+    taux: evaluable.length ? Math.round((ok / evaluable.length) * 1000) / 10 : null,
+    brier,
+  };
+}
+
+/* ---------- Chargement et normalisation ---------- */
+
+function normalizeMatch(m) {
+  const at = Date.parse(txt(m.date));
+  const played = Boolean(m.score);
+  const hit = played ? matchHit(m.favori?.label, m.score) : null;
+  return {
+    id: txt(m.fixtureId),
+    at: Number.isFinite(at) ? at : 0,
+    day: txt(m.date).slice(0, 10),
+    league: txt(m.league) || '?',
+    home: txt(m.home) || '—',
+    away: txt(m.away) || '—',
+    score: txt(m.score) || null,
+    ht: txt(m.miTemps) || null,
+    verified: m.verified ?? null,
+    complet: Boolean(m.complet),
+    marketsCount: num(m.marches),
+    favLabel: txt(m.favori?.label) || null,
+    favProb: num(m.favori?.probPct),
+    signature: txt(m.signature) || null,
+    coherent: m.coherent !== false,
+    concordance: m.concordance && typeof m.concordance === 'object' ? m.concordance : null,
+    up: !played,
+    res: hit === null ? null : hit ? 'c' : 'i',
+  };
+}
+
+/* ---------- Pages de matchs pilotées par le serveur ----------
+ * La fenêtre récente (500) reste le chargement d'accueil, mais les fiches
+ * et les suivis lisent leurs matchs via ces pages filtrées + compteurs. */
+const matchesPageCache = new Map();
+
+export function clearMatchesPages() {
+  matchesPageCache.clear();
+}
+
+export async function loadMatchesPage(params = {}, fetcher = api.matches) {
+  const q = {
+    limit: params.limit ?? 20,
+    offset: params.offset ?? 0,
+    tri: params.tri || 'date-desc',
+    source: params.source || 'observatoire',
+  };
+  if (params.when && params.when !== 'all') q.when = params.when;
+  if (params.signature) q.signature = params.signature;
+  if (params.fixtureId) q.fixtureId = params.fixtureId;
+  if (params.market) q.market = params.market;
+  if (params.league && params.league !== 'all') q.league = params.league;
+  if (params.zone) q.zone = params.zone;
+  if (params.date && params.date !== 'all') q.date = params.date;
+  const key = JSON.stringify(q);
+  if (matchesPageCache.has(key)) return matchesPageCache.get(key);
+  const payload = await fetcher(q);
+  const result = {
+    matchs: (Array.isArray(payload?.matchs) ? payload.matchs : []).map(normalizeMatch),
+    total: num(payload?.total) ?? 0,
+    counts: payload?.counts || null,
+    leagues: Array.isArray(payload?.leagues) ? payload.leagues : [],
+    dates: Array.isArray(payload?.dates) ? payload.dates : [],
+    params: q,
+  };
+  matchesPageCache.set(key, result);
+  return result;
+}
+
+export async function loadObservatoire(force = false) {
+  if (!force && state.data) return state.data;
+  if (force) clearMatchesPages();
+  const [cfgRes, perfRes, matchRes, overview, patterns, upPage, pastPage] = await Promise.all([
+    api.configurations({ minN: 1 }),
+    api.performance({}),
+    api.matches({ limit: 500, source: 'observatoire' }),
+    api.overview().catch(() => null),
+    api.patterns().catch(() => null),
+    loadMatchesPage({ when: 'up', tri: 'date-asc', limit: 5 }),
+    loadMatchesPage({ when: 'past', tri: 'date-desc', limit: 5 }),
+  ]);
+
+  const matches = (Array.isArray(matchRes?.matchs) ? matchRes.matchs : []).map(normalizeMatch);
+  const byCode = new Map();
+  const byLeague = new Map();
+  for (const m of matches) {
+    if (m.signature) {
+      if (!byCode.has(m.signature)) byCode.set(m.signature, []);
+      byCode.get(m.signature).push(m);
+    }
+    if (!byLeague.has(m.league)) byLeague.set(m.league, []);
+    byLeague.get(m.league).push(m);
+  }
+
+  const configurations = (Array.isArray(cfgRes?.configurations) ? cfgRes.configurations : []).map((c) => {
+    const own = byCode.get(txt(c.code)) || [];
+    const s = evaluableStats(own);
+    // Taux et matchs joués viennent du serveur (historique complet) : la
+    // page de matchs est plafonnée, un recalcul local sous-estimerait les
+    // longues périodes. Le serveur exclut déjà les matchs sans favori 1X2.
+    const taux = num(c.taux);
+    const joues = num(c.joues) ?? s.evaluable;
+    return {
+      ...c,
+      code: txt(c.code),
+      label: signatureLabel(c.code),
+      parts: decodeSignature(c.code),
+      n: num(c.n) ?? own.length,
+      taux,
+      // Le Brier n'est calculable que sur les matchs de la page ; à défaut,
+      // celui servi par le serveur pour le marché 1X2 de la configuration.
+      brier: s.brier ?? num(c.marches?.['1x2']?.brier),
+      roi: roiFrom(c.roi_indicatif),
+      joues,
+      own,
+    };
+  });
+
+  // Marges serveur (1/2/3 blocs) : même forme que les configurations,
+  // sans `own` (leurs matchs se lisent via les pages filtrées par motif).
+  const marges = (Array.isArray(cfgRes?.marges) ? cfgRes.marges : []).map((m) => ({
+    ...m,
+    code: txt(m.code),
+    label: signatureLabel(txt(m.code)),
+    parts: decodeSignature(txt(m.code)),
+    n: num(m.n),
+    taux: num(m.taux),
+    brier: num(m.brier),
+    roi: roiFrom(m.roi_indicatif),
+    joues: num(m.joues),
+    own: [],
+  }));
+
+  const zones = Object.entries(perfRes?.par_zone || {})
+    .map(([name, m]) => ({
+      name,
+      taux: num(m.taux),
+      brier: num(m.brier),
+      roi: roiFrom(m.roi_indicatif),
+      recent: m.recent || null,
+      n: num(m.n) ?? 0,
+    }))
+    .filter((z) => z.n > 0)
+    .sort((a, b) => b.n - a.n);
+
+  const perMarket = perfRes?.par_marche || {};
+  const markets = Object.entries(perMarket)
+    .map(([key, m]) => ({
+      key,
+      label: goalMarketLabel(key, txt(m.favorite) || null),
+      short: marketLabel(key),
+      n: num(m.n) ?? 0,
+      taux: num(m.taux),
+      brier: num(m.brier),
+      roi: roiFrom(m.roi_indicatif),
+      recent: m.recent || null,
+      favorite: txt(m.favorite) || null,
+    }))
+    .filter((m) => m.n > 0)
+    .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
+
+  const leagueNames = [
+    ...new Set([
+      ...(Array.isArray(matchRes?.leagues) ? matchRes.leagues : []),
+      ...matches.map((m) => m.league),
+    ].map(txt).filter(Boolean)),
+  ].sort((a, b) => a.localeCompare(b, 'fr'));
+  const perLeague = perfRes?.par_ligue || {};
+  const leagues = leagueNames.map((name) => {
+    const own = byLeague.get(name) || [];
+    const local = evaluableStats(own);
+    const compte = perLeague[name]?.compte1x2;
+    return {
+      name,
+      ...leagueStyle(name),
+      // Vérité serveur (compte 1X2 complet) plutôt que la fenêtre locale de 500.
+      stats: compte
+        ? { evaluable: compte.evaluable, hits: compte.hits, taux: compte.taux, brier: compte.brier, played: local.played }
+        : local,
+      upcoming: own.filter((m) => m.up).length,
+      roi: roiFrom(perLeague[name]?.roi_indicatif),
+      recent: perLeague[name]?.recent || null,
+      matches: own,
+    };
+  });
+
+  const data = {
+    overview,
+    configurations,
+    markets,
+    leagues,
+    matches,
+    cells: Array.isArray(perfRes?.par_ligue_et_marche?.cells) ? perfRes.par_ligue_et_marche.cells : [],
+    tauxGlobal1x2: num(perMarket['1x2']?.taux),
+    roiGlobal: roiFrom(perfRes?.roi_indicatif),
+    roiWarning: txt(perfRes?.roi_indicatif?.avertissement) || txt(cfgRes?.avertissement) || '',
+    marges,
+    zones,
+    patterns,
+    upcomingMatches: upPage.matchs,
+    latestMatches: pastPage.matchs,
+    totalEvaluable: upPage.counts
+      ? {
+          played: upPage.counts.past,
+          evaluable: upPage.counts.evaluable,
+          hits: upPage.counts.hits,
+          taux: upPage.counts.evaluable ? Math.round((upPage.counts.hits / upPage.counts.evaluable) * 1000) / 10 : null,
+          brier: null,
+        }
+      : evaluableStats(matches),
+  };
+  migrateFollows(data);
+  return data;
+}
+
+/* ---------- Suivis (config / marché / ligue) ---------- */
+
+// Ancien format : ligue = index numérique, marché = libellé (« Buts 2,5 »).
+// Migration vers clé API du marché et nom de ligue, stables entre sessions.
+const LABEL_TO_MARKET_KEY = Object.freeze({
+  Résultat: '1x2',
+  BTTS: 'btts',
+  'Mi-temps': 'half-time',
+  'Buts 1,5': 'over-under-1-5',
+  'Buts 2,5': 'over-under-2-5',
+  'Buts 3,5': 'over-under-3-5',
+});
+
+function migrateFollows(data) {
+  let changed = false;
+  for (const f of state.follows) {
+    if (typeof f.lg === 'number') {
+      f.lg = data.leagues[f.lg]?.name ?? null;
+      changed = true;
+    }
+    if (f.mk && LABEL_TO_MARKET_KEY[f.mk]) {
+      f.mk = LABEL_TO_MARKET_KEY[f.mk];
+      changed = true;
+    }
+    const k = followKey(f.cfg ?? null, f.mk ?? null, f.lg ?? null);
+    if (f.k !== k) {
+      f.k = k;
+      changed = true;
+    }
+  }
+  if (changed) saveFollows();
+}
+
+// Le serveur filtre les alertes Observatoire sur ce périmètre.
+export function syncFollows() {
+  const followedObservatoire = state.follows
+    .filter((f) => f.mode !== 'none')
+    .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, min: f.min || 'all' }));
+  return api
+    .setAlertRules({ onlyFollowedObservatoire: true, followedObservatoire })
+    .catch(() => null);
+}
+
+export function toggleFollow({ cfg = null, mk = null, lg = null }) {
+  const k = followKey(cfg, mk, lg);
+  const existing = state.follows.find((f) => f.k === k);
+  if (existing) {
+    state.follows = state.follows.filter((f) => f.k !== k);
+  } else {
+    state.follows.push({ k, cfg, mk, lg, mode: 'all', ev: { up: true, res: true, rem: false }, min: 'all' });
+  }
+  saveFollows();
+  syncFollows();
+  return !existing;
+}
+
+export function followMatches(f) {
+  const data = state.data;
+  if (!data) return [];
+  return data.matches.filter(
+    (m) =>
+      (!f.cfg || m.signature === f.cfg) &&
+      (!f.mk || m.signature && configurationHasMarket(m.signature, f.mk, data)) &&
+      (!f.lg || m.league === f.lg)
+  );
+}
+
+export async function loadFollowPage(f, fetcher) {
+  const page = await loadMatchesPage(
+    {
+      signature: f.cfg || undefined,
+      market: f.mk || undefined,
+      league: f.lg || 'all',
+      when: 'up',
+      tri: 'date-asc',
+      limit: 10,
+    },
+    fetcher
+  );
+  return { counts: page.counts, upcoming: page.matchs };
+}
+
+function configurationHasMarket(code, mk, data) {
+  const c = data.configurations.find((x) => x.code === code);
+  return Boolean(c?.marches?.[mk]);
+}
+
+export function followRoi(f) {
+  const data = state.data;
+  if (!data) return null;
+  if (f.cfg) {
+    const c = data.configurations.find((x) => x.code === f.cfg);
+    if (!c) return null;
+    if (f.mk) return roiFrom(c.marches?.[f.mk]?.roi_indicatif);
+    if (f.lg) return roiFrom(c.roi_par_ligue?.[f.lg]);
+    return c.roi;
+  }
+  if (f.mk) return data.markets.find((m) => m.key === f.mk)?.roi ?? null;
+  if (f.lg) return data.leagues.find((l) => l.name === f.lg)?.roi ?? null;
+  return null;
+}
+
+export function followTitle(f) {
+  const parts = [];
+  if (f.cfg) parts.push(`Configuration ${f.cfg}`);
+  if (f.mk) parts.push(marketLabel(f.mk));
+  if (f.lg) parts.push(f.lg);
+  return parts.join(' · ') || 'Suivi';
+}
+
+/* ---------- Explorateur dynamique (regroupements croisés) ---------- */
+
+// Lignes homogènes pour explorer les données selon la dimension choisie :
+// configuration, marché, ligue, marché × ligue, configuration × marché,
+// configuration × ligue. Chaque ligne porte toujours son échantillon (n),
+// son taux, sa précision et son ROI quand il est calculable — jamais un
+// chiffre sans le nombre de matchs qui le soutient.
+// `href` est construit par la vue selon la dimension la plus précise.
+export function buildExplorerRows(data, group = 'cfg') {
+  if (!data) return [];
+  if (group === 'mk') {
+    return data.markets.map((m) => ({
+      label: m.label,
+      detail: `${m.favorite ? `Favori le plus fréquent : ${m.favorite} · ` : ''}${m.n} signaux`,
+      taux: m.taux, brier: m.brier, roi: m.roi, n: m.n, mk: m.key, lg: null, cfg: null,
+    }));
+  }
+  if (group === 'lg') {
+    return data.leagues.map((l) => ({
+      label: l.name,
+      detail: `${l.stats.evaluable} joués évaluables · ${l.upcoming} à venir`,
+      taux: l.stats.taux, brier: l.stats.brier, roi: l.roi, n: l.stats.evaluable, mk: null, lg: l.name, cfg: null,
+    }));
+  }
+  if (group === 'mk-lg') {
+    return (data.cells || []).map((cell) => ({
+      label: `${goalMarketLabel(cell.market, txt(cell.favorite) || null)} · ${cell.league}`,
+      detail: `${cell.n} signaux`,
+      taux: num(cell.taux), brier: num(cell.brier), roi: roiFrom(cell.roi_indicatif), n: num(cell.n) ?? 0,
+      mk: cell.market, lg: cell.league, cfg: null,
+    }));
+  }
+  if (group === 'cfg-mk') {
+    const rows = [];
+    for (const c of data.configurations) {
+      for (const [key, m] of Object.entries(c.marches || {})) {
+        rows.push({
+          label: `${c.label} · ${goalMarketLabel(key, txt(m.favorite) || null)}`,
+          detail: c.code,
+          taux: num(m.taux), brier: num(m.brier), roi: roiFrom(m.roi_indicatif), n: num(m.n) ?? 0,
+          mk: key, lg: null, cfg: c.code,
+        });
+      }
+    }
+    return rows;
+  }
+  if (group === 'cfg-lg') {
+    const rows = [];
+    for (const c of data.configurations) {
+      for (const [name, r] of Object.entries(c.roi_par_ligue || {})) {
+        const s = evaluableStats(c.own.filter((m) => m.league === name));
+        if (!r.n && !s.evaluable && !r.evaluable) continue;
+        rows.push({
+          label: `${c.label} · ${name}`,
+          detail: c.code,
+          taux: num(r.taux) ?? s.taux, brier: num(r.brier) ?? s.brier, roi: roiFrom(r), n: num(r.evaluable) ?? s.evaluable,
+          mk: null, lg: name, cfg: c.code,
+        });
+      }
+    }
+    return rows;
+  }
+  if (group === 'zone-mk') {
+    const zoneOf = (lg) => { const n = txt(lg); const i = n.indexOf(':'); return i > 0 ? n.slice(0, i).trim() : n; };
+    const agg = new Map();
+    for (const cell of data.cells || []) {
+      const zone = zoneOf(cell.league);
+      const key = `${zone}||${cell.market}`;
+      const cur = agg.get(key) || { zone, market: cell.market, n: 0, hits: 0, brierSum: 0 };
+      cur.n += num(cell.n) ?? 0;
+      cur.hits += num(cell.hits) ?? 0;
+      if (Number.isFinite(cell.brier)) cur.brierSum += cell.brier * (num(cell.n) ?? 0);
+      agg.set(key, cur);
+    }
+    return [...agg.values()].map((a) => ({
+      label: `${a.zone} · ${marketLabel(a.market)}`,
+      detail: `${a.n} signaux (tous marchés)`,
+      taux: a.n ? Math.round((a.hits / a.n) * 1000) / 10 : null,
+      brier: a.n ? Math.round((a.brierSum / a.n) * 1000) / 1000 : null,
+      roi: null, n: a.n, mk: a.market, lg: null, cfg: null, zone: a.zone, zoneMk: true,
+    }));
+  }
+  if (group === 'zone') {
+    return (data.zones || []).map((z) => ({
+      label: z.name,
+      detail: `${z.n} signaux (tous marchés)`,
+      taux: z.taux, brier: z.brier, roi: z.roi, n: z.n, mk: null, lg: null, cfg: null, zone: z.name,
+    }));
+  }
+  if (group === 'cfg3' || group === 'cfg2' || group === 'cfg1') {
+    const pop = group === 'cfg3' ? 3 : group === 'cfg2' ? 2 : 1;
+    return (data.marges || [])
+      .filter((m) => m.blocsConnus === pop)
+      .map((m) => ({
+        label: m.label, detail: m.code, taux: m.taux, brier: m.brier, roi: m.roi, n: m.joues, recent: m.recent || null,
+        mk: null, lg: null, cfg: m.code,
+      }));
+  }
+  // group === 'cfg' (défaut)
+  return data.configurations.map((c) => ({
+    label: c.label,
+    detail: `${c.code} · ${c.n} observés`,
+    taux: c.taux, brier: c.brier, roi: c.roi, n: c.joues, mk: null, lg: null, cfg: c.code,
+    recent: c.recent || null,
+  }));
+}

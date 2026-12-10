@@ -16,46 +16,41 @@ function makeCalibration() {
   return { dir, calibration: new CalibrationStore(path.join(dir, 'observations.json')) };
 }
 
-function card(overrides = {}) {
+function labObs(overrides = {}) {
   return {
-    id: 'a-b::1x2::1',
-    type: 'net',
-    match: { home: 'A', away: 'B', kickoff: '2026-11-25T19:00:00Z' },
-    marche: '1X2',
-    issue: 'Victoire A',
-    betfair_pct: 62,
-    polymarket_pct: 55,
-    valeur_nette_pts: 5,
-    liquidite_polymarket_usd: 9000,
-    fraicheur: { betfair_age_s: 120, polymarket_age_s: 240 },
+    fixtureId: 42,
+    date: '2026-11-25',
+    league: 'Ligue A',
+    home: 'Home',
+    away: 'Away',
+    intensity: 'forte',
+    signature: { code: '1 | Oui | ? | G2', complet: true },
+    markets: { '1x2': [{ label: '1', probPct: 62 }, { label: 'X', probPct: 24 }, { label: '2', probPct: 14 }] },
+    results: { homeScore: null, awayScore: null },
+    firstCapturedAt: '2026-11-25T11:00:00Z',
+    capturedAt: '2026-11-25T11:00:00Z',
+    source: 'flashscore',
     ...overrides,
   };
 }
 
-const sourcesOk = { sources: [{ nom: 'betfair', etat: 'ok' }, { nom: 'polymarket', etat: 'ok' }] };
-
-test('5.1 la règle exige écart net, liquidité, fraîcheur et coup d’envoi à venir', () => {
+test('éligibilité Observatoire : signature complète, intensité forte, nouveauté récente, match non joué', () => {
   const { dir, calibration } = makeCalibration();
   try {
     const a = new TelegramAlerts({ cfg: {}, calibration });
-    assert.equal(a.isEligible(card(), sourcesOk, NOW), true);
-    assert.equal(a.isEligible(card({ valeur_nette_pts: 3.9 }), sourcesOk, NOW), false);
-    assert.equal(a.isEligible(card({ liquidite_polymarket_usd: 4999 }), sourcesOk, NOW), false);
-    assert.equal(a.isEligible(card({ fraicheur: { betfair_age_s: 120, polymarket_age_s: 900 } }), sourcesOk, NOW), false);
-    assert.equal(
-      a.isEligible(card({ match: { home: 'A', away: 'B', kickoff: '2026-11-25T11:00:00Z' } }), sourcesOk, NOW),
-      false
-    );
-    assert.equal(
-      a.isEligible(card(), { sources: [{ nom: 'betfair', etat: 'panne' }] }, NOW),
-      false
-    );
+    assert.equal(a._labEligible(labObs(), NOW), true);
+    assert.equal(a._labEligible(labObs({ intensity: 'extreme' }), NOW), true);
+    assert.equal(a._labEligible(labObs({ intensity: 'faible' }), NOW), false);
+    assert.equal(a._labEligible(labObs({ signature: { code: '?', complet: false } }), NOW), false);
+    assert.equal(a._labEligible(labObs({ firstCapturedAt: '2026-11-25T05:00:00Z' }), NOW), false, 'capturé il y a plus de 6 h');
+    assert.equal(a._labEligible(labObs({ results: { homeScore: 1, awayScore: 0 } }), NOW), false, 'match déjà terminé');
+    assert.equal(a._labEligible(labObs({ date: '2026-11-24', firstCapturedAt: '2026-11-25T11:00:00Z' }), NOW), false, 'pas aujourd’hui');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('5.2 anti-spam : un envoi par couple match+issue et plafond quotidien', async () => {
+test('anti-spam Observatoire : une fois par fixture et plafond quotidien', async () => {
   const { dir, calibration } = makeCalibration();
   try {
     const sent = [];
@@ -65,37 +60,37 @@ test('5.2 anti-spam : un envoi par couple match+issue et plafond quotidien', asy
       sendMessage: async (m) => sent.push(m),
     });
     a.subscribe('u1', 'chat1');
-    const first = await a.evaluateAndSend({ ecarts: [card(), card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    const first = await a.evaluateLabAndSend({ observations: [labObs(), labObs()], nowMs: NOW });
     assert.equal(first.envoyees, 1);
-    const second = await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    const second = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
     assert.equal(second.envoyees, 0);
     assert.equal(sent.length, 1);
+    assert.ok(sent[0].text.includes('Observatoire'));
     assert.ok(sent[0].text.includes('18+'));
     assert.ok(!sent[0].text.includes('garanti de gain'));
 
-    const more = await a.evaluateAndSend({
-      ecarts: [card({ id: 'x', issue: 'Autre issue' }), card({ id: 'y', issue: 'Troisième' })],
-      sourcesStatus: sourcesOk,
+    const more = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 43 }), labObs({ fixtureId: 44 })],
       nowMs: NOW,
     });
-    assert.equal(more.envoyees, 1); // plafond quotidien de 2 atteint
+    assert.equal(more.envoyees, 1, 'plafond quotidien de 2 atteint');
     assert.equal(sent.length, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('5.2 anti-spam par abonné : chaque destinataire reçoit la même alerte', async () => {
+test('anti-spam par abonné : chaque destinataire reçoit la même alerte Observatoire', async () => {
   const { dir, calibration } = makeCalibration();
   try {
     const sent = [];
     const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m.chat_id) });
     a.subscribe('u1', 'chat1');
     a.subscribe('u2', 'chat2');
-    const first = await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    const first = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
     assert.equal(first.envoyees, 2);
     assert.deepEqual(sent.slice().sort(), ['chat1', 'chat2']);
-    const second = await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    const second = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
     assert.equal(second.envoyees, 0);
     assert.equal(sent.length, 2);
   } finally {
@@ -103,26 +98,7 @@ test('5.2 anti-spam par abonné : chaque destinataire reçoit la même alerte', 
   }
 });
 
-test('5.1 les sources de score ne bloquent pas une alerte Betfair × Polymarket', () => {
-  const { dir, calibration } = makeCalibration();
-  try {
-    const a = new TelegramAlerts({ cfg: {}, calibration });
-    const status = {
-      sources: [
-        { nom: 'betfair', etat: 'ok' },
-        { nom: 'polymarket', etat: 'ok' },
-        { nom: 'espn', etat: 'panne' },
-        { nom: 'sportscore', etat: 'panne' },
-      ],
-    };
-    assert.equal(a.isEligible(card(), status, NOW), true);
-    assert.equal(a.isEligible(card({ fixture_key: 'a-b' }), sourcesOk, NOW), true);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('5.3 et 5.4 commandes webhook avec secret, désabonnement immédiat', async () => {
+test('commandes webhook avec secret, désabonnement immédiat', async () => {
   const { dir, calibration } = makeCalibration();
   const messages = [];
   const cfg = {
@@ -133,15 +109,7 @@ test('5.3 et 5.4 commandes webhook avec secret, désabonnement immédiat', async
     telegramBotToken: '',
   };
   const alerts = new TelegramAlerts({ cfg, calibration, sendMessage: async (m) => messages.push(m) });
-  const app = createApp({
-    cfg,
-    calibration,
-    alerts,
-    scraper: { fetch: async () => ({ rows: [], error: null, ageSeconds: 0 }), cached: () => null },
-    polymarket: { quote: async () => null, cache: new Map() },
-    espn: { many: async () => ({ events: [] }) },
-    sportscore: { many: async () => ({ events: [] }) },
-  });
+  const app = createApp({ cfg, calibration, alerts });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -178,17 +146,16 @@ test('5.3 et 5.4 commandes webhook avec secret, désabonnement immédiat', async
   }
 });
 
-test('règles par abonné : seuil personnel appliqué, valeurs invalides bornées, kickoff illisible rejeté', async () => {
+test('règles par abonné : opt-out Observatoire appliqué, valeurs invalides bornées', async () => {
   const { dir, calibration } = makeCalibration();
   try {
     const sent = [];
     const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
     a.subscribe('u1', 'chat1');
-    a.subscribe('u2', 'chat2', { netMinPp: 6, dailyCap: 'abc' });
+    a.subscribe('u2', 'chat2', { observatoire: false, dailyCap: 'abc' });
     assert.equal(a.rulesFor(a.getSubscription('u2')).dailyCap, 10, 'dailyCap invalide -> défaut');
-    assert.equal(a.isEligible(card({ match: { home: 'A', away: 'B', kickoff: 'pas-une-date' } }), sourcesOk, NOW), false);
-    const r = await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
-    assert.equal(r.envoyees, 1, 'seul u1 (seuil 4) reçoit, u2 exige 6');
+    const r = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
+    assert.equal(r.envoyees, 1, 'seul u1 reçoit, u2 a désactivé l’Observatoire');
     assert.deepEqual(sent.map((m) => m.chat_id), ['chat1']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -203,8 +170,8 @@ test('heures calmes : aucun envoi entre 22 h et 8 h (Europe/Paris) pour l’abon
     a.subscribe('u1', 'chat1', { quietHours: true });
     a.subscribe('u2', 'chat2');
     const night = Date.parse('2026-11-25T22:30:00Z'); // 23 h 30 à Paris
-    const c = card({ match: { home: 'A', away: 'B', kickoff: '2026-11-26T19:00:00Z' } });
-    const r = await a.evaluateAndSend({ ecarts: [c], sourcesStatus: sourcesOk, nowMs: night });
+    const obs = labObs({ firstCapturedAt: '2026-11-25T20:00:00Z', capturedAt: '2026-11-25T20:00:00Z' });
+    const r = await a.evaluateLabAndSend({ observations: [obs], nowMs: night });
     assert.equal(r.envoyees, 1);
     assert.deepEqual(sent.map((m) => m.chat_id), ['chat2']);
   } finally {
@@ -228,7 +195,7 @@ test('échec 403 Telegram : l’abonné est désactivé, les autres continuent',
     });
     a.subscribe('bad', 'chat-bad');
     a.subscribe('good', 'chat-good');
-    const r = await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    const r = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
     assert.equal(r.envoyees, 1);
     assert.equal(a.getSubscription('bad').actif, false);
     assert.equal(a.getSubscription('good').actif, true);
@@ -247,7 +214,7 @@ test('race tick/webhook : un /stop pendant les envois n’est pas écrasé par l
     a = new TelegramAlerts({ cfg: {}, calibration, sendMessage });
     a.subscribe('u1', 'chat1');
     a.subscribe('u2', 'chat2');
-    await a.evaluateAndSend({ ecarts: [card()], sourcesStatus: sourcesOk, nowMs: NOW });
+    await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
     assert.equal(a.getSubscription('u2'), null, 'u2 désabonné pendant le tick doit le rester');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -266,7 +233,7 @@ test('ledger : les jours anciens de sent/daily sont purgés à chaque tick', asy
       })
     );
     const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async () => {} });
-    await a.evaluateAndSend({ ecarts: [], sourcesStatus: sourcesOk, nowMs: NOW });
+    await a.evaluateLabAndSend({ observations: [], nowMs: NOW });
     const state = JSON.parse(calibration.getSetting('telegram_alerts_state'));
     assert.equal(state.sent['2020-01-01'], undefined);
     assert.equal(state.daily['u1|2020-01-01'], undefined);
@@ -275,23 +242,27 @@ test('ledger : les jours anciens de sent/daily sont purgés à chaque tick', asy
   }
 });
 
-function labObs(overrides = {}) {
-  return {
-    fixtureId: 42,
-    date: '2026-11-25',
-    league: 'Ligue A',
-    home: 'Home',
-    away: 'Away',
-    intensity: 'forte',
-    signature: { code: '1 | Oui | ? | G2', complet: true },
-    markets: { '1x2': [{ label: '1', probPct: 62 }, { label: 'X', probPct: 24 }, { label: '2', probPct: 14 }] },
-    results: { homeScore: null, awayScore: null },
-    firstCapturedAt: '2026-11-25T11:00:00Z',
-    capturedAt: '2026-11-25T11:00:00Z',
-    source: 'flashscore',
-    ...overrides,
-  };
-}
+test('notifyAdmin : sans chat configuré aucun envoi, avec chat le bot délivre', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sansChat = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async () => { throw new Error('ne doit pas être appelé'); } });
+    assert.deepEqual(await sansChat.notifyAdmin('test'), { sent: false, reason: 'TELEGRAM_ADMIN_CHAT_ID non configuré' });
+
+    const sent = [];
+    const avecChat = new TelegramAlerts({
+      cfg: { telegramAdminChatId: '424242' },
+      calibration,
+      sendMessage: async (m) => sent.push(m),
+    });
+    const res = await avecChat.notifyAdmin('Collecte interrompue (blocage)');
+    assert.equal(res.ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].chat_id, '424242');
+    assert.match(sent[0].text, /blocage/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('alertes Observatoire : nouveauté forte du jour livrée une fois, opt-out et anciens ignorés', async () => {
   const { dir, calibration } = makeCalibration();
@@ -323,19 +294,12 @@ test('API alertes : chat_id client ignoré, 409 sans chat connu, réglages seuls
     adminPasscode: 'test-admin-secret-123',
     paymentsEnabled: 0,
     telegramBotToken: '',
+    telegramBotUsername: 'truvaluebot',
     flashscoreEnabled: false,
     historiqueEnabled: false,
   };
   const alerts = new TelegramAlerts({ cfg, calibration, sendMessage: async () => {} });
-  const app = createApp({
-    cfg,
-    calibration,
-    alerts,
-    scraper: { fetch: async () => ({ rows: [], error: null, ageSeconds: 0 }), cached: () => null },
-    polymarket: { quote: async () => null, cache: new Map() },
-    espn: { many: async () => ({ events: [] }) },
-    sportscore: { many: async () => ({ events: [] }) },
-  });
+  const app = createApp({ cfg, calibration, alerts });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -356,16 +320,17 @@ test('API alertes : chat_id client ignoré, 409 sans chat connu, réglages seuls
     assert.equal(ok.status, 200);
     assert.equal(alerts.getSubscription('42').chat_id, 'real-chat', 'le chat_id client est ignoré');
 
-    const regles = await post({ regles: { dailyCap: 5, netMinPp: 99 } });
+    const regles = await post({ regles: { dailyCap: 5, observatoire: 'pas-un-bool' } });
     assert.equal(regles.status, 200);
     const reglesBody = await regles.json();
     assert.equal(reglesBody.actif, true, 'réglages seuls ne désactivent pas');
     assert.equal(reglesBody.regles.dailyCap, 5);
-    assert.equal(reglesBody.regles.netMinPp, 4, 'netMinPp hors bornes ignoré');
+    assert.equal(reglesBody.regles.observatoire, true, 'observatoire invalide ignoré');
 
     const get = await fetch(`${base}/api/v2/alertes`, { headers: { Authorization: `Bearer ${token}` } });
     const getBody = await get.json();
     assert.equal(getBody.chat_id_connu, true);
+    assert.equal(getBody.bot_url, 'https://t.me/truvaluebot', 'lien bot exposé depuis la config serveur');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

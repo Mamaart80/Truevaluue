@@ -6,8 +6,8 @@ historique/node_modules
 data/*.db
 data/*.db-*
 data/*.tmp
-data/gap_snapshots.json
-data/api-snapshot.json
+data/observations.json
+data/signal_history.json
 data/lab-*.json
 data/store-meta.json
 # Données collectées par l'Observatoire historique (runtime, pas du code)

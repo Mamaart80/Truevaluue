@@ -1,4 +1,6 @@
-// Configuration lue depuis l'environnement pour les 4 sources de données et la sécurité.
+// Configuration lue depuis l'environnement pour l'Observatoire (Flashscore)
+// et la sécurité. L'ancienne fonctionnalité Écarts (Arbworld, Polymarket,
+// ESPN, SportScore) a été abandonnée : ses variables ne sont plus lues.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,9 +34,6 @@ function loadDotEnvIfPresent() {
 
 loadDotEnvIfPresent();
 
-// Taille d'échantillon minimale avant de désigner une « meilleure catégorie ».
-export const DEFAULT_CALIBRATION_MIN_N = 30;
-
 function env(key) {
   const v = process.env[key];
   if (typeof v !== 'string') return null;
@@ -54,20 +53,17 @@ export function loadConfig() {
     port: envInt('PORT', 3000),
     dataDir: env('DATA_DIR') || 'data',
     syncIntervalSecs: envInt('SYNC_INTERVAL_SECS', 600),
-    calibrationMinN: envInt('CALIBRATION_MIN_N', DEFAULT_CALIBRATION_MIN_N),
     adminPasscode: env('ADMIN_PASSCODE'),
     sessionSecret: env('SESSION_SECRET'),
     paymentsEnabled: env('PAYMENTS_ENABLED') === '1',
     telegramBotToken: env('TELEGRAM_BOT_TOKEN'),
     telegramWebhookSecret: env('TELEGRAM_WEBHOOK_SECRET'),
     telegramBotUsername: env('TELEGRAM_BOT_USERNAME'),
+    // Chat privé de l'administrateur avec le bot : alertes de santé de collecte.
+    telegramAdminChatId: env('TELEGRAM_ADMIN_CHAT_ID'),
     alertQuietTz: env('ALERT_QUIET_TZ') || 'Europe/Paris',
     telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 1500),
-  alertNetMinPp: envInt('ALERT_NET_MIN_PP', 4),
-  alertPmMinLiquidityUsd: envInt('ALERT_PM_MIN_LIQUIDITY_USD', 5000),
-  alertMaxAgeS: envInt('ALERT_MAX_AGE_S', 600),
   alertDailyCap: envInt('ALERT_DAILY_CAP', 10),
-  sourceStaleSecs: envInt('SOURCE_STALE_SECS', 600),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
   // Délai maximal des appels Supabase Storage : sans borne, une réponse qui
@@ -85,23 +81,6 @@ export function loadConfig() {
   cloudflareApiToken: env('CLOUDFLARE_API_TOKEN'),
   cronSecret: env('CRON_SECRET'),
   syncMode: env('SYNC_MODE') || 'internal',
-    arbworldBase: env('ARBWORLD_BASE') || 'https://arbworld.net/fr/moneyway',
-    cacheTtlSecs: envInt('CACHE_TTL_SECS', 20),
-    staleTtlSecs: envInt('STALE_TTL_SECS', 900),
-    // Cache des réponses /api/v2 : les données sont servies immédiatement,
-    // le rafraîchissement réseau se fait en arrière-plan.
-    apiCacheTtlSecs: envInt('API_CACHE_TTL_SECS', 30),
-    apiCacheStaleMaxSecs: envInt('API_CACHE_STALE_MAX_SECS', 1800),
-    scraperContact: env('SCRAPER_CONTACT'),
-    espnEnabled: env('ESPN_ENABLED') !== '0',
-    sportscoreUrl: env('SPORTSCORE_URL') || 'https://sportscore.com',
-    sportscoreApiKey: env('SPORTSCORE_API_KEY'),
-    sportscoreHost: env('SPORTSCORE_HOST'),
-    sportscoreDisabled: env('SPORTSCORE_DISABLED') === '1',
-    polymarketEnabled: env('POLYMARKET_ENABLED') !== '0',
-    polymarketUrl: env('POLYMARKET_URL') || 'https://gamma-api.polymarket.com',
-  // Disponibilité légale variable selon les pays : permet de retirer les liens PM.
-  showPmLinks: env('SHOW_PM_LINKS') !== '0',
   // Laboratoire v2 — Flashscore (feed x-fsign + GraphQL de cotes).
   // Aucune clé : l'accès repose sur un en-tête statique et une géo donnée.
   flashscoreEnabled: env('FLASHSCORE_ENABLED') !== '0',
@@ -133,9 +112,6 @@ export function loadConfig() {
   // du fichier. 0 = aucune purge. Les observations sans score sont toujours
   // conservées (leur clôture reste à récupérer).
   labRetentionDays: envInt('LAB_RETENTION_DAYS', 365),
-  // Observatoire historique (BetExplorer) : activé par défaut ; les tests
-  // qui exercent le cron le désactivent pour ne jamais collecter en réel.
-  historiqueEnabled: env('HISTORIQUE_ENABLED') !== '0',
   // URL publique stable (canoniques, OG, security.txt). Surchargeable si le
   // domaine Render change.
   publicBaseUrl: (env('PUBLIC_BASE_URL') || 'https://truevalue-zsw1.onrender.com').replace(/\/+$/, ''),

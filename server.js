@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import express from 'express';
 
-import { mapWithConcurrency } from './src/async.js';
 import { createFlashscoreClient } from './src/flashscore.js';
 import {
   balancedFlag,
@@ -31,9 +30,6 @@ import {
 import {
   extractBearerToken,
   hashPasscode,
-  redactComparePayload,
-  redactConfigurationsPayload,
-  redactSignalsPayload,
   signSessionToken,
   verifyEnvPasscode,
   verifyPasscodeHash,
@@ -42,51 +38,17 @@ import {
 } from './src/auth.js';
 import { CalibrationStore } from './src/calibration.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
-import { createHistorique } from './historique/index.mjs';
-import { buildComparison } from './src/compare.js';
-import {
-  buildConfigurations,
-  buildConfigurationsFromData,
-  buildSignals,
-  buildSignalsFromData,
-  SIGNAL_PRESETS,
-} from './src/configurations.js';
 import { loadConfig } from './src/config.js';
-import { createLiveData } from './src/liveData.js';
-import { enrich, fixtureKey, normalizeTeam, parseKickoff, round2 } from './src/enrich.js';
-import {
-  DEFAULT_LEAGUES,
-  EspnResultsClient,
-  LEAGUES,
-  VALID_LEAGUE_SLUGS,
-} from './src/espn.js';
-import { ALL_MARKETS, marketDef, parseMarketKey } from './src/market.js';
-import { MatchState } from './src/model.js';
-import { PolymarketBook } from './src/polymarket.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
-import { DEFAULT_PROPOSAL_PRESET } from './src/recommend.js';
-import { buildUserAgent, Scraper } from './src/scrape.js';
-import { competitionSlugs, SportScoreClient } from './src/sportscore.js';
-import * as th from './src/thresholds.js';
 
-import {
-  buildBilan,
-  buildEcarts,
-  buildEcartDetail,
-  buildMatchs,
-  buildSourcesStatus,
-  recordGapSnapshots,
-} from './src/apiV2.js';
-import { GapSnapshotsStore } from './src/gapSnapshots.js';
 import { TelegramAlerts } from './src/telegramAlerts.js';
+import { evaluateCollectionHealth } from './src/collectionHealth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = path.join(__dirname, 'site');
 const MODULES_DIR = path.join(SITE_DIR, 'modules');
-const LEGACY_DIR = path.join(__dirname, 'site-legacy');
 const GZIP_JSON_MIN_BYTES = 1024;
-const DEFAULT_SPORTSCORE_SLUGS = ['italian-serie-c', 'greek-super-league-2'];
 const IS_PROD = process.env.NODE_ENV === 'production';
 // Mini App Telegram : pas d'indexation, et URL publique stable pour les
 // balises canoniques/OG et les fichiers de découverte. Surchargeable via
@@ -153,34 +115,6 @@ function acceptsGzip(req) {
   return typeof header === 'string' && /\bgzip\b/i.test(header);
 }
 
-function todayIsoUtc() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function normalizeIsoDate(raw) {
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  if (/^\d{8}$/.test(s)) {
-    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-  }
-  return null;
-}
-
-function toEspnDateParam(raw) {
-  const iso = normalizeIsoDate(raw);
-  return iso ? iso.replace(/-/g, '') : null;
-}
-
-function parsePaginationQuery(query) {
-  const rawLimit = Number.parseInt(String(query?.limit || '200'), 10);
-  const rawOffset = Number.parseInt(String(query?.offset || '0'), 10);
-  return {
-    limit: Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 200,
-    offset: Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0,
-  };
-}
-
 function sendJson(req, res, status, payload) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -236,25 +170,6 @@ export function createSources(cfg = loadConfig()) {
   const dataDir = path.resolve(process.cwd(), cfg.dataDir || 'data');
   return {
     cfg,
-    scraper: new Scraper(cfg.arbworldBase, {
-      ttlSecs: cfg.cacheTtlSecs,
-      staleTtlSecs: cfg.staleTtlSecs,
-      userAgent: buildUserAgent(cfg.scraperContact),
-    }),
-    polymarket: new PolymarketBook(
-      th.EXCHANGE_CACHE_TTL_SECS * 1000,
-      cfg.polymarketUrl,
-      th.EXCHANGE_MISS_CACHE_TTL_SECS * 1000
-    ),
-    espn: new EspnResultsClient(60_000),
-    sportscore: new SportScoreClient(
-      th.SPORTSCORE_CACHE_TTL_SECS * 1000,
-      cfg.sportscoreUrl,
-      {
-        apiKey: cfg.sportscoreApiKey,
-        host: cfg.sportscoreHost,
-      }
-    ),
     calibration: new CalibrationStore(path.join(dataDir, 'observations.json'), {
       forceJson: cfg.storageBackend === 'supabase',
     }),
@@ -263,26 +178,14 @@ export function createSources(cfg = loadConfig()) {
 
 export function createApp(sourcesOrCfg = null) {
   const sources =
-    sourcesOrCfg && sourcesOrCfg.scraper && sourcesOrCfg.polymarket
-      ? sourcesOrCfg
-      : createSources(sourcesOrCfg || loadConfig());
+    sourcesOrCfg && sourcesOrCfg.cfg ? sourcesOrCfg : createSources(sourcesOrCfg || loadConfig());
 
-  const { cfg, scraper, polymarket, espn, sportscore } = sources;
+  const { cfg } = sources;
   const calibration =
     sources.calibration ||
     new CalibrationStore(
       path.resolve(process.cwd(), cfg.dataDir || 'data', 'observations.json')
     );
-  // Historique réel de l'écart (Phase 3.1) : partagé avec la sync de fond via `sources`.
-  const gapStore =
-    sources.gapStore ||
-    new GapSnapshotsStore({
-      db: calibration.db || null,
-      filePath: path.join(path.dirname(calibration.filePath), 'gap_snapshots.json'),
-      reportError: (ok, operation, err) => calibration._recordPersistence?.(ok, operation, err),
-    });
-  sources.gapStore = gapStore;
-
   // Laboratoire v2 : moteurs purs + Data Hub Flashscore (source unique).
   const labOptions = optionsWith({
     marginMethod: cfg.labMarginMethod,
@@ -306,8 +209,20 @@ export function createApp(sourcesOrCfg = null) {
   let labRunInProgress = false;
   // Nombre maximal de snapshots conservés par côté et par match (voir collectLabDate).
   const MAX_SNAPSHOTS_PER_SIDE = 50;
+  const storedOddsHash = (() => { try { return calibration.getSetting('flashscore_odds_hash'); } catch { return null; } })();
+  const storedFsign = (() => { try { return calibration.getSetting('flashscore_fsign'); } catch { return null; } })();
+  const storedOddsUrl = (() => { try { return calibration.getSetting('flashscore_odds_url'); } catch { return null; } })();
+  const labCfg = {
+    ...cfg,
+    flashscoreDiscoveredHash: storedOddsHash || undefined,
+    flashscoreDiscoveredFsign: storedFsign || undefined,
+    flashscoreDiscoveredOddsUrl: storedOddsUrl || undefined,
+    onOddsHashDiscovered: (hash) => { try { calibration.setSetting('flashscore_odds_hash', hash); } catch { /* best-effort */ } },
+    onFsignDiscovered: (sign) => { try { calibration.setSetting('flashscore_fsign', sign); } catch { /* best-effort */ } },
+    onOddsUrlDiscovered: (url) => { try { calibration.setSetting('flashscore_odds_url', url); } catch { /* best-effort */ } },
+  };
   sources.lab = sources.lab || {
-    flashscore: createFlashscoreClient({ cfg }),
+    flashscore: createFlashscoreClient({ cfg: labCfg }),
     options: labOptions,
     version: configurationVersion(labOptions),
   };
@@ -329,7 +244,7 @@ export function createApp(sourcesOrCfg = null) {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+      "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://fonts.googleapis.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
     );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -347,111 +262,18 @@ export function createApp(sourcesOrCfg = null) {
   // Stockage distant (Render n'a pas de disque persistant en plan gratuit).
   const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
   sources.remoteStorage = remoteStorage;
-  // Observatoire historique : module autonome, préfixe et clés Supabase dédiés.
-  // Montage synchrone (avant le gestionnaire 404) ; l'hydratation continue en fond.
-  // La config Supabase vient de cfg (jamais de process.env brut) : en 'local',
-  // l'historique reste sur les fichiers locaux et ne touche pas la base prod.
-  let historique = null;
-  if (cfg.historiqueEnabled !== false) {
-    try {
-      historique = createHistorique({
-        dataDir: path.dirname(calibration.filePath),
-        cronSecret: cfg.cronSecret,
-        config:
-          cfg.storageBackend === 'supabase'
-            ? {
-                SUPABASE_URL: cfg.supabaseUrl || '',
-                SUPABASE_SECRET_KEY: cfg.supabaseServiceKey || '',
-              }
-            : {},
-      });
-      app.use('/observatoire-historique', historique.router);
-    } catch (error) {
-      console.error('[historique] initialisation impossible:', error?.message || error);
-      historique = null;
-    }
-  }
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
   const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
-
-  // Collecte live partagée : une seule acquisition par fenêtre pour toutes les
-  // routes v2, avec reprise immédiate sur instantané disque au démarrage.
-  const liveData =
-    sources.liveData ||
-    createLiveData({
-      scraper,
-      polymarket,
-      maxPmLookup: 28,
-      ttlMs: Number(cfg.apiCacheTtlSecs) > 0 ? Number(cfg.apiCacheTtlSecs) * 1000 : 30_000,
-      staleMaxMs: Number(cfg.apiCacheStaleMaxSecs) > 0 ? Number(cfg.apiCacheStaleMaxSecs) * 1000 : 30 * 60_000,
-      snapshotPath: path.join(path.dirname(calibration.filePath), 'api-snapshot.json'),
-    });
-  sources.liveData = liveData;
-
-  // Signaux et configurations sont deux vues du même jeu de données : on ne
-  // le collecte qu'une fois, puis on dérive les deux moteurs (routes v2 + alertes).
-  async function derivedV2Data() {
-    const { fixtures, quotesByKey, warnings } = await liveData.getDataset();
-    return {
-      signals: buildSignalsFromData(fixtures, quotesByKey, { warnings }),
-      configurations: buildConfigurationsFromData(fixtures, quotesByKey, { warnings }),
-    };
-  }
-
-  // Cache de réponses propre à cette instance : plusieurs onglets/clients
-  // partagent le même travail sans contaminer une autre application de test.
-  const v2ResponseCache = new Map();
-  const v2ResponseInflight = new Map();
-  async function cachedV2(key, ttlMs, build) {
-    const hit = v2ResponseCache.get(key);
-    if (hit && Date.now() - hit.at < ttlMs) return hit.value;
-    if (v2ResponseInflight.has(key)) return v2ResponseInflight.get(key);
-    const task = (async () => {
-      const value = await build();
-      if (v2ResponseCache.size >= 200) {
-        const oldest = v2ResponseCache.keys().next().value;
-        if (oldest !== undefined) v2ResponseCache.delete(oldest);
-      }
-      v2ResponseCache.set(key, { at: Date.now(), value });
-      return value;
-    })();
-    v2ResponseInflight.set(key, task);
-    try {
-      return await task;
-    } finally {
-      v2ResponseInflight.delete(key);
-    }
-  }
 
   // Déclenchement des alertes après chaque synchronisation (5.1), sans jamais
   // exposer de promesse de gain. Sans bot token ou sans abonné, aucun appel réseau.
   const runAlertTick = async () => {
     try {
-      const { signals, configurations } = await derivedV2Data();
-      const ecarts = buildEcarts({
-        signals,
-        configurations,
-        showPmLinks: cfg.showPmLinks !== false,
-        heartbeats: calibration.getSourceHeartbeats?.(),
-      }).ecarts;
-      const sourcesStatus = buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore, calibration, gapStore });
-      const ecartResult = await alerts.evaluateAndSend({ ecarts, sourcesStatus });
-      // Alertes Observatoire : nouveautés Flashscore (signatures complètes
-      // fortes du jour) déjà collectées par le cron — même anti-spam/plafond.
-      let labResult = { envoyees: 0 };
-      try {
-        labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
-      } catch (err) {
-        console.error('Tick alertes Observatoire impossible:', err?.message || err);
-      }
-      return {
-        ...ecartResult,
-        envoyees: (ecartResult.envoyees || 0) + (labResult.envoyees || 0),
-        observatoire: labResult,
-      };
+      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      return { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
-      console.error('Tick alertes Telegram impossible:', err?.message || err);
+      console.error('Tick alertes Observatoire impossible:', err?.message || err);
       return { envoyees: 0, erreur: err?.message || String(err) };
     }
   };
@@ -468,48 +290,39 @@ export function createApp(sourcesOrCfg = null) {
     } catch (err) {
       lab = { error: err?.message || String(err) };
     }
-    // Lot court de l'Observatoire historique : même cron, stockage séparé.
-    let historiqueBatch = null;
+    // Santé de la collecte : alerte admin une fois par épisode (blocage,
+    // panne durable ≥ 2 h, désactivation), rétablissement notifié aussi.
+    // Sans TELEGRAM_ADMIN_CHAT_ID, notifyAdmin ne fait aucun envoi réseau.
     try {
-      historiqueBatch = (await historique?.runBatch({ limit: 8 })) || null;
-    } catch (err) {
-      historiqueBatch = { error: err?.message || String(err) };
-    }
-    const [cmpResult, sigResult] = await Promise.all([
-      buildComparison({ scraper, polymarket, force: false, maxFixtures: 28 }),
-      buildSignals({ scraper, polymarket, force: false, maxPmLookup: 28 }),
-    ]);
-    const snapshots = recordGapSnapshots(sources, cmpResult.rows);
-    const recorded = calibration.recordFromComparison(cmpResult.rows);
-    const recordedSignals = calibration.recordFromSignals(sigResult);
-    const settlement = await calibration.settle({ espn, sportscore, cfg });
-    // Mémorise la fraîcheur réelle de chaque source avant le tick d'alertes :
-    // les caches HTTP sont perdus à chaque redémarrage Render.
-    const sourceStatus = buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore, calibration, gapStore });
-    const heartbeats = {};
-    for (const source of sourceStatus.sources) {
-      if (Number.isFinite(source.age_s)) {
-        heartbeats[source.nom] = Date.now() - source.age_s * 1000;
+      const labStatus = lab?.status || sources.lab.flashscore?.status?.() || null;
+      const labDates = Array.isArray(lab?.dates) ? lab.dates : [];
+      const labResultats = Array.isArray(lab?.resultats) ? lab.resultats : [];
+      const runSuccess = labDates.some((r) => (r.observations > 0) || (r.resultats > 0) || (r.evenements > 0 && (r.cotes_echouees || 0) < r.evenements))
+        || labResultats.some((r) => r.resultats > 0);
+      let healthState = {};
+      try { healthState = JSON.parse(calibration.getSetting('collection_health_state') || '{}'); } catch { healthState = {}; }
+      const health = evaluateCollectionHealth({
+        status: labStatus,
+        run: {
+          attempted: labDates.length > 0 || Boolean(lab?.error),
+          success: runSuccess,
+          disabled: Boolean(lab?.skipped),
+        },
+        state: healthState,
+      });
+      calibration.setSetting('collection_health_state', JSON.stringify(health.state));
+      for (const a of health.alerts) {
+        const sent = await alerts.notifyAdmin(a.text);
+        console.log(`[collecte] alerte admin ${a.kind} : ${sent.sent ? 'envoyée' : `non envoyée (${sent.reason || 'échec d’envoi'})`}`);
       }
-    }
-    if (Object.keys(heartbeats).length) calibration.recordSourceHeartbeats(heartbeats);
-    const alertes = await runAlertTick();
-    // Le cron alimente aussi le cache des routes v2 : la prochaine requête
-    // utilisateur est servie depuis ce jeu de données sans attendre le réseau.
-    try {
-      await sources.liveData?.refresh();
     } catch (err) {
-      console.warn('Rafraîchissement cache API impossible :', err?.message || err);
+      console.error('[collecte] évaluation de santé impossible:', err?.message || err);
     }
+    const alertes = await runAlertTick();
     const stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
     return {
-      recorded,
-      recorded_signals: recordedSignals,
-      settlement,
-      gap_snapshots: snapshots,
       alertes,
       lab,
-      historique: historiqueBatch,
       stockage,
     };
   };
@@ -534,27 +347,9 @@ export function createApp(sourcesOrCfg = null) {
   // Le webhook Telegram est exclu : ce sont des updates poussés par Telegram,
   // pas des appels clients, et un 429 provoquerait des réessais inutiles.
   app.use(
-    ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/calibration/sync', '/api/cron/sync'],
+    ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/cron/sync'],
     sensitiveLimiter
   );
-
-  // Les routes /api/* historiques restent intactes mais sont marquées dépréciées (§2.7).
-  app.use('/api', (req, res, next) => {
-    const sub = req.path || '';
-    if (
-      !sub.startsWith('/v2/') &&
-      !sub.startsWith('/observatoire/') &&
-      !sub.startsWith('/auth/') &&
-      !sub.startsWith('/billing/') &&
-      !sub.startsWith('/ready') &&
-      !sub.startsWith('/health')
-    ) {
-      res.setHeader('Deprecation', 'true');
-      res.setHeader('Sunset', 'Wed, 31 Dec 2027 23:59:59 GMT');
-      res.setHeader('Link', '</api/v2/ecarts>; rel="successor-version"');
-    }
-    return next();
-  });
 
   // « Observatoire » est le nouveau nom de l'ancien Lab v2. Les routes
   // historiques /api/lab/v2/* restent servies telles quelles ; on réécrit
@@ -618,13 +413,6 @@ export function createApp(sourcesOrCfg = null) {
     return Boolean(calibration.getSetting('admin_passcode_hash'));
   }
 
-  function effectiveReadAuth(req) {
-    if (!cfg.paymentsEnabled) {
-      return { ...req.auth, isPro: true, proPreviewOff: false };
-    }
-    return req.auth;
-  }
-
   function requireAdmin(req, res, next) {
     if (!req.auth?.authenticated) {
       return sendError(req, res, 401, 'Authentification administrateur requise.');
@@ -633,29 +421,6 @@ export function createApp(sourcesOrCfg = null) {
       return sendError(req, res, 403, 'Accès réservé à l’administrateur.');
     }
     return next();
-  }
-
-  function parseProposalQuery(query) {
-    const rawPreset =
-      typeof query?.preset === 'string' ? query.preset.trim() : DEFAULT_PROPOSAL_PRESET;
-    const preset = SIGNAL_PRESETS[rawPreset] ? rawPreset : DEFAULT_PROPOSAL_PRESET;
-    const overrides = {};
-    for (const key of [
-      'minNetEdgePp',
-      'minBfVolume',
-      'minPmLiquidity',
-      'maxSpreadPts',
-      'maxAdverseDropPct',
-    ]) {
-      const raw = query?.[key];
-      if (raw === undefined || raw === null || raw === '') continue;
-      const v = Number(raw);
-      if (Number.isFinite(v) && v >= 0) overrides[key] = v;
-    }
-    return {
-      preset,
-      thresholdOverrides: Object.keys(overrides).length > 0 ? overrides : null,
-    };
   }
 
   /* ---- AUTH & MONÉTISATION ---- */
@@ -952,241 +717,33 @@ export function createApp(sourcesOrCfg = null) {
     return sendJson(req, res, 200, { ok: true });
   });
 
-  /* ---- API ANALYSE & DONNÉES ---- */
-  app.get('/api/compare', async (req, res) => {
-    const force = req.query?.force === '1' && Boolean(req.auth?.isAdmin);
-    const maxParam = Number.parseInt(String(req.query?.max || '28'), 10);
-    const maxFixtures = Number.isFinite(maxParam) ? Math.min(40, Math.max(1, maxParam)) : 28;
-    const shouldRecord = req.query?.record !== '0';
-    const { preset, thresholdOverrides } = parseProposalQuery(req.query);
-    const isDefaultSnapshot = preset === DEFAULT_PROPOSAL_PRESET && !thresholdOverrides;
-
-    try {
-      const result = await buildComparison({
-        scraper,
-        polymarket,
-        force,
-        maxFixtures,
-        preset,
-        thresholdOverrides,
-      });
-      let recorded = null;
-      if (shouldRecord && isDefaultSnapshot && result.rows.length > 0) {
-        recorded = calibration.recordFromComparison(result.rows);
-      }
-      return sendJson(
-        req,
-        res,
-        200,
-        redactComparePayload(
-          {
-            ok: true,
-            ...result,
-            recorded,
-          },
-          effectiveReadAuth(req)
-        )
-      );
-    } catch (err) {
-      console.error('Erreur /api/compare:', err);
-      return sendError(req, res, 502, 'Comparaison des marchés momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/configurations', async (req, res) => {
-    const force = req.query?.force === '1' && Boolean(req.auth?.isAdmin);
-    const maxParam = Number.parseInt(String(req.query?.max || '28'), 10);
-    const maxPmLookup = Number.isFinite(maxParam) ? Math.min(40, Math.max(1, maxParam)) : 28;
-
-    const thresholds = {};
-    for (const key of [
-      'equilibreMaxPp',
-      'faibleMaxPp',
-      'modereeMaxPp',
-      'forteMaxPp',
-      'stableMaxPct',
-      'strongMovePct',
-    ]) {
-      const v = Number(req.query?.[key]);
-      if (Number.isFinite(v) && v > 0) thresholds[key] = v;
-    }
-
-    try {
-      const report = await buildConfigurations({
-        scraper,
-        polymarket,
-        calibration,
-        force,
-        maxPmLookup,
-        thresholds,
-      });
-      return sendJson(
-        req,
-        res,
-        200,
-        redactConfigurationsPayload(
-          {
-            ok: true,
-            ...report,
-          },
-          effectiveReadAuth(req)
-        )
-      );
-    } catch (err) {
-      console.error('Erreur /api/configurations:', err);
-      return sendError(req, res, 502, 'Analyse des configurations momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/signals', async (req, res) => {
-    const force = req.query?.force === '1' && Boolean(req.auth?.isAdmin);
-    const maxParam = Number.parseInt(String(req.query?.max || '28'), 10);
-    const maxPmLookup = Number.isFinite(maxParam) ? Math.min(40, Math.max(1, maxParam)) : 28;
-    const shouldRecord = req.query?.record !== '0';
-    const { preset, thresholdOverrides } = parseProposalQuery(req.query);
-    const isDefaultSnapshot = preset === DEFAULT_PROPOSAL_PRESET && !thresholdOverrides;
-
-    try {
-      const result = await buildSignals({
-        scraper,
-        polymarket,
-        force,
-        maxPmLookup,
-        preset,
-        thresholdOverrides,
-      });
-      let recorded = null;
-      if (
-        shouldRecord &&
-        isDefaultSnapshot &&
-        Array.isArray(result.all_signals) &&
-        result.all_signals.length > 0
-      ) {
-        recorded = calibration.recordFromSignals(result);
-      }
-      return sendJson(
-        req,
-        res,
-        200,
-        redactSignalsPayload(
-          {
-            ok: true,
-            ...result,
-            recorded,
-          },
-          effectiveReadAuth(req)
-        )
-      );
-    } catch (err) {
-      console.error('Erreur /api/signals:', err);
-      return sendError(req, res, 502, 'Calcul des signaux momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/signals/results', async (req, res) => {
-    const doSettle = req.query?.settle === '1';
-    if (doSettle) {
-      if (!req.auth?.authenticated) {
-        return sendError(req, res, 401, 'Authentification administrateur requise pour régler.');
-      }
-      if (!req.auth.isAdmin) {
-        return sendError(req, res, 403, 'Accès administrateur requis pour régler les scores.');
-      }
-    }
-    const category = typeof req.query?.category === 'string' ? req.query.category.trim() : 'all';
-    const { limit, offset } = parsePaginationQuery(req.query);
-
-    try {
-      let settlement = null;
-      if (doSettle) {
-        settlement = await calibration.settle({ espn, sportscore, cfg });
-      }
-      return sendJson(req, res, 200, {
-        ok: true,
-        settlement,
-        ...calibration.signalResultsReport({ category, limit, offset, minN: cfg.calibrationMinN }),
-      });
-    } catch (err) {
-      console.error('Erreur /api/signals/results:', err);
-      return sendError(req, res, 502, 'Résultats des signaux momentanément indisponibles.');
-    }
-  });
-
-  app.get('/api/calibration', async (req, res) => {
-    const doSettle = req.query?.settle === '1';
-    if (doSettle) {
-      if (!req.auth?.authenticated) {
-        return sendError(req, res, 401, 'Authentification administrateur requise pour régler.');
-      }
-      if (!req.auth.isAdmin) {
-        return sendError(req, res, 403, 'Accès administrateur requis pour régler les scores.');
-      }
-    }
-    const category = typeof req.query?.category === 'string' ? req.query.category.trim() : 'all';
-    const { limit, offset } = parsePaginationQuery(req.query);
-
-    try {
-      let settlement = null;
-      if (doSettle) {
-        settlement = await calibration.settle({ espn, sportscore, cfg });
-      }
-      return sendJson(req, res, 200, {
-        ok: true,
-        settlement,
-        ...calibration.report({ category, limit, offset, minN: cfg.calibrationMinN }),
-      });
-    } catch (err) {
-      console.error('Erreur /api/calibration:', err);
-      return sendError(req, res, 502, 'Rapport de calibration momentanément indisponible.');
-    }
-  });
-
-  app.post('/api/calibration/sync', requireAdmin, async (req, res) => {
-    try {
-      const force = req.query?.force === '1';
-      const [cmpResult, sigResult] = await Promise.all([
-        buildComparison({
-          scraper,
-          polymarket,
-          force,
-          maxFixtures: 28,
-        }),
-        buildSignals({
-          scraper,
-          polymarket,
-          force,
-          maxPmLookup: 28,
-        }),
-      ]);
-      const snapshots = recordGapSnapshots(sources, cmpResult.rows);
-      const recorded = calibration.recordFromComparison(cmpResult.rows);
-      const recordedSignals = calibration.recordFromSignals(sigResult);
-      const settlement = await calibration.settle({ espn, sportscore, cfg });
-      return sendJson(req, res, 200, {
-        ok: true,
-        recorded,
-        recorded_signals: recordedSignals,
-        settlement,
-        gap_snapshots: snapshots,
-        alertes: await runAlertTick(),
-        signal_results: calibration.signalResultsReport({ minN: cfg.calibrationMinN }),
-        ...calibration.report({ minN: cfg.calibrationMinN }),
-      });
-    } catch (err) {
-      console.error('Erreur POST /api/calibration/sync:', err);
-      return sendError(req, res, 502, 'Synchronisation des scores momentanément impossible.');
-    }
-  });
+  /* ---- ANCIENNES FONCTIONNALITÉS ÉCARTS (ABANDONNÉES) ----
+   * La fonctionnalité Écarts du site principal a été abandonnée au profit
+   * de l'Observatoire seul (source Flashscore). Ces routes répondent 410
+   * avec un en-tête Link successor-version au lieu de données périmées. */
+  const goneEcarts = (successor) => (req, res) => {
+    res.setHeader('Link', `<${successor}>; rel="successor-version"`);
+    return sendError(req, res, 410, 'Fonctionnalité Écarts abandonnée : Truevalue est désormais l’Observatoire seul (source Flashscore).');
+  };
+  app.get('/api/compare', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/configurations', goneEcarts('/api/observatoire/configurations'));
+  app.get('/api/signals', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/signals/results', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/calibration', goneEcarts('/api/observatoire/performance'));
+  app.post('/api/calibration/sync', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/v2/ecarts', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/v2/ecarts/:id', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/v2/matchs', goneEcarts('/api/observatoire/matches'));
+  app.get('/api/v2/bilan', goneEcarts('/api/observatoire/performance'));
+  app.get('/api/v2/resultats', goneEcarts('/api/observatoire/matches'));
+  app.get('/api/v2/sources/status', goneEcarts('/api/observatoire/overview'));
 
   app.get('/api/health', (req, res) => {
     return sendJson(req, res, 200, {
       ok: true,
-      sources: ['arbworld', 'polymarket', 'espn', 'sportscore'],
+      sources: ['observatoire'],
       enabled: {
-        arbworld: true,
-        polymarket: cfg.polymarketEnabled !== false,
-        espn: cfg.espnEnabled !== false,
-        sportscore: !cfg.sportscoreDisabled,
+        observatoire: cfg.flashscoreEnabled !== false,
       },
     });
   });
@@ -1207,9 +764,9 @@ export function createApp(sourcesOrCfg = null) {
     }
     const inGrace = Date.now() - appStartedAt < 120_000;
     if (!inGrace) {
-      const status = buildSourcesStatus({ cfg, scraper, polymarket, espn, sportscore, calibration, gapStore });
-      const anyFresh = (status.sources || []).some((s) => s.etat === 'ok');
-      if (!anyFresh) problems.push('aucune source fraîche');
+      const collectedAt = Date.parse(labStore.meta?.collectedAt || '');
+      const labFresh = Number.isFinite(collectedAt) && Date.now() - collectedAt < 24 * 3600_000;
+      if (!labFresh) problems.push('aucune donnée Observatoire fraîche');
     }
     return sendJson(req, res, problems.length ? 503 : 200, {
       ok: problems.length === 0,
@@ -1219,285 +776,18 @@ export function createApp(sourcesOrCfg = null) {
     });
   });
 
-  /* ---- INSPECTEUR SOURCES (ADMIN STRICT) ---- */
-  app.get('/api/sources', requireAdmin, (req, res) => {
-    return sendJson(req, res, 200, {
-      ok: true,
-      sources: [
-        {
-          id: 'arbworld',
-          name: 'Arbworld / Betfair',
-          endpoint: '/api/sources/arbworld',
-          enabled: true,
-        },
-        {
-          id: 'polymarket',
-          name: 'Polymarket (Gamma / CLOB)',
-          endpoint: '/api/sources/polymarket',
-          enabled: cfg.polymarketEnabled !== false,
-        },
-        {
-          id: 'espn',
-          name: 'ESPN Soccer Scoreboard',
-          endpoint: '/api/sources/espn',
-          enabled: cfg.espnEnabled !== false,
-        },
-        {
-          id: 'sportscore',
-          name: 'SportScore',
-          endpoint: '/api/sources/sportscore',
-          enabled: !cfg.sportscoreDisabled,
-        },
-      ],
-      arbworld_markets: ALL_MARKETS.map((key) => {
-        const def = marketDef(key);
-        return {
-          key: def.key,
-          label: def.label,
-          short: def.short,
-          shape: def.shape,
-          slot_labels: def.slot_labels,
-          help: def.help,
-        };
-      }),
-      espn_leagues: LEAGUES,
-      espn_default_leagues: DEFAULT_LEAGUES,
-      sportscore_slugs: [
-        { slug: 'italian-serie-c', name: 'Serie C (Italie)' },
-        { slug: 'greek-super-league-2', name: 'Super League 2 (Grèce)' },
-        { slug: 'elite-league-u20', name: 'Elite League U20' },
-        { slug: 'international-friendly', name: 'Amicaux internationaux' },
-        { slug: 'bulgarian-first-league', name: 'Première ligue bulgare' },
-      ],
-    });
-  });
-
-  app.get('/api/sources/arbworld', requireAdmin, async (req, res) => {
-    const rawMarket =
-      typeof req.query?.market === 'string' ? req.query.market.trim() : '1x2';
-    const force = req.query?.force === '1';
-
-    try {
-      if (rawMarket === 'all') {
-        const markets = await mapWithConcurrency(ALL_MARKETS, 3, async (key) => {
-          const def = marketDef(key);
-          const reply = await scraper.fetch(key, force);
-          const rows = enrich(reply.rows, key, reply.source, reply.ageSeconds);
-          const totalVolume = round2(rows.reduce((acc, r) => acc + (r.total_volume || 0), 0));
-          return {
-            key: def.key,
-            label: def.label,
-            short: def.short,
-            shape: def.shape,
-            fetch_source: reply.source,
-            age_seconds: reply.ageSeconds,
-            updated_at: reply.dataUpdatedAt,
-            error: reply.error,
-            total_volume: totalVolume,
-            count: rows.length,
-            rows,
-          };
-        });
-        return sendJson(req, res, 200, {
-          ok: true,
-          source: 'arbworld',
-          market: 'all',
-          markets,
-        });
-      }
-
-      const key = parseMarketKey(rawMarket);
-      if (!key) {
-        return sendError(req, res, 400, `Marché Arbworld inconnu : ${rawMarket}`);
-      }
-
-      const def = marketDef(key);
-      const reply = await scraper.fetch(key, force);
-      const rows = enrich(reply.rows, key, reply.source, reply.ageSeconds);
-      const totalVolume = round2(rows.reduce((acc, r) => acc + (r.total_volume || 0), 0));
-
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'arbworld',
-        market: def.key,
-        label: def.label,
-        short: def.short,
-        shape: def.shape,
-        slot_labels: def.slot_labels,
-        fetch_source: reply.source,
-        age_seconds: reply.ageSeconds,
-        updated_at: reply.dataUpdatedAt,
-        error: reply.error,
-        total_volume: totalVolume,
-        count: rows.length,
-        rows,
-      });
-    } catch (err) {
-      console.error('Erreur /api/sources/arbworld:', err);
-      return sendError(req, res, 502, 'Source Arbworld momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/sources/polymarket', requireAdmin, async (req, res) => {
-    if (cfg.polymarketEnabled === false) {
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'polymarket',
-        enabled: false,
-        count: 0,
-        events: [],
-      });
-    }
-
-    const force = req.query?.force === '1';
-    const home = typeof req.query?.home === 'string' ? req.query.home.trim() : '';
-    const away = typeof req.query?.away === 'string' ? req.query.away.trim() : '';
-
-    if (home && away) {
-      const rawDate = typeof req.query?.date === 'string' ? req.query.date.trim() : '';
-      const kickoffAt = rawDate ? parseKickoff(rawDate) : null;
-      const meta = { error: null };
-      const quote = await polymarket.quote(
-        fixtureKey(home, away),
-        home,
-        away,
-        kickoffAt,
-        { force, meta }
-      );
-      if (meta.error && !quote) {
-        console.error('Erreur quote Polymarket:', meta.error);
-        return sendError(req, res, 502, 'Source Polymarket momentanément indisponible.');
-      }
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'polymarket',
-        enabled: true,
-        mode: 'match',
-        home,
-        away,
-        quote,
-      });
-    }
-
-    const q = typeof req.query?.q === 'string' ? req.query.q.trim() : '';
-    const parsedLimit = Number.parseInt(String(req.query?.limit || '15'), 10);
-    const limit = Number.isFinite(parsedLimit) ? Math.min(30, Math.max(1, parsedLimit)) : 15;
-
-    try {
-      const events = await polymarket.search(q, { limit, force });
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'polymarket',
-        enabled: true,
-        mode: q ? 'search' : 'active',
-        query: q,
-        count: events.length,
-        events,
-      });
-    } catch (err) {
-      console.error('Erreur /api/sources/polymarket:', err);
-      return sendError(req, res, 502, 'Source Polymarket momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/sources/espn', requireAdmin, async (req, res) => {
-    if (cfg.espnEnabled === false) {
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'espn',
-        enabled: false,
-        count: 0,
-        errors: [],
-        events: [],
-      });
-    }
-
-    const rawLeague = typeof req.query?.league === 'string' ? req.query.league.trim() : '';
-    const slugs = rawLeague
-      ? rawLeague
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 12)
-      : DEFAULT_LEAGUES;
-
-    const invalidSlug = slugs.find((s) => !VALID_LEAGUE_SLUGS.has(s));
-    if (invalidSlug) {
-      return sendError(req, res, 400, `Ligue ESPN invalide : ${invalidSlug}`);
-    }
-
-    const rawDate = typeof req.query?.date === 'string' ? req.query.date.trim() : '';
-    if (rawDate && !normalizeIsoDate(rawDate)) {
-      return sendError(req, res, 400, 'Format de date invalide (attendu : YYYY-MM-DD).');
-    }
-    const espnDate = rawDate ? toEspnDateParam(rawDate) : null;
-
-    const { events, errors } = await espn.many(slugs, espnDate, 4);
-    return sendJson(req, res, 200, {
-      ok: true,
-      source: 'espn',
-      enabled: true,
-      leagues: slugs,
-      date: rawDate ? normalizeIsoDate(rawDate) : null,
-      count: events.length,
-      errors,
-      events,
-    });
-  });
-
-  app.get('/api/sources/sportscore', requireAdmin, async (req, res) => {
-    if (cfg.sportscoreDisabled) {
-      return sendJson(req, res, 200, {
-        ok: true,
-        source: 'sportscore',
-        enabled: false,
-        count: 0,
-        warnings: [],
-        events: [],
-      });
-    }
-
-    const rawDate = typeof req.query?.date === 'string' ? req.query.date.trim() : '';
-    const day = rawDate ? normalizeIsoDate(rawDate) : todayIsoUtc();
-    if (!day) {
-      return sendError(req, res, 400, 'Format de date invalide (attendu : YYYY-MM-DD).');
-    }
-
-    const rawSlug = typeof req.query?.slug === 'string' ? req.query.slug.trim() : '';
-    const rawLeague = typeof req.query?.league === 'string' ? req.query.league.trim() : '';
-
-    let slugs;
-    if (rawSlug) {
-      slugs = rawSlug
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 8);
-    } else if (rawLeague) {
-      slugs = competitionSlugs(rawLeague);
-      if (slugs.length === 0) slugs = [rawLeague];
-    } else {
-      slugs = DEFAULT_SPORTSCORE_SLUGS;
-    }
-
-    const invalidSlug = slugs.find((s) => !/^[a-z0-9-]+$/i.test(s));
-    if (invalidSlug) {
-      return sendError(req, res, 400, `Slug SportScore invalide : ${invalidSlug}`);
-    }
-
-    const requests = slugs.map((slug) => [day, slug]);
-    const { events, warnings } = await sportscore.many(requests, 4);
-    return sendJson(req, res, 200, {
-      ok: true,
-      source: 'sportscore',
-      enabled: true,
-      slugs,
-      date: day,
-      count: events.length,
-      warnings,
-      events,
-    });
-  });
+  /* ---- ANCIENNES SOURCES (SUPPRIMÉES) ----
+   * Inspecteur Arbworld/Polymarket/ESPN/SportScore retiré avec la
+   * fonctionnalité Écarts : l'Observatoire n'utilise que Flashscore. */
+  const goneSource = (req, res) => {
+    res.setHeader('Link', '</api/observatoire/overview>; rel="successor-version"');
+    return sendError(req, res, 410, 'Source supprimée avec la fonctionnalité Écarts : l’Observatoire utilise uniquement Flashscore.');
+  };
+  app.get('/api/sources', goneSource);
+  app.get('/api/sources/arbworld', goneSource);
+  app.get('/api/sources/polymarket', goneSource);
+  app.get('/api/sources/espn', goneSource);
+  app.get('/api/sources/sportscore', goneSource);
 
   // Cron Cloudflare -> Render : sync + flush KV, protégé par un secret partagé.
   app.post('/api/cron/sync', async (req, res) => {
@@ -1516,205 +806,6 @@ export function createApp(sourcesOrCfg = null) {
     }
   });
 
-  /* ---- API v2 : surface publique, snake_case, aucune clé interne ---- */
-  const v2CacheMs = Number(cfg.apiCacheTtlSecs) > 0 ? Number(cfg.apiCacheTtlSecs) * 1000 : 30_000;
-  const v2Configurations = async () => (await derivedV2Data()).configurations;
-
-  app.get('/api/v2/ecarts', async (req, res) => {
-    try {
-      const type = String(req.query?.type || 'all');
-      const payload = await cachedV2(`ecarts:${type}`, v2CacheMs, async () => {
-        const { signals, configurations } = await derivedV2Data();
-        return buildEcarts({
-          signals,
-          configurations,
-          type,
-          showPmLinks: cfg.showPmLinks !== false,
-          heartbeats: calibration.getSourceHeartbeats?.(),
-        });
-      });
-      return sendJson(req, res, 200, payload);
-    } catch (err) {
-      console.error('Erreur /api/v2/ecarts:', err);
-      return sendError(req, res, 502, 'Écarts momentanément indisponibles.');
-    }
-  });
-
-  app.get('/api/v2/ecarts/:id', async (req, res) => {
-    try {
-      const id = req.params.id;
-      const detail = await cachedV2(`ecart:${id}`, v2CacheMs, async () => {
-        const { signals, configurations } = await derivedV2Data();
-        return buildEcartDetail({
-          id,
-          signals,
-          configurations,
-          gapStore,
-          showPmLinks: cfg.showPmLinks !== false,
-          heartbeats: calibration.getSourceHeartbeats?.(),
-        });
-      });
-      if (!detail) return sendError(req, res, 404, 'Écart introuvable.');
-      return sendJson(req, res, 200, detail);
-    } catch (err) {
-      console.error('Erreur /api/v2/ecarts/:id:', err);
-      return sendError(req, res, 502, 'Détail de l’écart momentanément indisponible.');
-    }
-  });
-
-  app.get('/api/v2/matchs', async (req, res) => {
-    try {
-      const q = String(req.query?.q || '');
-      const payload = await cachedV2(`matchs:${q}`, v2CacheMs, async () => {
-        const configurations = await v2Configurations();
-        return buildMatchs({ configurations, q });
-      });
-      return sendJson(req, res, 200, payload);
-    } catch (err) {
-      console.error('Erreur /api/v2/matchs:', err);
-      return sendError(req, res, 502, 'Matchs momentanément indisponibles.');
-    }
-  });
-
-  app.get('/api/v2/bilan', (req, res) => {
-    try {
-      const report = calibration.report({ limit: 500, minN: cfg.calibrationMinN });
-      const periode = ['7', '30', 'all'].includes(String(req.query?.periode)) ? String(req.query.periode) : '30';
-      // `buildBilan` applique la période à la liste des derniers résultats ;
-      // les statistiques globales restent calculées sur tout l'historique.
-      return sendJson(req, res, 200, buildBilan({ calibrationReport: report, periode }));
-    } catch (err) {
-      console.error('Erreur /api/v2/bilan:', err);
-      return sendError(req, res, 502, 'Bilan momentanément indisponible.');
-    }
-  });
-
-  // Résultats : ESPN d'abord, repli sur la source du Lab v2 pour les matchs
-  // introuvables (changelog UI, entrée 011). Aucun score n'est inventé.
-  const resultatsCache = { at: 0, payload: null };
-  const resultatsKey = (h, a, date) =>
-    `${normalizeTeam(h)}|${normalizeTeam(a)}|${String(date || '').slice(0, 10)}`;
-  const resultatDate = (raw) => {
-    const at = Date.parse(raw);
-    return Number.isFinite(at) ? at : null;
-  };
-
-  let resultatsRefreshing = null;
-  function refreshResultats() {
-    if (resultatsRefreshing) return resultatsRefreshing;
-    resultatsRefreshing = (async () => {
-      let events = [];
-      let espnError = null;
-      if (cfg.espnEnabled !== false) {
-        try {
-          const answer = await Promise.race([
-            espn.many(DEFAULT_LEAGUES, null, 4),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('ESPN : délai dépassé')), 5000)),
-          ]);
-          events = Array.isArray(answer?.events) ? answer.events : [];
-        } catch (err) {
-          espnError = err?.message || 'ESPN indisponible';
-          console.warn('Résultats ESPN indisponibles :', espnError);
-        }
-      }
-
-      const items = [];
-      const seenKeys = new Set();
-      for (const ev of events) {
-        if (ev.state !== MatchState.InProgress && ev.state !== MatchState.Finished) continue;
-        const live = ev.state === MatchState.InProgress;
-        const key = resultatsKey(ev.home_team, ev.away_team, ev.date);
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        items.push({
-          id: `espn:${ev.id}`,
-          h: ev.home_team || null,
-          a: ev.away_team || null,
-          lg: ev.league_name || null,
-          st: live ? 'live' : 'ft',
-          sc: [ev.home_score, ev.away_score].every(Number.isFinite) ? `${ev.home_score}-${ev.away_score}` : null,
-          res: null, // le résultat du signal n'est pas fourni par ESPN
-          src: 'ESPN',
-          min: live ? ev.status_detail || null : null,
-          date: String(ev.date || '').slice(0, 10),
-          d: resultatDate(ev.date),
-        });
-      }
-
-      // Repli : observations Lab v2 (Flashscore). Le score Flashscore fait foi :
-      // aucun recoupement n'est requis pour afficher le résultat du signal.
-      for (const o of labStore.observations || []) {
-        const r = o.results || {};
-        if (!Number.isFinite(r.homeScore) || !Number.isFinite(r.awayScore)) continue;
-        if (r.resultVerified === false) continue; // score en conflit interne : ne pas l'afficher comme résultat
-        const key = resultatsKey(o.home, o.away, o.date);
-        if (seenKeys.has(key)) continue; // ESPN prioritaire en cas de divergence
-        seenKeys.add(key);
-        const favorite = favoriteOf(o.markets?.['1x2'] || [])?.label || null;
-        const outcome = labOutcomeFor('1x2', r);
-        items.push({
-          id: `lab:${o.fixtureId || key}`,
-          h: o.home || null,
-          a: o.away || null,
-          lg: o.league || null,
-          st: 'ft',
-          sc: `${r.homeScore}-${r.awayScore}`,
-          res: favorite && outcome ? (outcome === favorite ? 'c' : 'i') : null,
-          src: 'Observatoire',
-          min: null,
-          date: String(o.date || '').slice(0, 10),
-          d: resultatDate(o.date),
-        });
-      }
-
-      items.sort((x, y) => (y.st === 'live') - (x.st === 'live') || (y.d ?? 0) - (x.d ?? 0));
-      resultatsCache.at = Date.now();
-      resultatsCache.payload = {
-        ok: true,
-        resultats: items,
-        count: items.length,
-        sources: { espn: events.length, lab: labStore.observations?.length || 0, erreur: espnError },
-        avertissement: 'Scores : ESPN, à défaut la source de données de l’Observatoire (Flashscore).',
-      };
-      return resultatsCache.payload;
-    })().finally(() => {
-      resultatsRefreshing = null;
-    });
-    return resultatsRefreshing;
-  }
-
-  app.get('/api/v2/resultats', async (req, res) => {
-    try {
-      // Les matchs en direct restent frais (30 s) mais aucun utilisateur
-      // n'attend ESPN : on sert la dernière réponse pendant le rechargement.
-      if (!resultatsCache.payload) await refreshResultats();
-      else if (Date.now() - resultatsCache.at > 30_000) {
-        refreshResultats().catch((err) => console.warn('Rafraîchissement résultats impossible :', err?.message || err));
-      }
-      return sendJson(req, res, 200, resultatsCache.payload);
-    } catch (err) {
-      console.error('Erreur /api/v2/resultats:', err);
-      return sendError(req, res, 502, 'Résultats momentanément indisponibles.');
-    }
-  });
-
-  app.get('/api/v2/sources/status', (req, res) => {
-    return sendJson(
-      req,
-      res,
-      200,
-      buildSourcesStatus({
-        cfg,
-        scraper,
-        polymarket,
-        espn,
-        sportscore,
-        calibration,
-        gapStore,
-      })
-    );
-  });
-
   // Alertes Telegram : l'identité vient du token signé émis après validation
   // serveur de initData (auth.js), jamais d'un paramètre client de confiance.
   app.get('/api/v2/alertes', (req, res) => {
@@ -1723,6 +814,7 @@ export function createApp(sourcesOrCfg = null) {
     const sub = alerts.getSubscription(userId);
     return sendJson(req, res, 200, {
       ok: true,
+      bot_url: alerts._botLink ? alerts._botLink() : null,
       actif: Boolean(sub?.actif),
       // Un abonnement sans chat_id connu ne peut rien recevoir : l'UI doit
       // pouvoir l'afficher au lieu de prétendre que tout est actif.
@@ -1773,6 +865,13 @@ export function createApp(sourcesOrCfg = null) {
   /* ---- OBSERVATOIRE DES MARCHÉS (ex-Lab v2, source Flashscore unique) ---- */
   const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
   const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
+  // Zone géographique d'une ligue : préfixe avant « : » (« ENGLAND: … »),
+  // sinon le nom complet (ligue sans préfixe = sa propre zone).
+  const zoneOfLeague = (lg) => {
+    const name = String(lg || '?').trim();
+    const idx = name.indexOf(':');
+    return idx > 0 ? name.slice(0, idx).trim() : name;
+  };
 
   const labOutcomeFor = (market, result = {}) => {
     const hs = result.homeScore;
@@ -2395,10 +1494,16 @@ export function createApp(sourcesOrCfg = null) {
     const coverage = {};
     for (const key of LAB_MARKETS) coverage[key] = observations.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
     const period = observations.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+    const fullSource = sources.lab.flashscore?.status?.() || { nom: 'flashscore', active: false };
     return sendJson(req, res, 200, {
       ok: true,
       version: sources.lab.version,
-      source: sources.lab.flashscore?.status?.() || { nom: 'flashscore', active: false },
+      // Public : état binaire sans nom ni mécanique de collecte.
+      // Le détail complet (nom, géo, appels, statut HTTP, blocage) est
+      // réservé à l'admin authentifié.
+      source: req.auth?.isAdmin
+        ? fullSource
+        : { active: Boolean(fullSource.active), blocked: Boolean(fullSource.blocked) },
       observations: observations.length,
       couverture: coverage,
       signatures_completes: observations.filter((o) => o.signature?.complet).length,
@@ -2412,7 +1517,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/configurations', (req, res) => {
-    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}`, () => {
+    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}:${req.query.source || 'observatoire'}`, () => {
     // Par défaut, seules les catégories avec au moins un match enregistré
     // sont visibles : le catalogue complet des 72 signatures reste dans
     // le champ `catalogue`, mais la liste `configurations` ne contient
@@ -2422,8 +1527,14 @@ export function createApp(sourcesOrCfg = null) {
     const balanced = ['0', '1', 'true', 'false'].includes(String(req.query?.balanced)) ? String(req.query.balanced) : null;
     const intensity = String(req.query?.intensity || 'all');
     const market = String(req.query?.market || 'all');
+    // Par défaut, seule la source collectée par le service (Flashscore)
+    // alimente les configurations ; ?source=all réintègre les archives.
+    const requestedSource = String(req.query?.source || 'observatoire');
+    const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
     const byCode = new Map();
+    const eligible = [];
     for (const obs of labStore.observations || []) {
+      if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
       if (intensity !== 'all' && obs.intensity !== intensity) continue;
       if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
       const code = obs.signature?.code;
@@ -2433,12 +1544,15 @@ export function createApp(sourcesOrCfg = null) {
       if (balanced === '0' && Object.values(flags).some(Boolean)) continue;
       if (!byCode.has(code)) byCode.set(code, []);
       byCode.get(code).push(obs);
+      eligible.push(obs);
     }
-    const configurations = [...byCode.entries()]
-      // `minN` est un vrai filtre : on ne remonte pas les signatures dont
-      // l'échantillon est trop petit pour être interprété.
-      .filter(([, items]) => items.length >= minN)
-      .map(([code, items]) => {
+    // Fenêtre récente glissante (30 jours) ancrée sur la dernière date
+    // collectée — déterministe même si la collecte s'arrête.
+    const recentEnd = eligible.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1) || null;
+    const recentStart = recentEnd
+      ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10)
+      : null;
+    const buildStats = (code, items, extra = {}) => {
         const dates = items.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
         const played = items.filter(
           (o) =>
@@ -2446,8 +1560,25 @@ export function createApp(sourcesOrCfg = null) {
             Number.isFinite(o.results?.awayScore) &&
             o.results?.resultVerified !== false
         );
-        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
-        const ic = wilsonInterval(hits, played.length, labOptions.wilsonZ);
+        // Sans favori 1X2 (signature partielle acceptée dès 3 marchés), le
+        // match n'est pas évaluable sur le taux : il ne doit pas compter comme un miss.
+        const evaluable = played.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+        const hits = evaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+        const recentItems = recentEnd
+          ? items.filter((o) => { const d = String(o.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; })
+          : [];
+        const recentPlayed = recentItems.filter(
+          (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false
+        );
+        const recentEvaluable = recentPlayed.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+        const recentHits = recentEvaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+        const recentBrier = recentEvaluable.length
+          ? Math.round((recentEvaluable.reduce((sum, o) => {
+              const fav = favoriteOf(o.markets?.['1x2'] || []);
+              return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
+            }, 0) / recentEvaluable.length) * 1000) / 1000
+          : null;
+        const ic = wilsonInterval(hits, evaluable.length, labOptions.wilsonZ);
         // Le ROI dépend de la configuration : ne jamais réutiliser le ROI global.
         const records = labRecords(items);
         const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
@@ -2472,40 +1603,120 @@ export function createApp(sourcesOrCfg = null) {
         const sixMarches = items.filter((o) =>
           LAB_MARKETS.every((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct)))
         ).length;
+        const parLigueMarche = {};
+        for (const lg of new Set(items.map((o) => o.league || '?'))) {
+          parLigueMarche[lg] = {};
+          for (const key of LAB_MARKETS) {
+            const rows = records.filter((r) => r.league === lg && r.market === key);
+            if (!rows.length) continue;
+            const mm = marketMetrics(rows, { ...labOptions, priorRate });
+            parLigueMarche[lg][key] = { n: mm.n, taux: mm.taux, brier: mm.brier, roi_indicatif: simulatedRoi(rows, labOptions) };
+          }
+        }
+        const intensites = {};
+        for (const lvl of ['equilibre', 'faible', 'moderee', 'forte', 'extreme']) {
+          const lvlItems = evaluable.filter((o) => o.intensity === lvl);
+          if (!lvlItems.length) continue;
+          const lvlHits = lvlItems.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+          intensites[lvl] = { n: lvlItems.length, hits: lvlHits, taux: Math.round((lvlHits / lvlItems.length) * 1000) / 10 };
+        }
         const roiParLigue = {};
         for (const lg of new Set(items.map((o) => o.league || '?'))) {
           const leagueItems = items.filter((o) => (o.league || '?') === lg);
-          roiParLigue[lg] = { ...simulatedRoi(labRecords(leagueItems), labOptions), n: leagueItems.length };
+          const lgPlayed = leagueItems.filter(
+            (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false
+          );
+          const lgFav = lgPlayed
+            .map((o) => ({ o, fav: favoriteOf(o.markets?.['1x2'] || []) }))
+            .filter((x) => x.fav);
+          const lgHits = lgFav.filter((x) => labOutcomeFor('1x2', x.o.results) === x.fav.label).length;
+          const lgBrier = lgFav.length
+            ? Math.round((lgFav.reduce((sum, x) => sum + (x.fav.probPct / 100 - (labOutcomeFor('1x2', x.o.results) === x.fav.label ? 1 : 0)) ** 2, 0) / lgFav.length) * 1000) / 1000
+            : null;
+          roiParLigue[lg] = {
+            ...simulatedRoi(labRecords(leagueItems), labOptions),
+            n: leagueItems.length,
+            evaluable: lgFav.length,
+            hits: lgHits,
+            taux: lgFav.length ? Math.round((lgHits / lgFav.length) * 1000) / 10 : null,
+            brier: lgBrier,
+          };
         }
         return {
           code,
           n: items.length,
-          complete: items.every((o) => o.signature?.complet),
+          complete: !code.includes('*') && items.every((o) => o.signature?.complet),
+          blocsConnus: extra.blocsConnus ?? code.split('|').filter((part) => part.trim() && part.trim() !== '?').length,
+          marginal: Boolean(extra.marginal),
+          mask: extra.mask || '1111',
           flags: items.at(-1)?.signature?.flags || {},
           periode: dates.length ? { min: dates[0], max: dates.at(-1) } : null,
           favori_confirmations: hits,
-          taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null,
+          taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null,
           ic95: ic,
-          joues: played.length,
-          resultats_verifies: played.filter((o) => o.results?.resultVerified === true).length,
+          joues: evaluable.length,
+          recent: {
+            depuis: recentStart,
+            fin: recentEnd,
+            n: recentItems.length,
+            evaluable: recentEvaluable.length,
+            hits: recentHits,
+            taux: recentEvaluable.length ? Math.round((recentHits / recentEvaluable.length) * 1000) / 10 : null,
+            brier: recentBrier,
+          },
+          resultats_verifies: evaluable.filter((o) => o.results?.resultVerified === true).length,
           roi_indicatif: simulatedRoi(records, labOptions),
           roi_par_marche: roiParMarche,
           roi_par_ligue: roiParLigue,
+          par_ligue_marche: parLigueMarche,
+          intensites,
           marches,
           six_marches: sixMarches,
           couverture_marches: couvertureMarches,
           // Le statut se juge sur le seuil configuré, pas sur le minN de la
           // requête : ?minN=1 ne doit pas déclarer un échantillon exploitable.
-          statut: played.length === 0 ? 'aucun résultat' : played.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',
+          statut: evaluable.length === 0 ? 'aucun résultat' : evaluable.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',
         };
-      })
+    };
+    const configurations = [...byCode.entries()]
+      // `minN` est un vrai filtre : on ne remonte pas les signatures dont
+      // l'échantillon est trop petit pour être interprété.
+      .filter(([, items]) => items.length >= minN)
+      .map(([code, items]) => buildStats(code, items))
       .sort((a, b) => b.n - a.n);
+    // Marges : mêmes statistiques regroupées par sous-ensembles de blocs
+    // (1 à 3 blocs connus, les autres en `*`). Une observation n'entre dans
+    // un groupe que si ses blocs masqués-inclus sont tous connus ; le bloc
+    // masqué-out est ignoré quelle que soit sa valeur (connue ou `?`).
+    const marges = [];
+    for (let bits = 1; bits < 15; bits += 1) {
+      const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
+      const popcount = mask.reduce((a, b) => a + b, 0);
+      if (popcount === 4) continue;
+      const maskStr = mask.join('');
+      const byMasked = new Map();
+      for (const obs of eligible) {
+        const parts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
+        if (parts.length !== 4) continue;
+        if (!mask.every((keep, idx) => !keep || (parts[idx] && parts[idx] !== '?'))) continue;
+        const key = parts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
+        if (!byMasked.has(key)) byMasked.set(key, []);
+        byMasked.get(key).push(obs);
+      }
+      for (const [code, items] of byMasked.entries()) {
+        if (items.length < minN) continue;
+        marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
+      }
+    }
+    marges.sort((a, b) => b.n - a.n);
+
     return {
       ok: true,
       version: sources.lab.version,
       catalogue: catalogue72(),
       configurations,
-      filtres: { minN, balanced, intensity, market },
+      marges,
+      filtres: { minN, balanced, intensity, market, source: sourceFilter },
     };
     });
     return sendJson(req, res, 200, payload);
@@ -2519,12 +1730,39 @@ export function createApp(sourcesOrCfg = null) {
     const league = String(req.query?.league || 'all');
     const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
     const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
+    const recentEnd = [...new Set(filtered.map((r) => String(r.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().at(-1) || null;
+    const recentStart = recentEnd ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10) : null;
+    const recentOf = (rows) => {
+      const rr = recentEnd ? rows.filter((r) => { const d = String(r.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; }) : [];
+      const mm = marketMetrics(rr, { ...labOptions, minLeagueN: minN, priorRate });
+      return { depuis: recentStart, fin: recentEnd, n: mm.n, taux: mm.taux, brier: mm.brier };
+    };
+    const compteOf = (items) => {
+      const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false);
+      const evaluable = played.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+      const hits = evaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+      const brier = evaluable.length
+        ? Math.round((evaluable.reduce((sum, o) => {
+            const fav = favoriteOf(o.markets?.['1x2'] || []);
+            return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
+          }, 0) / evaluable.length) * 1000) / 1000
+        : null;
+      return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier };
+    };
+    const obsByLeague = {};
+    for (const o of labStore.observations || []) {
+      if (league !== 'all' && (o.league || '?') !== league) continue;
+      const lgName = o.league || '?';
+      if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
+      obsByLeague[lgName].push(o);
+    }
     const perMarket = {};
     for (const key of new Set(filtered.map((r) => r.market))) {
       const rows = filtered.filter((r) => r.market === key);
       perMarket[key] = {
         ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
         roi_indicatif: simulatedRoi(rows, labOptions),
+        recent: recentOf(rows),
       };
     }
     const perLeague = {};
@@ -2533,6 +1771,17 @@ export function createApp(sourcesOrCfg = null) {
       perLeague[name] = {
         ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
         roi_indicatif: simulatedRoi(rows, labOptions),
+        recent: recentOf(rows),
+        compte1x2: compteOf(obsByLeague[name] || []),
+      };
+    }
+    const perZone = {};
+    for (const name of new Set(filtered.map((r) => zoneOfLeague(r.league)))) {
+      const rows = filtered.filter((r) => zoneOfLeague(r.league) === name);
+      perZone[name] = {
+        ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
+        roi_indicatif: simulatedRoi(rows, labOptions),
+        recent: recentOf(rows),
       };
     }
     return {
@@ -2541,6 +1790,7 @@ export function createApp(sourcesOrCfg = null) {
       n_observations: filtered.length,
       par_marche: perMarket,
       par_ligue: perLeague,
+      par_zone: perZone,
       par_ligue_et_marche: performanceByMarketAndLeague(filtered, { ...labOptions, minLeagueN: minN }),
       roi_indicatif: simulatedRoi(filtered, labOptions),
       avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
@@ -2581,7 +1831,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/movements', (req, res) => {
-    const payload = cachedLab('movements', () => {
+    const payload = cachedLab(`movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}`, () => {
     const items = [];
     for (const o of labStore.observations || []) {
       const bySide = new Map();
@@ -2600,7 +1850,24 @@ export function createApp(sourcesOrCfg = null) {
         });
       }
     }
-    return { ok: true, total: items.length, items: items.slice(0, 100) };
+    // Une ligne par match × marché : la face qui a le plus bougé (l'autre
+    // est son miroir comptable, elle ne raconte rien de plus).
+    const byPair = new Map();
+    for (const it of items) {
+      const k = `${it.fixtureId}|${it.market}`;
+      const cur = byPair.get(k);
+      if (!cur || Math.abs(it.deltaPp || 0) > Math.abs(cur.deltaPp || 0)) byPair.set(k, it);
+    }
+    const deduped = [...byPair.values()];
+    const codeFilter = String(req.query?.code || '');
+    const fixtureFilter = String(req.query?.fixtureId || '');
+    const filtered = deduped.filter((it) =>
+      (!codeFilter || it.code === codeFilter) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
+    // Plus forte variation d'abord : ce sont les trajectoires qui racontent quelque chose.
+    filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
+    const parsedLimit = Number.parseInt(String(req.query?.limit), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+    return { ok: true, total: filtered.length, items: filtered.slice(0, limit) };
     });
     return sendJson(req, res, 200, payload);
   });
@@ -2621,24 +1888,21 @@ export function createApp(sourcesOrCfg = null) {
       byCode.get(o.signature.code).push(o);
     }
     const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
+    // Évaluable = score connu, non contredit, et favori 1X2 présent (même
+    // ensemble que `base`, sinon le dénominateur du reste serait faux).
+    const evaluableOf = (items) =>
+      items.filter(
+        (o) =>
+          Number.isFinite(o.results?.homeScore) &&
+          Number.isFinite(o.results?.awayScore) &&
+          o.results?.resultVerified !== false &&
+          favoriteOf(o.markets?.['1x2'] || [])
+      );
     const candidates = [...byCode.entries()]
-      .filter(
-        ([, items]) =>
-          items.filter(
-            (o) =>
-              Number.isFinite(o.results?.homeScore) &&
-              Number.isFinite(o.results?.awayScore) &&
-              o.results?.resultVerified !== false
-          ).length >= labOptions.minSignatureN
-      )
+      .filter(([, items]) => evaluableOf(items).length >= labOptions.minSignatureN)
       .map(([code, items]) => {
-        const played = items.filter(
-          (o) =>
-            Number.isFinite(o.results?.homeScore) &&
-            Number.isFinite(o.results?.awayScore) &&
-            o.results?.resultVerified !== false
-        );
-        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === (favoriteOf(o.markets?.['1x2'] || [])?.label ?? '')).length;
+        const played = evaluableOf(items);
+        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
         // Comparaison au RESTE de la base (le motif en fait partie) :
         // comparer au global complet mélangerait des échantillons non indépendants.
         const p = twoProportionPValue(hits, played.length, baseHits - hits, base.length - played.length);
@@ -2691,25 +1955,60 @@ export function createApp(sourcesOrCfg = null) {
   // Lecture paginée des observations : route en lecture seule, aucun score n'est
   // recalculé ni inventé (les scores viennent exclusivement des observations).
   app.get('/api/lab/v2/matches', (req, res) => {
-    const payload = cachedLab(`matches:${req.query.tri || ''}:${req.query.date || 'all'}:${req.query.league || 'all'}:${req.query.source || 'flashscore'}:${req.query.limit || ''}:${req.query.offset || ''}`, () => {
+    const payload = cachedLab(`matches:${req.query.tri || ''}:${req.query.date || 'all'}:${req.query.league || 'all'}:${req.query.source || 'flashscore'}:${req.query.limit || ''}:${req.query.offset || ''}:${req.query.signature || ''}:${req.query.fixtureId || ''}:${req.query.market || ''}:${req.query.when || ''}:${req.query.zone || ''}`, () => {
     const tri = String(req.query?.tri) === 'date-asc' ? 'date-asc' : 'date-desc';
     const dateFilter = String(req.query?.date || 'all');
     const leagueFilter = String(req.query?.league || 'all');
     // Les observations historiques d'avant la migration ont une autre source
     // (`therundown`) et des signatures partielles : on ne les affiche que sur
     // demande explicite pour ne pas mélanger deux jeux de données.
-    const sourceFilter = String(req.query?.source || 'flashscore');
+    const requestedSource = String(req.query?.source || 'observatoire');
+    const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
     const parsedLimit = Number.parseInt(String(req.query?.limit), 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
     const parsedOffset = Number.parseInt(String(req.query?.offset), 10);
     const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+    const signatureFilter = String(req.query?.signature || '');
+    const fixtureFilter = String(req.query?.fixtureId || '');
+    const marketFilter = String(req.query?.market || '');
+    const whenFilter = ['up', 'past'].includes(String(req.query?.when || '')) ? String(req.query.when) : 'all';
+    const zoneFilter = String(req.query?.zone || '').trim().toUpperCase();
+    const hasScore = (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore);
 
-    const filtered = (labStore.observations || []).filter((o) => {
+    const baseFiltered = (labStore.observations || []).filter((o) => {
       if (dateFilter !== 'all' && String(o.date || '').slice(0, 10) !== dateFilter) return false;
       if (leagueFilter !== 'all' && (o.league || '?') !== leagueFilter) return false;
       if (sourceFilter !== 'all' && (o.source || 'flashscore') !== sourceFilter) return false;
+      if (signatureFilter) {
+        const want = signatureFilter.split('|').map((part) => part.trim());
+        const have = String(o.signature?.code || '').split('|').map((part) => part.trim());
+        if (!want.every((part, idx) => !part || part === '*' || part === '?' || have[idx] === part)) return false;
+      }
+      if (fixtureFilter && String(o.fixtureId ?? '') !== fixtureFilter) return false;
+      if (marketFilter && !(o.markets?.[marketFilter] || []).some((side) => Number.isFinite(side?.probPct))) return false;
+      if (zoneFilter && zoneOfLeague(o.league).toUpperCase() !== zoneFilter) return false;
       return true;
     });
+    // Compteurs sur l'ensemble filtré de base (avant `when` et pagination) :
+    // c'est ce qui alimente les onglets et taux côté UI sans charger les matchs.
+    const evaluableBase = baseFiltered.filter((o) => hasScore(o) && favoriteOf(o.markets?.['1x2'] || []));
+    const countsHits = evaluableBase.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+    const counts = {
+      total: baseFiltered.length,
+      up: baseFiltered.filter((o) => !hasScore(o)).length,
+      past: baseFiltered.filter(hasScore).length,
+      evaluable: evaluableBase.length,
+      hits: countsHits,
+      brier: evaluableBase.length
+        ? Math.round((evaluableBase.reduce((sum, o) => {
+            const fav = favoriteOf(o.markets?.['1x2'] || []);
+            const hit = labOutcomeFor('1x2', o.results) === fav?.label ? 1 : 0;
+            return sum + (fav.probPct / 100 - hit) ** 2;
+          }, 0) / evaluableBase.length) * 1000) / 1000
+        : null,
+    };
+    const filtered = whenFilter === 'all' ? baseFiltered
+      : baseFiltered.filter((o) => (whenFilter === 'up') !== hasScore(o));
 
     const sign = tri === 'date-asc' ? 1 : -1;
     const compare = (a, b) => (a < b ? -sign : a > b ? sign : 0);
@@ -2739,6 +2038,12 @@ export function createApp(sourcesOrCfg = null) {
         favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
         signature: o.signature?.code || null,
         complet: Boolean(o.signature?.complet),
+        coherent: o.signature?.coherent !== false,
+        concordance: {
+          convergences: o.concordance?.convergences || 0,
+          neutrals: o.concordance?.neutrals || 0,
+          contradictions: o.concordance?.contradictions || 0,
+        },
         intensity: o.intensity || null,
         marches: LAB_MARKETS.filter((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s?.probPct))).length,
         source: o.source || 'flashscore',
@@ -2750,6 +2055,7 @@ export function createApp(sourcesOrCfg = null) {
       ok: true,
       version: sources.lab.version,
       total: filtered.length,
+      counts,
       dates,
       leagues,
       sources: sourceNames,
@@ -2757,11 +2063,18 @@ export function createApp(sourcesOrCfg = null) {
       matchs,
     };
     });
-    return sendJson(req, res, 200, payload);
+    // Public : le nom de la source n'est jamais exposé (détail admin uniquement).
+    const publicPayload = req.auth?.isAdmin ? payload : {
+      ...payload,
+      source: 'observatoire',
+      sources: [...new Set((payload.sources || []).map(() => 'observatoire'))],
+      matchs: (payload.matchs || []).map((m) => ({ ...m, source: 'observatoire' })),
+    };
+    return sendJson(req, res, 200, publicPayload);
   });
 
   // Collecte Flashscore : source unique du Lab v2.
-  app.post('/api/lab/v2/collect-flashscore', requireAdmin, async (req, res) => {
+  app.post(['/api/lab/v2/collect-flashscore', '/api/lab/v2/collect'], requireAdmin, async (req, res) => {
     const date = String(req.body?.date || req.query?.date || '').slice(0, 10);
     if (!validIsoDate(date)) return sendError(req, res, 400, 'Date invalide (YYYY-MM-DD).');
     if (!sources.lab.flashscore?.enabled) {
@@ -2823,7 +2136,7 @@ export function createApp(sourcesOrCfg = null) {
     // ses modules depuis la même origine. Telegram Web est autorisé à intégrer.
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+      "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     );
   };
 
@@ -2929,44 +2242,6 @@ export function createApp(sourcesOrCfg = null) {
   };
 
   app.get('/modules/:file', (req, res) => serveJsModule(MODULES_DIR, req.params.file, req, res));
-  app.get('/modules/views/:file', (req, res) => serveJsModule(path.join(MODULES_DIR, 'views'), req.params.file, req, res));
-  app.get('/modules/ui/:file', (req, res) => serveJsModule(path.join(MODULES_DIR, 'ui'), req.params.file, req, res));
-
-  /* ---- INTERFACE HISTORIQUE /legacy (derrière ADMIN_PASSCODE) ---- */
-  const requireLegacyAccess = (req, res, next) => {
-    if (req.auth?.isAdmin) return next();
-    const header = String(req.headers?.authorization || '');
-    if (header.startsWith('Basic ')) {
-      try {
-        const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
-        const sep = decoded.indexOf(':');
-        const passcode = sep >= 0 ? decoded.slice(sep + 1) : '';
-        if (cfg.adminPasscode && verifyEnvPasscode(passcode, cfg.adminPasscode)) return next();
-        const stored = calibration.getSetting?.('admin_passcode_hash');
-        if (stored && verifyPasscodeHash(passcode, stored)) return next();
-      } catch {
-        // Identifiants invalides : on refuse ci-dessous.
-      }
-    }
-    res.setHeader('WWW-Authenticate', 'Basic realm="Truevalue Legacy", charset="UTF-8"');
-    return sendError(req, res, 401, 'Accès legacy réservé à l’administrateur.');
-  };
-
-  app.get(['/legacy', '/legacy/'], requireLegacyAccess, (req, res) =>
-    sendAsset(req, res, 'text/html; charset=utf-8', getStaticAsset(path.join(LEGACY_DIR, 'index.html')))
-  );
-  app.get('/legacy/index.html', requireLegacyAccess, (req, res) =>
-    sendAsset(req, res, 'text/html; charset=utf-8', getStaticAsset(path.join(LEGACY_DIR, 'index.html')))
-  );
-  app.get('/legacy/app.js', requireLegacyAccess, (req, res) =>
-    sendAsset(req, res, 'application/javascript; charset=utf-8', getStaticAsset(path.join(LEGACY_DIR, 'app.js')))
-  );
-  app.get('/legacy/style.css', requireLegacyAccess, (req, res) =>
-    sendAsset(req, res, 'text/css; charset=utf-8', getStaticAsset(path.join(LEGACY_DIR, 'style.css')))
-  );
-  app.get('/legacy/modules/:file', requireLegacyAccess, (req, res) =>
-    serveJsModule(path.join(LEGACY_DIR, 'modules'), req.params.file, req, res)
-  );
 
   app.use((req, res) => {
     return sendError(req, res, 404, 'Route inconnue.');
@@ -2987,10 +2262,7 @@ export async function startServer(
   cfgOrSources = null,
   { host = '0.0.0.0', port = null } = {}
 ) {
-  const sources =
-    cfgOrSources && cfgOrSources.scraper && cfgOrSources.polymarket
-      ? cfgOrSources
-      : createSources(cfgOrSources || loadConfig());
+  const sources = cfgOrSources && cfgOrSources.cfg ? cfgOrSources : createSources(cfgOrSources || loadConfig());
   if (IS_PROD && !sources.cfg?.adminPasscode) {
     throw new Error('ADMIN_PASSCODE doit être défini pour démarrer en production.');
   }
@@ -3028,11 +2300,6 @@ export async function startServer(
         sources.calibration = new CalibrationStore(path.join(dataDir, 'observations.json'), {
           forceJson: true,
         });
-        sources.gapStore = new GapSnapshotsStore({
-          db: null,
-          filePath: path.join(dataDir, 'gap_snapshots.json'),
-          reportError: (ok, operation, err) => sources.calibration._recordPersistence?.(ok, operation, err),
-        });
         // Les fichiers Lab sont relus au moment de createApp (voir sources.labStore).
       } catch (err) {
         // Hydratation impossible (réseau, timeout) : on démarre sur l'état
@@ -3061,38 +2328,8 @@ export async function startServer(
           if (bgSyncRunning) return;
           bgSyncRunning = true;
           try {
-            const [cmpResult, sigResult] = await Promise.all([
-              buildComparison({
-                scraper: sources.scraper,
-                polymarket: sources.polymarket,
-                force: false,
-                maxFixtures: 28,
-              }),
-              buildSignals({
-                scraper: sources.scraper,
-                polymarket: sources.polymarket,
-                force: false,
-                maxPmLookup: 28,
-              }),
-            ]);
-            if (cmpResult.rows.length > 0) {
-              recordGapSnapshots(sources, cmpResult.rows);
-              sources.calibration.recordFromComparison(cmpResult.rows);
-            }
-            if (Array.isArray(sigResult.all_signals) && sigResult.all_signals.length > 0) {
-              sources.calibration.recordFromSignals(sigResult);
-            }
+            await sources.runLabCollection?.();
             await sources.runAlertTick?.();
-            await sources.calibration.settle({
-              espn: sources.espn,
-              sportscore: sources.sportscore,
-              cfg: sources.cfg,
-            });
-            try {
-              await sources.liveData?.refresh();
-            } catch (err) {
-              console.warn('Rafraîchissement cache API impossible :', err?.message || err);
-            }
             if (sources.remoteStorage?.enabled) {
               await sources.remoteStorage.flush(path.dirname(sources.calibration.filePath), { continueOnError: true });
             }
@@ -3126,7 +2363,7 @@ const isEntrypoint =
 if (isEntrypoint) {
   const cfg = loadConfig();
   const sources = createSources(cfg);
-  console.log(`Truevalue — port ${cfg.port} (Arbworld, Polymarket, ESPN, SportScore)`);
+  console.log(`Truevalue — port ${cfg.port} (Observatoire Flashscore)`);
   startServer(sources, { host: '0.0.0.0', port: cfg.port })
     .then(({ server }) => {
       const shutdown = () => {

@@ -358,6 +358,100 @@ export function hasLabMarkets(markets = {}) {
   return countLabMarkets(markets) >= LAB_MIN_MARKETS;
 }
 
+/**
+ * Extrait les constantes découvrables d'un bundle ou de la page d'accueil :
+ * hash de la requête persistée des cotes, x-fsign du feed, URL du endpoint
+ * GraphQL des cotes (config client_urls). Les bundles échappent les slashes
+ * et les guillemets (JSON dans une chaîne JS) : on normalise avant les regex.
+ * L'hôte du feed n'y figure pas sous une forme exploitable : il reste une
+ * valeur d'environnement/défaut, sans découverte automatique.
+ */
+export function extractSourceConfig(text) {
+  const t = String(text || '').replaceAll('\\/', '/').replaceAll('\\"', '"');
+  const out = {};
+  const hash = t.match(/ODDS_EVENT_COMPARISON\s*[:=]\s*"([^"]+)"/);
+  if (hash) out.oddsHash = hash[1];
+  const sign = t.match(/feed_sign\s*=\s*['"]([^'"]+)['"]/);
+  if (sign) out.feedSign = sign[1];
+  const odds = t.match(/"odds"\s*:\s*"(https:\/\/[^"]+pq_graphql)"/);
+  if (odds) out.oddsUrl = odds[1];
+  return out;
+}
+
+export function extractOddsComparisonHash(text) {
+  return extractSourceConfig(text).oddsHash || null;
+}
+
+export function extractFeedSign(text) {
+  return extractSourceConfig(text).feedSign || null;
+}
+
+async function discoverFromBundles({ fetchImpl = fetch, homeUrl = 'https://www.flashscore.com/football/', extraHeaders = {}, throttle = null, maxFetches = 80, wanted = [] } = {}) {
+  const seen = new Set();
+  let budget = maxFetches;
+  const found = {};
+  const complete = () => wanted.length > 0 && wanted.every((k) => found[k]);
+  const getText = async (url) => {
+    if (seen.has(url) || budget-- <= 0) return null;
+    seen.add(url);
+    if (throttle) await throttle();
+    try {
+      const res = await fetchImpl(url, { headers: { ...extraHeaders }, signal: AbortSignal.timeout(20_000) });
+      if (res?.status !== 200) return null;
+      return await res.text();
+    } catch {
+      return null;
+    }
+  };
+  const absorb = (text) => {
+    if (!text) return;
+    const part = extractSourceConfig(text);
+    for (const [k, v] of Object.entries(part)) {
+      if (v && !found[k]) found[k] = v;
+    }
+  };
+  const home = await getText(homeUrl);
+  if (!home) return found;
+  absorb(home);
+  if (complete()) return found;
+  const queue = [];
+  for (const m of home.matchAll(/<script[^>]+src="([^"]+)"/gi)) {
+    try { queue.push(new URL(m[1], homeUrl).href); } catch { /* src invalide : ignorée */ }
+  }
+  for (let i = 0; i < queue.length; i += 1) {
+    const text = await getText(queue[i]);
+    if (!text) continue;
+    absorb(text);
+    if (complete()) return found;
+    for (const m of text.matchAll(/([A-Za-z0-9_-]*(?:FindOddsByEventId|HashQueries)[A-Za-z0-9_.-]*\.js)/g)) {
+      try {
+        const ref = new URL(m[1], queue[i]).href;
+        if (!seen.has(ref)) queue.push(ref);
+      } catch { /* référence invalide : ignorée */ }
+    }
+  }
+  return found;
+}
+
+/**
+ * Découvre les constantes de la source depuis les bundles JS publics du
+ * site (page d'accueil → bundles → chunks FindOddsByEventId/HashQueries).
+ * Lecture seule, bornée en nombre de fetches ; champs absents si introuvables.
+ */
+export async function discoverSourceConfig(options = {}) {
+  return discoverFromBundles({ ...options, wanted: ['oddsHash', 'feedSign', 'oddsUrl'] });
+}
+
+export async function discoverOddsHash(options = {}) {
+  const found = await discoverFromBundles({ ...options, wanted: ['oddsHash'] });
+  return found.oddsHash || null;
+}
+
+export async function discoverFeedSign(options = {}) {
+  const found = await discoverFromBundles({ ...options, wanted: ['feedSign'] });
+  return found.feedSign || null;
+}
+
 export function createFlashscoreClient({
   cfg = {},
   fetchImpl = fetch,
@@ -366,9 +460,11 @@ export function createFlashscoreClient({
 } = {}) {
   const enabled = cfg.flashscoreEnabled !== false;
   const feedHost = String(cfg.flashscoreFeedHost || DEFAULT_FEED_HOST).replace(/\/+$/, '');
-  const oddsUrl = String(cfg.flashscoreOddsUrl || DEFAULT_ODDS_URL);
-  const fsign = cfg.flashscoreFsign || DEFAULT_FSIGN;
-  const oddsHash = cfg.flashscoreOddsHash || DEFAULT_ODDS_HASH;
+  let oddsUrl = String(cfg.flashscoreOddsUrl || cfg.flashscoreDiscoveredOddsUrl || DEFAULT_ODDS_URL);
+  let fsign = cfg.flashscoreFsign || cfg.flashscoreDiscoveredFsign || DEFAULT_FSIGN;
+  let oddsHash = cfg.flashscoreOddsHash || cfg.flashscoreDiscoveredHash || DEFAULT_ODDS_HASH;
+  let lastSourceDiscoveryAt = 0;
+  let sourceDiscoveryInFlight = null;
   const projectId = Number(cfg.flashscoreProjectId) || DEFAULT_PROJECT_ID;
   const geo = String(cfg.flashscoreGeo || DEFAULT_GEO).toUpperCase();
   const subdivision = String(cfg.flashscoreSubdivision || geo).toUpperCase();
@@ -409,7 +505,49 @@ export function createFlashscoreClient({
     return jitteredBackoff(attempt);
   }
 
-  async function httpText(url, extraHeaders, label) {
+  // Constantes retirées côté source (hash 404, x-fsign 401, URL des cotes
+  // injoignable) : redécouverte unique depuis les bundles publics, appliquée
+  // aux champs réellement changés (persistance seulement si non épinglés
+  // par l'environnement), cooldown 10 min entre passages.
+  async function refreshSourceConfig() {
+    if (sourceDiscoveryInFlight) return sourceDiscoveryInFlight;
+    if (lastSourceDiscoveryAt && now() - lastSourceDiscoveryAt < 10 * 60_000) return null;
+    lastSourceDiscoveryAt = now();
+    sourceDiscoveryInFlight = (async () => {
+      try {
+        const found = await discoverSourceConfig({
+          fetchImpl,
+          extraHeaders: headers(),
+          throttle: async () => { await sleepImpl(200); },
+        });
+        const changed = {};
+        if (found.oddsHash && found.oddsHash !== oddsHash) {
+          oddsHash = found.oddsHash;
+          changed.oddsHash = found.oddsHash;
+          if (!cfg.flashscoreOddsHash) { try { cfg.onOddsHashDiscovered?.(found.oddsHash); } catch { /* best-effort */ } }
+        }
+        if (found.feedSign && found.feedSign !== fsign) {
+          fsign = found.feedSign;
+          changed.feedSign = found.feedSign;
+          if (!cfg.flashscoreFsign) { try { cfg.onFsignDiscovered?.(found.feedSign); } catch { /* best-effort */ } }
+        }
+        if (found.oddsUrl && found.oddsUrl !== oddsUrl) {
+          oddsUrl = found.oddsUrl;
+          changed.oddsUrl = found.oddsUrl;
+          if (!cfg.flashscoreOddsUrl) { try { cfg.onOddsUrlDiscovered?.(found.oddsUrl); } catch { /* best-effort */ } }
+        }
+        return Object.keys(changed).length ? changed : null;
+      } catch {
+        return null;
+      } finally {
+        sourceDiscoveryInFlight = null;
+      }
+    })();
+    return sourceDiscoveryInFlight;
+  }
+
+  async function httpText(url, extraHeaders, label, options = {}) {
+    let refreshedSource = false;
     for (let attempt = 0; attempt <= 2; attempt += 1) {
       if (isBlocked()) {
         throw new Error('Flashscore : collecte suspendue 30 min après un refus 403.');
@@ -417,13 +555,19 @@ export function createFlashscoreClient({
       await pace();
       let res;
       try {
-        res = await fetchImpl(url, { headers: { ...headers(), ...extraHeaders }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        const requestUrl = typeof url === 'function' ? url() : url;
+        res = await fetchImpl(requestUrl, { headers: { ...headers(), ...(typeof extraHeaders === 'function' ? extraHeaders() : extraHeaders) }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       } catch (error) {
         lastCallAt = now();
         calls += 1;
         if (attempt < 2) {
           await sleepImpl(jitteredBackoff(attempt));
           continue;
+        }
+        if (options.allowHashRefresh && !refreshedSource) {
+          refreshedSource = true;
+          const changed = await refreshSourceConfig();
+          if (changed?.oddsUrl) { attempt = -1; continue; }
         }
         const err = new Error(`Flashscore ${label} : réseau (${error?.message || error})`);
         err.status = null;
@@ -435,6 +579,10 @@ export function createFlashscoreClient({
       const text = await res.text();
       if (res.status === 200) return text;
 
+      if (res.status === 401 && options.allowFsignRefresh && attempt === 0) {
+        const changed = await refreshSourceConfig();
+        if (changed?.feedSign) continue;
+      }
       if (res.status === 401) {
         const err = new Error('Flashscore : en-tête x-fsign refusé (401).');
         err.status = 401;
@@ -445,6 +593,11 @@ export function createFlashscoreClient({
         const err = new Error('Flashscore : accès refusé (403), collecte suspendue 30 min.');
         err.status = 403;
         throw err;
+      }
+      if (res.status === 404 && options.allowHashRefresh && attempt === 0 && !refreshedSource) {
+        refreshedSource = true;
+        const changed = await refreshSourceConfig();
+        if (changed?.oddsHash || changed?.oddsUrl) continue;
       }
       if (res.status === 429 || res.status >= 500) {
         if (attempt < 2) {
@@ -490,6 +643,9 @@ export function createFlashscoreClient({
       lastStatus,
       blocked: isBlocked(),
       blockedUntil: isBlocked() ? new Date(blockedUntil).toISOString() : null,
+      oddsHash,
+      feedSign: fsign,
+      oddsUrl,
     };
   }
 
@@ -523,7 +679,7 @@ export function createFlashscoreClient({
       blocked: false,
     };
 
-    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, { 'x-fsign': fsign }, 'feed');
+    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, () => ({ 'x-fsign': fsign }), 'feed', { allowFsignRefresh: true });
     const matches = parseFeed(feed);
     report.matches = matches.length;
 
@@ -574,7 +730,7 @@ export function createFlashscoreClient({
 
       let payload;
       try {
-        payload = JSON.parse(await httpText(oddsEndpoint(match.id), {}, 'cotes'));
+        payload = JSON.parse(await httpText(() => oddsEndpoint(match.id), {}, 'cotes', { allowHashRefresh: true }));
       } catch (error) {
         if (error.status === 401 || error.status === 403) throw error;
         report.noOdds += 1;
@@ -603,7 +759,7 @@ export function createFlashscoreClient({
       if (match.status === '3' && fetchHalfTime && normalized.markets['half-time']) {
         try {
           const periods = parsePeriodScores(
-            await httpText(`${feedHost}/df_sui_1_${match.id}`, { 'x-fsign': fsign }, 'mi-temps')
+            await httpText(`${feedHost}/df_sui_1_${match.id}`, () => ({ 'x-fsign': fsign }), 'mi-temps', { allowFsignRefresh: true })
           );
           if (periods) {
             fixture.homeHt = periods.home;
@@ -648,7 +804,7 @@ export function createFlashscoreClient({
     if (!enabled) throw new Error('Flashscore désactivé (FLASHSCORE_ENABLED=0).');
     const startCalls = calls;
     const dayIndex = dayOffset(date, now());
-    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, { 'x-fsign': fsign }, 'feed');
+    const feed = await httpText(`${feedHost}/f_1_${dayIndex}_3_en_1`, () => ({ 'x-fsign': fsign }), 'feed', { allowFsignRefresh: true });
     const matches = parseFeed(feed);
     const resultData = matches
       .filter((match) => match.status === '3' && Number.isFinite(match.homeScore) && Number.isFinite(match.awayScore))

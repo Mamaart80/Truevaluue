@@ -136,8 +136,18 @@ test('Lab v2 : vue générale expose version, couverture et source', async () =>
     assert.ok(r.body.version.startsWith('lab-v2-phase1'));
     assert.equal(r.body.observations, 2);
     assert.equal(r.body.couverture['1x2'], 2);
-    assert.equal(r.body.source.nom, 'flashscore');
+    // Public : aucune mention de la source ni de mécanique de collecte.
+    assert.equal(r.body.source.nom, undefined);
     assert.equal(r.body.source.active, false);
+    assert.equal(r.body.source.blocked, false);
+    assert.equal(r.body.source.calls, undefined);
+    assert.equal(r.body.source.lastStatus, undefined);
+    assert.equal(r.body.source.blockedUntil, undefined);
+    // Admin authentifié : le détail complet reste disponible.
+    const token = await adminToken(base);
+    const adminRes = await fetch(`${base}/api/lab/v2/overview`, { headers: { Authorization: `Bearer ${token}` } });
+    const adminBody = await adminRes.json();
+    assert.equal(adminBody.source.nom, 'flashscore');
     assert.equal(r.body.resultats_non_verifies, 2);
   });
 });
@@ -223,6 +233,17 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
     assert.ok(movement.body.total >= 1);
     assert.equal(movement.body.items[0].basis, 'ouverture_cloture');
     assert.equal(movement.body.items[0].code, '1 | Oui | ? | G2');
+    const byCode = await get(base, `/api/lab/v2/movements?code=${encodeURIComponent('1 | Oui | ? | G2')}`);
+    assert.ok(byCode.body.total >= 1);
+    assert.ok(byCode.body.items.every((it) => it.code === '1 | Oui | ? | G2'));
+    const byFixture = await get(base, '/api/lab/v2/movements?fixtureId=100');
+    assert.ok(byFixture.body.total >= 1);
+    assert.ok(byFixture.body.items.every((it) => String(it.fixtureId) === '100'));
+    const noFixture = await get(base, '/api/lab/v2/movements?fixtureId=999');
+    assert.equal(noFixture.body.total, 0);
+    const limited = await get(base, '/api/lab/v2/movements?limit=1');
+    assert.equal(limited.body.items.length, 1);
+    assert.ok(limited.body.total >= 1);
   });
 });
 
@@ -341,12 +362,12 @@ test('Lab v2 : ancienne collecte API-Football supprimée et route protégée', a
       body: JSON.stringify({ date: '2026-11-27' }),
     });
     assert.equal(unauth.status, 401);
-    const removed = await fetch(`${base}/api/lab/v2/collect`, {
+    const alias = await fetch(`${base}/api/lab/v2/collect`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ date: '2026-11-27' }),
     });
-    assert.equal(removed.status, 404);
+    assert.equal(alias.status, 401, 'alias neutre /collect = même collecte Flashscore, admin uniquement');
     const token = await adminToken(base);
     const disabled = await post(base, '/api/lab/v2/collect-flashscore', { date: '2026-11-27' }, token);
     assert.equal(disabled.status, 503);
@@ -740,11 +761,16 @@ test('Lab v2 : /matches par défaut trie par date desc et expose les champs du m
       favori: { label: '1', probPct: 55 },
       signature: 'SIG-A',
       complet: true,
+      coherent: true,
+      concordance: { convergences: 2, neutrals: 1, contradictions: 0 },
       intensity: 'equilibre',
       marches: 3,
-      source: 'flashscore',
+      source: 'observatoire',
       capturedAt: '2026-11-21T12:00:00.000Z',
     });
+
+    assert.equal(r.body.source, 'observatoire', 'public : nom de source masqué');
+    assert.deepEqual(r.body.sources, ['observatoire']);
 
     const tieRow = r.body.matchs[1];
     assert.equal(tieRow.verified, null);
@@ -763,7 +789,7 @@ test('Lab v2 : /matches par défaut trie par date desc et expose les champs du m
     assert.equal(noScore.signature, null);
     assert.equal(noScore.complet, false);
     assert.equal(noScore.marches, 1);
-    assert.equal(noScore.source, 'autre-source');
+    assert.equal(noScore.source, 'observatoire', 'public : source neutralisée même en source=all');
     assert.equal(noScore.capturedAt, null);
   }, (sources) => {
     sources.labStore.observations = [verified, unverified, tie];
@@ -828,15 +854,136 @@ test('Lab v2 : /matches?source=X filtre sur la source demandée, source=all tout
   await withApp(async (base) => {
     const def = await get(base, '/api/lab/v2/matches');
     assert.equal(def.body.total, 1, 'par défaut : flashscore seulement');
+    const alias = await get(base, '/api/lab/v2/matches?source=observatoire');
+    assert.equal(alias.body.total, 1, 'alias public observatoire = source par défaut');
     const other = await get(base, '/api/lab/v2/matches?source=therundown');
     assert.equal(other.body.total, 1, 'source=X filtre sur X');
-    assert.equal(other.body.matchs[0].source, 'therundown');
+    assert.equal(other.body.matchs[0].source, 'observatoire', 'public : toute valeur de source est neutralisée');
     const all = await get(base, '/api/lab/v2/matches?source=all');
     assert.equal(all.body.total, 2);
   }, (sources) => {
     sources.labStore.observations = [
       observation(0, { fixtureId: 'a', source: 'flashscore' }),
       observation(1, { fixtureId: 'b', source: 'therundown', signature: null }),
+    ];
+  });
+});
+
+test('Lab v2 : /matches filtres signature/fixture/market/when et counts pré-pagination', async () => {
+  await withApp(async (base) => {
+    const code = encodeURIComponent('1 | Oui | ? | G2');
+    const bySig = await get(base, `/api/lab/v2/matches?signature=${code}`);
+    assert.equal(bySig.body.total, 2);
+    assert.deepEqual(bySig.body.counts, { total: 2, up: 0, past: 2, evaluable: 2, hits: 2, brier: 0.16 });
+
+    const noSig = await get(base, '/api/lab/v2/matches?signature=NONE');
+    assert.equal(noSig.body.total, 0);
+    assert.equal(noSig.body.counts.total, 0);
+
+    const upcoming = await get(base, '/api/lab/v2/matches?when=up');
+    assert.equal(upcoming.body.total, 0);
+    assert.equal(upcoming.body.counts.past, 2, 'counts calculés avant le filtre when');
+    assert.equal(upcoming.body.counts.evaluable, 2);
+
+    const byFixture = await get(base, '/api/lab/v2/matches?fixtureId=100');
+    assert.equal(byFixture.body.total, 1);
+    assert.equal(byFixture.body.matchs[0].fixtureId, '100');
+
+    const byMarket = await get(base, '/api/lab/v2/matches?market=btts');
+    assert.equal(byMarket.body.total, 2);
+    const noMarket = await get(base, '/api/lab/v2/matches?market=half-time');
+    assert.equal(noMarket.body.total, 0);
+
+    const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
+    const lg = cfg.body.configurations[0].roi_par_ligue['Ligue A'];
+    assert.equal(lg.evaluable, 2);
+    assert.equal(lg.hits, 2);
+    assert.equal(lg.taux, 100);
+    assert.equal(lg.brier, 0.16);
+  });
+});
+
+test('Lab v2 : marges de configurations (1/2/3 blocs), source par défaut et motif signature', async () => {
+  await withApp(async (base) => {
+    const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
+    assert.equal(cfg.body.configurations.length, 1, 'seule la source collectée par défaut');
+    assert.deepEqual(cfg.body.configurations[0].recent, {
+      depuis: '2026-10-22', fin: '2026-11-20', n: 2, evaluable: 2, hits: 2, taux: 100, brier: 0.16,
+    });
+    assert.ok(cfg.body.configurations[0].par_ligue_marche['Ligue A']['1x2'].roi_indicatif);
+    assert.equal(cfg.body.configurations[0].par_ligue_marche['Ligue A']['1x2'].taux, 100);
+    assert.deepEqual(cfg.body.configurations[0].intensites, { forte: { n: 2, hits: 2, taux: 100 } });
+    assert.ok(Array.isArray(cfg.body.marges));
+    const byMask = (mask) => cfg.body.marges.filter((m) => m.mask === mask);
+    assert.equal(byMask('1101').length, 1);
+    assert.equal(byMask('1101')[0].code, '1 | Oui | * | G2');
+    assert.equal(byMask('1101')[0].n, 2);
+    assert.equal(byMask('1101')[0].marginal, true);
+    assert.equal(byMask('1101')[0].blocsConnus, 3);
+    assert.equal(byMask('1110').length, 0, 'mi-temps inconnu dans le jeu : masque exigeant ce bloc vide');
+    assert.equal(byMask('1100')[0].code, '1 | Oui | * | *');
+    assert.equal(byMask('1001')[0].code, '1 | * | * | G2');
+    assert.equal(byMask('0100')[0].code, '* | Oui | * | *');
+    assert.equal(cfg.body.marges.length, 7, 'masques dont les blocs inclus sont connus dans le jeu');
+
+    const all = await get(base, '/api/lab/v2/configurations?minN=1&source=all');
+    assert.equal(all.body.configurations.length, 2, 'source=all réintègre la configuration partielle archivée');
+
+    const motif = await get(base, `/api/lab/v2/matches?signature=${encodeURIComponent('1 | * | * | *')}`);
+    assert.equal(motif.body.total, 2);
+    const motif3 = await get(base, `/api/lab/v2/matches?signature=${encodeURIComponent('1 | Oui | * | G2')}`);
+    assert.equal(motif3.body.total, 2);
+    const motifNone = await get(base, `/api/lab/v2/matches?signature=${encodeURIComponent('2 | * | * | *')}`);
+    assert.equal(motifNone.body.total, 0);
+  }, (sources) => {
+    sources.labStore.observations = [
+      ...sources.labStore.observations,
+      observation(9, { fixtureId: 'old-1', source: 'therundown', signature: { code: '2 | ? | ? | ?', complet: false, coherent: true, flags: {}, version: 'v0' } }),
+    ];
+  });
+});
+
+test('Lab v2 : recent distingue un ancien échec d’une série récente gagnante', async () => {
+  await withApp(async (base) => {
+    const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
+    const c = cfg.body.configurations[0];
+    assert.equal(c.joues, 3);
+    assert.equal(c.taux, 66.7, 'global : 2 confirmations sur 3');
+    assert.equal(c.recent.evaluable, 2);
+    assert.equal(c.recent.taux, 100, 'récent : les 2 derniers matchs sont confirmés');
+    assert.equal(c.recent.depuis, '2026-10-22');
+  }, (sources) => {
+    sources.labStore.observations = [
+      observation(0, { fixtureId: 'old', date: '2026-08-10', results: { homeScore: 0, awayScore: 1, homeHt: 0, awayHt: 1 } }),
+      observation(1, { fixtureId: 'r1', date: '2026-11-19', results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0 } }),
+      observation(2, { fixtureId: 'r2', date: '2026-11-20', results: { homeScore: 3, awayScore: 1, homeHt: 1, awayHt: 0 } }),
+    ];
+  });
+});
+
+test('Lab v2 : par_zone agrège les ligues par préfixe et /matches filtre par zone', async () => {
+  await withApp(async (base) => {
+    const perf = await get(base, '/api/lab/v2/performance?minN=1');
+    assert.ok(perf.body.par_zone);
+    assert.equal(perf.body.par_zone.ENGLAND.n, perf.body.par_ligue['ENGLAND: Premier League'].n + perf.body.par_ligue['ENGLAND: Championship'].n);
+    assert.equal(perf.body.par_zone.ENGLAND.taux, perf.body.par_ligue['ENGLAND: Premier League'].taux);
+    assert.equal(perf.body.par_ligue['ENGLAND: Premier League'].compte1x2.evaluable, 2);
+    assert.equal(perf.body.par_ligue['ENGLAND: Premier League'].compte1x2.taux, 100);
+    assert.equal(perf.body.par_ligue['ENGLAND: Premier League'].recent.taux, 66.7, 'récent tous marchés : 1X2 et O/U confirmés, BTTS manqués');
+    assert.ok(perf.body.par_marche['1x2'].recent.fin);
+    assert.ok(perf.body.par_ligue_et_marche.cells[0].roi_indicatif);
+
+    const zone = await get(base, '/api/lab/v2/matches?zone=ENGLAND');
+    assert.equal(zone.body.total, 3);
+    const zoneLower = await get(base, '/api/lab/v2/matches?zone=england');
+    assert.equal(zoneLower.body.total, 3, 'zone insensible à la casse');
+    const other = await get(base, '/api/lab/v2/matches?zone=FRANCE');
+    assert.equal(other.body.total, 0);
+  }, (sources) => {
+    sources.labStore.observations = [
+      observation(0, { fixtureId: 'e1', league: 'ENGLAND: Premier League' }),
+      observation(1, { fixtureId: 'e2', league: 'ENGLAND: Championship' }),
+      observation(2, { fixtureId: 'e3', league: 'ENGLAND: Premier League' }),
     ];
   });
 });

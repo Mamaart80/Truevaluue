@@ -1,372 +1,520 @@
-import { api, authenticateTelegram } from './modules/api.js';
-import { state, saveProfile, applyTheme, badgeCount } from './modules/state.js';
-import { initSheet, openSheet, closeSheet, closeCard } from './modules/ui/sheet.js';
-import { toast } from './modules/ui/toast.js';
-import { esc, FOOT } from './modules/ui/format.js';
-import { renderEcarts, renderDetail } from './modules/views/ecarts.js';
-import { renderResultDetail } from './modules/views/resultats.js';
-import { renderObservatoire, cfgSheet, mkSheet, lgSheet } from './modules/views/observatoire.js';
-import { renderProfil, docSheet, deleteAll } from './modules/views/profil.js';
-import * as follows from './modules/follows.js';
-import { loadSources, loadEcarts, loadEcartDetail, loadBilan, loadResultats, loadLab } from './modules/data.js';
-import { translateHtml, setLang, t, currentLang } from './modules/i18n.js';
+// Point d'entrée de la nouvelle interface (Observatoire uniquement).
+// Navigation par ancres (#/...) : chaque écran est une URL partageable,
+// le bouton retour du navigateur fonctionne.
 
-const ICONS = Object.freeze({
-  ec: '<path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/>',
-  lab: '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 0 1.3 2h13.4A1.5 1.5 0 0 0 20 19l-6-10V3"/>',
-  pf: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-});
-const TABS = Object.freeze([['ec', 'Écarts'], ['lab', 'Observatoire'], ['pf', 'Profil']]);
-let alertState = false;
+import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
+import { api, authenticateTelegram, getAdminToken } from './modules/api.js';
+import {
+  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage,
+} from './modules/core.js';
+import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
+import { currentLang, setLang, translateHtml } from './modules/i18n.js';
+import {
+  renderHome, renderConfigurationDetail, renderMarketDetail, renderLeagueDetail,
+  renderMatchDetail, renderEspace, renderExplorer, renderZoneDetail,
+  glossaryHtml, loadingHtml, errorHtml,
+  oldSheetHtml,
+} from './modules/views.js';
 
-function render() {
-  const app = document.getElementById('app');
+// Trois onglets : Observatoire (accueil façon ancien design), Explorer
+// (regroupements dynamiques) et Profil (langue, suivis, alertes, admin).
+const NAV = Object.freeze([
+  ['home', 'Observatoire', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
+  ['explorer', 'Explorer', '#/explorer', '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5-2z"/>'],
+  ['espace', 'Profil', '#/espace', '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/>'],
+]);
+
+const TITLES = {
+  home: 'Truevalue — Observatoire des marchés',
+  espace: 'Profil — Observatoire',
+  explorer: 'Explorer — Observatoire',
+  zone: 'Zone — Observatoire',
+};
+
+function parseRoute() {
+  const raw = String(location.hash || '#/').replace(/^#\/?/, '');
+  const [head, ...rest] = raw.split('/');
+  const param = rest.length ? decodeURIComponent(rest.join('/')) : null;
+  // Les anciennes routes (configurations, marches, ligues, explorer,
+  // suivis, reglages) restent acceptées comme alias des trois ecrans.
+  const aliases = {
+    '': 'home', configuration: 'configuration', marche: 'marche', ligue: 'ligue',
+    match: 'match', espace: 'espace', explorer: 'explorer', matchs: 'home', zone: 'zone',
+    configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
+    suivis: 'espace', reglages: 'espace',
+  };
+  const presets = { configurations: 'cfg', marches: 'mk', ligues: 'lg' };
+  const name = aliases[head] || 'home';
+  return { name, param, expGroup: presets[head] || null };
+}
+
+let lastRouteKey = '';
+
+function renderNav() {
   const nav = document.getElementById('nav');
-  if (!app || !nav) return;
-  app.innerHTML = translateHtml(state.tab === 'lab' ? renderObservatoire() : state.tab === 'pf' ? renderProfil() : renderEcarts());
-  nav.innerHTML = TABS.map(([id, label]) => `<button type="button" data-t="${id}" class="${state.tab === id ? 'on' : ''}" ${state.tab === id ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[id]}</svg>${t(label)}</button>`).join('');
-  const e = document.getElementById('bfn');
-  const n = badgeCount();
-  if (e) {
-    e.textContent = n || '';
-    e.style.display = n ? 'grid' : 'none';
+  if (!nav) return;
+  const active = state.route.name;
+  const activeTab = ['marche', 'ligue'].includes(active) ? 'explorer' : ['configuration', 'match'].includes(active) ? 'home' : active;
+  nav.innerHTML = NAV.map(([id, label, href, icon]) =>
+    `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span>
+      ${id === 'espace' && state.follows.length ? `<span class="nav-badge">${state.follows.length}</span>` : ''}
+    </a>`).join('');
+  const badge = document.getElementById('follow-count');
+  if (badge) badge.textContent = state.follows.length ? String(state.follows.length) : '';
+}
+
+/* ---------- Chargements à la demande (pages serveur) ---------- */
+
+let detailPageInflight = null;
+
+async function ensureDetailPage(kind, param, append = false) {
+  const when = kind === 'cfg' ? (state.detailWhen || 'up') : 'all';
+  const league = kind === 'cfg' ? (state.detailLeague || 'all') : 'all';
+  const key = `${kind}:${param}|${when}|${league}`;
+  const current = state.detailPage;
+  if (!append && current?.key === key) return;
+  const offset = append && current?.key === key ? current.matchs.length : 0;
+  const inflightKey = `${key}|${offset}`;
+  if (detailPageInflight === inflightKey) return;
+  detailPageInflight = inflightKey;
+  if (!append) state.detailPage = { key, matchs: [], total: 0, counts: null, leagues: [], loading: true };
+  try {
+    const page = await loadMatchesPage({
+      signature: kind === 'cfg' ? param : undefined,
+      zone: kind === 'zone' ? param : undefined,
+      league: league === 'all' ? undefined : league,
+      when,
+      tri: when === 'up' ? 'date-asc' : 'date-desc',
+      limit: 20,
+      offset,
+    });
+    const base = state.detailPage?.key === key ? state.detailPage.matchs : [];
+    const seen = new Set(base.map((m) => `${m.id}|${m.day}`));
+    state.detailPage = {
+      key,
+      matchs: [...base, ...page.matchs.filter((m) => !seen.has(`${m.id}|${m.day}`))],
+      total: page.total,
+      counts: page.counts,
+      leagues: page.leagues,
+      loading: false,
+    };
+  } catch {
+    if (state.detailPage?.key === key) state.detailPage.loading = false;
+  } finally {
+    if (detailPageInflight === inflightKey) detailPageInflight = null;
+  }
+  renderPage(true);
+}
+
+async function ensureConfigMovements(code) {
+  if (!code || state.configMovements?.code === code) return;
+  state.configMovements = { code, items: [], total: 0, loading: true };
+  try {
+    const payload = await api.movements({ code, limit: 20 });
+    state.configMovements = {
+      code,
+      items: Array.isArray(payload?.items) ? payload.items : [],
+      total: payload?.total || 0,
+      loading: false,
+    };
+  } catch {
+    state.configMovements = { code, items: [], total: 0, loading: false };
+  }
+  if (state.route.name === 'configuration' && state.route.param === code && state.detailTab === 'mouvements') {
+    renderPage(true);
   }
 }
-state.rerender = render;
 
-const DESCRIPTION =
-  'Analyse statistique : Truevalue compare Betfair et Polymarket et suit les résultats. Réservé aux majeurs (18+), à but informatif, sans gain garanti.';
+async function ensureMatchMovements(id) {
+  if (!id || state.matchMovements?.fixtureId === id) return;
+  state.matchMovements = { fixtureId: id, items: [], loading: true };
+  try {
+    const payload = await api.movements({ fixtureId: id, limit: 20 });
+    state.matchMovements = { fixtureId: id, items: Array.isArray(payload?.items) ? payload.items : [], loading: false };
+  } catch {
+    state.matchMovements = { fixtureId: id, items: [], loading: false };
+  }
+  if (state.route.name === 'match' && state.route.param === id) renderPage(true);
+}
 
-function applyStatic() {
+async function ensureMatchDetail(id) {
+  if (!id || state.matchDetailLoading === id || state.matchMissing?.[id]) return;
+  state.matchDetailLoading = id;
+  try {
+    const page = await loadMatchesPage({ fixtureId: id, limit: 1 });
+    if (page.matchs[0] && state.data) {
+      state.data.matches = [page.matchs[0], ...state.data.matches.filter((x) => x.id !== page.matchs[0].id)];
+    } else if (state.data) {
+      state.matchMissing = { ...(state.matchMissing || {}), [id]: true };
+    }
+  } catch {
+    // Échec réseau : marquer introuvable pour cette session (pas de boucle
+    // de réessais à chaque rendu) ; un rechargement retentera.
+    state.matchMissing = { ...(state.matchMissing || {}), [id]: true };
+  } finally {
+    if (state.matchDetailLoading === id) state.matchDetailLoading = null;
+  }
+  if (state.route.name === 'match' && state.route.param === id) renderPage(true);
+}
+
+async function ensureFollowPages() {
+  if (!state.data || state._followPagesLoading) return;
+  const missing = state.follows.filter((f) => !state.followPages?.[f.k] && !state.followPagesFailed?.[f.k]);
+  if (!missing.length) return;
+  state._followPagesLoading = true;
+  try {
+    await Promise.all(missing.map(async (f) => {
+      try {
+        state.followPages[f.k] = await loadFollowPage(f);
+      } catch {
+        // Repli local dans la vue ; marqué échoué pour ne pas boucler.
+        state.followPagesFailed = { ...(state.followPagesFailed || {}), [f.k]: true };
+      }
+    }));
+  } finally {
+    state._followPagesLoading = false;
+  }
+  if (state.route.name === 'espace') renderPage(true);
+}
+
+function renderPage(preserveScroll = false) {
+  // Une sheet ouverte appartient à la page qui l'a ouverte : toute
+  // navigation (onglet, retour navigateur, lien profond) la referme.
+  if (dialogOpen()) closeDialog();
+  const app = document.getElementById('app');
+  if (!app) return;
+  const scrollY = preserveScroll ? window.scrollY : 0;
+  const { name, param } = state.route;
+  let html;
+  if (!state.data && !state.error) html = loadingHtml();
+  else if (!state.data && state.error) html = errorHtml(state.error);
+  else {
+    const data = state.data;
+    if (name === 'configuration' && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
+    if (name === 'configuration' && state.detailTab === 'mouvements') ensureConfigMovements(param);
+    if (name === 'ligue') ensureDetailPage('league', param);
+    if (name === 'zone') ensureDetailPage('zone', param);
+    if (name === 'match' && param && !data.matches.find((x) => x.id === param)) ensureMatchDetail(param);
+    if (name === 'match' && param) ensureMatchMovements(param);
+    switch (name) {
+      case 'configuration': html = renderConfigurationDetail(data, param); break;
+      case 'marche': html = renderMarketDetail(data, param); break;
+      case 'ligue': html = renderLeagueDetail(data, param); break;
+      case 'zone': html = renderZoneDetail(data, param); break;
+      case 'match': html = renderMatchDetail(data, param); break;
+      case 'explorer': html = renderExplorer(data); break;
+      case 'espace': html = renderEspace(data); break;
+      default: html = renderHome(data);
+    }
+  }
   document.documentElement.lang = currentLang();
-  document.title = t('Truevalue — Analyse statistique');
-  document.querySelector('meta[name="description"]')?.setAttribute('content', t(DESCRIPTION));
-  document.querySelector('meta[property="og:description"]')?.setAttribute('content', t(DESCRIPTION));
-  document.querySelector('meta[name="twitter:description"]')?.setAttribute('content', t(DESCRIPTION));
-  const labels = { '#bh': 'Glossaire', '#br': 'Actualiser', '[data-a="fw"]': 'Mes suivis', '[data-a="al"]': 'Alertes' };
-  for (const [selector, key] of Object.entries(labels)) {
-    document.querySelector(selector)?.setAttribute('aria-label', t(key));
+  app.innerHTML = translateHtml(html);
+  renderNav();
+  document.title = TITLES[name] || TITLES.home;
+  const routeKey = `${name}:${param || ''}`;
+  if (!preserveScroll) {
+    window.scrollTo(0, 0);
+    app.querySelector('h1')?.focus({ preventScroll: true });
+  } else {
+    window.scrollTo(0, scrollY);
   }
-  const foot = ['À propos', 'Contact', 'Confidentialité', 'CGU'];
-  document.querySelectorAll('#ft a').forEach((a, i) => { a.textContent = t(foot[i]); });
+  if (routeKey !== lastRouteKey) {
+    lastRouteKey = routeKey;
+    state.detailTab = 'marches';
+    state.detailWhen = 'up';
+    state.detailLeague = 'all';
+    state.matchMore = false;
+  }
+  if ((name === 'espace' || name === 'home') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
+  if (name === 'espace') ensureFollowPages();
+  if (name === 'espace') ensureAdmin();
 }
 
-const LOADERS = Object.freeze({
-  ec: (force) => loadEcarts(force),
-  bi: (force) => loadBilan(state.per, force),
-  rs: (force) => loadResultats(force),
-  lab: (force) => loadLab(force),
+async function ensureData(force = false) {
+  if (state.loading) return;
+  state.loading = true;
+  if (force) state.error = null;
+  try {
+    state.data = await loadObservatoire(force);
+    state.loadedAt = Date.now();
+    syncFollows();
+  } catch (err) {
+    state.error = err?.message || 'Données indisponibles.';
+  } finally {
+    state.loading = false;
+    renderPage(true);
+  }
+}
+
+async function refreshAdminOverview() {
+  state._adminOverviewTried = true;
+  state.adminOverview = await api.adminOverview().catch(() => null);
+  if (!state.adminDate) state.adminDate = new Date().toISOString().slice(0, 10);
+}
+
+async function ensureAdmin() {
+  if (state._adminLoading) return;
+  if (state.adminInfo && !state.adminInfo.isAdmin) return;
+  if (state.adminInfo?.isAdmin && (state.adminOverview || state._adminOverviewTried)) return;
+  state._adminLoading = true;
+  try {
+    if (getAdminToken()) {
+      try {
+        const st = await api.adminStatus();
+        if (st.is_admin) {
+          state.adminInfo = { isAdmin: true, admin_configured: st.admin_configured };
+          await refreshAdminOverview();
+          return;
+        }
+      } catch {
+        // Token admin invalide ou expiré : on retombe sur le formulaire.
+      }
+      api.adminLogout();
+    }
+    const pub = await api.authStatus().catch(() => null);
+    state.adminInfo = { isAdmin: false, admin_configured: Boolean(pub?.admin_configured) };
+  } finally {
+    state._adminLoading = false;
+  }
+  if (state.route.name === 'espace') renderPage(true);
+}
+
+async function loadAlerts() {
+  state._alertsTried = true;
+  state._alertsLoading = true;
+  try {
+    state.alertsInfo = await api.alertes();
+  } catch {
+    state.alertsInfo = null;
+  } finally {
+    state._alertsLoading = false;
+    if (state.route.name === 'espace' || state.route.name === 'home') renderPage(true);
+  }
+}
+
+/* ---------- Actions ---------- */
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const { action, value } = el.dataset;
+
+  if (action === 'refresh') {
+    await ensureData(true);
+    toast(state.error ? 'Actualisation impossible.' : 'Données actualisées.');
+    return;
+  }
+  if (action === 'old-seg') { state.oldSeg = value; return renderPage(true); }
+  if (action === 'old-open') {
+    return openDialog(oldSheetHtml(state.data, el.dataset.kind, el.dataset.value), 'Détail');
+  }
+  if (action === 'old-open-full') {
+    closeDialog();
+    window.location.hash = el.dataset.href || '#/';
+    return;
+  }
+  if (action === 'lang') { setLang(value); return renderPage(true); }
+  if (action === 'close-dialog') return closeDialog();
+  if (action === 'glossary') return openDialog(glossaryHtml(), 'Comprendre les chiffres');
+
+  if (action === 'exp-reset') {
+    state.expMin = '0';
+    state.expSort = 't';
+    return renderPage(true);
+  }
+  if (action === 'exp-toggle') { state.expOpen = !state.expOpen; return renderPage(true); }
+  if (action === 'exp-group') { state.expGroup = value; return renderPage(true); }
+  if (action === 'exp-sort') { state.expSort = value; return renderPage(true); }
+  if (action === 'exp-min') { state.expMin = value; return renderPage(true); }
+  if (action === 'tab') { state.detailTab = el.dataset.tab || value; return renderPage(true); }
+  if (action === 'detail-when') { state.detailWhen = value; state.detailPage = null; return renderPage(true); }
+  if (action === 'detail-league') { state.detailLeague = value; state.detailPage = null; return renderPage(true); }
+  if (action === 'match-when') { state.matchWhen = value; state.matchMore = false; return renderPage(true); }
+  if (action === 'match-league') { state.matchLeague = value; state.matchMore = false; return renderPage(true); }
+  if (action === 'match-more') {
+    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : 'cfg';
+    ensureDetailPage(kind, state.route.param, true);
+    return;
+  }
+
+  if (action === 'follow') {
+    const added = toggleFollow({
+      cfg: el.dataset.cfg || null,
+      mk: el.dataset.mk || null,
+      lg: el.dataset.lg || null,
+    });
+    if (added && !state.alertsInfo && !state._alertsLoading) await loadAlerts();
+    if (!added) toast('Suivi retiré.');
+    else if (state.alertsInfo && state.alertsInfo.chat_id_connu === false) toast('Suivi ajouté. Pour être notifié : envoyez /alertes au bot Telegram, puis activez les alertes dans Profil.');
+    else if (state.alertsInfo?.actif) toast('Suivi ajouté — vos alertes sont actives.');
+    else toast('Suivi ajouté. Activez les alertes dans Profil pour être notifié.');
+    return renderPage(true);
+  }
+  if (action === 'follow-remove') {
+    state.follows = state.follows.filter((f) => f.k !== el.dataset.k);
+    saveFollows();
+    syncFollows();
+    toast('Suivi retiré.');
+    return renderPage(true);
+  }
+  if (action === 'follow-mode') {
+    const f = state.follows.find((x) => x.k === el.dataset.k);
+    if (f) {
+      f.mode = f.mode === 'none' ? 'all' : 'none';
+      saveFollows();
+      syncFollows();
+      renderPage(true);
+    }
+    return;
+  }
+
+  if (action === 'theme') {
+    state.prefs.theme = value;
+    savePrefs();
+    applyTheme();
+    return renderPage(true);
+  }
+  if (action === 'admin-login') {
+    const passcode = document.getElementById('admin-passcode')?.value || '';
+    if (!passcode) { toast('Saisissez le code administrateur.'); return; }
+    state.adminBusy = true;
+    renderPage(true);
+    try {
+      if (state.adminInfo?.admin_configured === false) await api.adminClaim(passcode);
+      else await api.adminLogin(passcode);
+      state.adminInfo = { isAdmin: true, admin_configured: true };
+      state._adminOverviewTried = false;
+      await refreshAdminOverview();
+      toast('Session administrateur ouverte.');
+    } catch (err) {
+      toast(err?.message || 'Connexion administrateur impossible.');
+    } finally {
+      state.adminBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'admin-logout') {
+    api.adminLogout();
+    state.adminInfo = null;
+    state.adminOverview = null;
+    state._adminOverviewTried = false;
+    toast('Session administrateur fermée.');
+    return ensureAdmin();
+  }
+  if (action === 'admin-reload') {
+    state.adminInfo = null;
+    state.adminOverview = null;
+    state._adminOverviewTried = false;
+    return ensureAdmin();
+  }
+  if (action === 'admin-collect') {
+    const date = document.getElementById('admin-date')?.value || state.adminDate || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('Choisissez une date de collecte valide.'); return; }
+    state.adminDate = date;
+    state.adminBusy = true;
+    renderPage(true);
+    try {
+      const r = await api.adminCollect(date);
+      toast(`Collecte ${r.date} : ${r.observations} observations, ${r.appels} appels${r.termine ? ' — jour terminé.' : ` — suite à partir de ${r.suite ?? '?'}.`}`);
+      await refreshAdminOverview();
+      await ensureData(true);
+    } catch (err) {
+      toast(err?.message || 'Collecte impossible.');
+    } finally {
+      state.adminBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'alerts-reload') { state._alertsTried = false; return loadAlerts(); }
+  if (action === 'alerts-toggle') {
+    try {
+      const r = await api.setAlertes(!state.alertsInfo?.actif);
+      state.alertsInfo = { ...state.alertsInfo, actif: Boolean(r.actif), regles: r.regles || state.alertsInfo?.regles };
+      if (r.regles) {
+        state.prefs.cap = r.regles.dailyCap;
+        state.prefs.quiet = Boolean(r.regles.quietHours);
+        savePrefs();
+      }
+      toast(r.actif ? 'Alertes activées.' : 'Alertes désactivées.');
+    } catch (err) {
+      toast(err?.message || 'Action indisponible hors Telegram.');
+    }
+    return renderPage(true);
+  }
+  if (action === 'alerts-cap') {
+    const previous = state.prefs.cap;
+    state.prefs.cap = Number(value);
+    savePrefs();
+    try {
+      const r = await api.setAlertRules({ dailyCap: state.prefs.cap });
+      if (r?.regles) state.alertsInfo = { ...state.alertsInfo, regles: r.regles };
+    } catch {
+      state.prefs.cap = previous;
+      savePrefs();
+      toast('Plafond non enregistré.');
+    }
+    return renderPage(true);
+  }
+  if (action === 'alerts-quiet') {
+    const previous = state.prefs.quiet;
+    state.prefs.quiet = !previous;
+    savePrefs();
+    try {
+      const r = await api.setAlertRules({ quietHours: state.prefs.quiet });
+      if (r?.regles) state.alertsInfo = { ...state.alertsInfo, regles: r.regles };
+    } catch {
+      state.prefs.quiet = previous;
+      savePrefs();
+      toast('Réglage non enregistré.');
+    }
+    return renderPage(true);
+  }
+  if (action === 'clear-start') { state.confirmClear = true; return renderPage(true); }
+  if (action === 'clear-cancel') { state.confirmClear = false; return renderPage(true); }
+  if (action === 'clear-confirm') {
+    api.setAlertes(false).catch(() => null);
+    state.follows = [];
+    state.prefs = { theme: 'auto', cap: 10, quiet: false };
+    state.confirmClear = false;
+    saveFollows();
+    savePrefs();
+    applyTheme();
+    syncFollows();
+    toast('Données locales supprimées.');
+    return renderPage(true);
+  }
 });
 
-async function ensure(section, force = false) {
-  const loader = LOADERS[section];
-  if (!loader) return;
-  if (!force && state.loading[section]) return;
-  state.loading[section] = true;
-  if (force) state.error[section] = null;
-  render();
-  try {
-    state.data[section] = await loader(force);
-  } catch (err) {
-    state.error[section] = err?.message || 'Données indisponibles.';
-  } finally {
-    state.loading[section] = false;
-    render();
-  }
-}
+window.addEventListener('hashchange', () => {
+  state.route = parseRoute();
+  if (state.route.expGroup) state.expGroup = state.route.expGroup;
+  renderPage(false);
+});
 
-async function go(tab) {
-  state.tab = tab;
-  window.scrollTo(0, 0);
-  await loadTab();
-}
-
-async function loadTab() {
-  if (state.tab === 'ec') {
-    const section = state.eseg === 'rs' ? 'rs' : state.eseg === 'bi' ? 'bi' : 'ec';
-    await Promise.all([loadSources().then((s) => { state.data.sources = s; }), ensure(section)]);
-  } else if (state.tab === 'lab') {
-    await Promise.all([loadSources().then((s) => { state.data.sources = s; }), ensure('lab')]);
-  } else {
-    render();
-  }
-}
-
-async function refreshAll() {
-  await Promise.all([
-    loadSources().then((s) => { state.data.sources = s; }),
-    ensure('ec', true),
-    ensure('rs', true),
-    ensure('bi', true),
-    ensure('lab', true),
-  ]);
-  render();
-  toast('Données actualisées.');
-}
-
-function setEseg(seg) {
-  state.eseg = seg;
-  state.emore = false;
-  loadTab();
-}
-
-async function openDetail(id, from) {
-  if (from === 'rs') {
-    const m = (state.cache.rs?.items || []).find((x) => x.id === id);
-    if (m) openSheet(renderResultDetail(m), { label: 'Détail du résultat' });
-    return;
-  }
-  if (from === 'bi') {
-    const m = (state.cache.bi[state.per]?.F || []).find((x) => x.id === id);
-    if (m) openSheet(renderResultDetail({ ...m, st: 'ft', src: 'Observatoire', res: m.res }), { label: 'Détail du signal' });
-    return;
-  }
-  openSheet('<p class="sm">Chargement du détail…</p>');
-  try {
-    const m = await loadEcartDetail(id);
-    state.re = () => openSheet(renderDetail(m), { label: 'Détail de l’écart' });
-    state.re();
-  } catch (err) {
-    openSheet(`<div class="bn down" role="alert">${esc(err?.message || 'Détail indisponible.')}</div><button type="button" class="cta s" data-retry-detail="1">Réessayer</button>`);
-  }
-}
-
-function glossary() {
-  const rows = [
-    ['Écart', 'Probabilité Betfair sans marge moins prix Polymarket, en points.'],
-    ['Valeur nette', 'Écart moins le spread Polymarket (coût d’achat et de vente).'],
-    ['Niveau', 'Fort ≥ 4 pts nets, Moyen ≥ 2, Faible < 2. Limité si la liquidité Polymarket est sous 5 000 $. Ce n’est pas une probabilité de gain.'],
-    ['Précision', 'Qualité des probabilités : jauge pleine = Brier faible. Le score exact figure dans les fiches.'],
-    ['ROI simulé', 'Simulation à mise fixe de 1 unité sur des résultats passés. Très instable sur petit échantillon, aucun gain garanti.'],
-    ['Brier', 'Mesure de précision d’une probabilité. Plus bas = plus précis.'],
-    ['Signature', 'Combinaison des favoris de 4 blocs : résultat, BTTS, mi-temps, profil de buts.'],
-    ['Profil de buts', 'Favori de chaque ligne Plus de / Moins de 1,5, 2,5 et 3,5 buts. G1 à G4 résument ces trois directions.'],
-    ['En jeu / FT', 'Match en cours avec sa minute de jeu / match terminé.'],
-    ['Source du score', 'ESPN en priorité, à défaut la source de données de l’Observatoire.'],
-    ['Confirmé / Infirmé / Remboursé', 'Issue du signal après le score final. Les remboursés sont exclus du calcul.'],
-  ];
-  openSheet(`<h2 style="margin:0 0 8px">Glossaire</h2>${rows.map(([t, d]) => `<div class="row" style="display:block"><b>${esc(t)}</b><div class="sm">${esc(d)}</div></div>`).join('')}${FOOT}`, { label: 'Glossaire' });
-}
-
-async function alertSheet() {
-  openSheet('<p class="sm">Chargement des alertes…</p>', { label: 'Alertes Telegram' });
-  try {
-    const a = await api.alertes();
-    alertState = Boolean(a.actif);
-    const tg = window.Telegram?.WebApp;
-    openSheet(`<h2 style="margin:0">Alertes Telegram</h2><p class="sm">État : ${alertState ? 'activées' : 'désactivées'} · valeur nette ≥ ${a.regles?.netMinPp ?? 4} pts · liquidité ≥ ${a.regles?.pmMinLiquidityUsd ?? 5000} $ · plafond ${a.regles?.dailyCap ?? 10}/jour · nouvelles signatures Observatoire incluses.</p>${alertState && a.chat_id_connu === false ? '<p class="sm">Aucun chat Telegram lié pour l’instant : envoyez /alertes à @truvaluebot, sinon rien ne peut vous être livré.</p>' : ''}<button type="button" class="btn" data-alertes-set="1">${alertState ? 'Désactiver' : 'Activer'}</button><p class="sm">${esc(tg ? 'Les alertes sont liées à votre compte Telegram.' : 'Ouvrez cette page depuis Telegram pour gérer les alertes.')}</p>${FOOT}`, { label: 'Alertes Telegram' });
-  } catch (err) {
-    openSheet(`<div class="bn down" role="alert">${esc(err?.message || 'Alertes indisponibles.')}</div>${FOOT}`);
-  }
-}
-
-// Synchronise les suivis locaux au serveur : le moteur d'alerte filtre
-// alors les écarts (matchs suivis + seuil) et les nouveautés Observatoire
-// (configuration/marché/ligue + niveau) au lieu de tout envoyer à tous.
-function syncAlertFollows() {
-  const followedMatches = state.mf
-    .filter((f) => f.mode !== 'none' && !(f.mode === 'custom' && f.ev?.th === false))
-    .map((f) => ({ key: f.id, th: f.mode === 'custom' ? (f.th ?? 2) : 0 }));
-  const followedObservatoire = state.fw
-    .filter((f) => f.mode !== 'none')
-    .map((f) => ({
-      cfg: f.cfg || null,
-      mk: f.mk || null,
-      lg: f.lg != null ? (state.cache.lab?.LG?.[f.lg]?.[0] ?? null) : null,
-      min: f.min || 'all',
-    }));
-  return api
-    .setAlertRules({ onlyFollowedMatches: true, onlyFollowedObservatoire: true, followedMatches, followedObservatoire })
-    .catch(() => {});
-}
-state.syncAlertFollows = syncAlertFollows;
-
-function applyTelegramTheme(tg) {
-  const root = document.documentElement;
-  if (tg?.themeParams?.bg_color) root.style.setProperty('--bg', tg.themeParams.bg_color);
-  if (tg?.themeParams?.text_color) root.style.setProperty('--tx', tg.themeParams.text_color);
-  if (tg?.colorScheme) root.dataset.theme = tg.colorScheme;
-  else applyTheme();
-}
+/* ---------- Démarrage ---------- */
 
 async function initTelegram() {
   const tg = window.Telegram?.WebApp;
-  if (!tg) {
-    applyTheme();
-    return;
-  }
+  applyTheme();
+  if (!tg) return;
   state.isTelegram = true;
   try {
     tg.ready();
     tg.expand();
-    applyTelegramTheme(tg);
+    if (tg.themeParams?.bg_color) document.documentElement.style.setProperty('--bg', tg.themeParams.bg_color);
+    if (tg.themeParams?.text_color) document.documentElement.style.setProperty('--tx', tg.themeParams.text_color);
+    if (tg.colorScheme) document.documentElement.dataset.theme = tg.colorScheme;
     await authenticateTelegram(tg.initData);
   } catch {
     // Mini App indisponible : l'interface reste utilisable dans le navigateur.
   }
 }
 
-document.addEventListener('click', async (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  const d = b.dataset;
-
-  if (d.sheetClose || d.fclose) return closeCard();
-  if (d.t) return go(d.t);
-  if (d.es) return setEseg(d.es);
-  if (d.per) { state.per = d.per; state.emore = false; return ensure('bi', true); }
-  if (d.lv) { state.lv = d.lv; return render(); }
-  if (d.emore) { state.emore = true; return render(); }
-  if (d.rf) { state.rf = d.rf; state.rx = {}; return render(); }
-  if (d.rg) { state.rg = d.rg; state.rx = {}; return render(); }
-  if (d.rx) { state.rx[d.rx] = true; return render(); }
-  if (d.seg) { state.lseg = d.seg; return render(); }
-  if (d.so) { state.so = d.so; return render(); }
-
-  // Filtres de la vue Matchs de l'Observatoire.
-  if (d.lmlg !== undefined) { state.lm.lg = d.lmlg; state.lm.more = false; return render(); }
-  if (d.lmw) { state.lm.when = d.lmw; state.lm.more = false; return render(); }
-  if (d.lmdate) { state.lm.date = d.lmdate; state.lm.more = false; return render(); }
-  if (d.lmmore) { state.lm.more = true; return render(); }
-
-  // Suivis Lab (carte de réglages par-dessus la fiche).
-  if (d.fc) {
-    const [c, m, l] = d.fc.split('|');
-    return follows.openCardFc(c === '*' ? null : c, m === '*' ? null : m, l === '*' ? null : +l);
-  }
-  if (d.fm) { state.fd.mode = d.fm; return follows.drawCard(); }
-  if (d.fe) { state.fd.ev[d.fe] = !state.fd.ev[d.fe]; return follows.drawCard(); }
-  if (d.fn) { state.fd.min = d.fn; return follows.drawCard(); }
-  if (d.fsave) return follows.saveF();
-  if (d.fdel) return follows.delF();
-  if (d.fs) { state.fs = d.fs; return openSheet(follows.fwSheet(), { label: 'Mes suivis' }); }
-  if (d.fo) {
-    const f = state.fw.find((x) => x.k === d.fo);
-    if (!f) return;
-    if (f.cfg) return openSheet(cfgSheet(f.cfg, { tab: f.lg != null ? 'ma' : 'mk', lg: f.lg ?? 'all' }), { label: 'Configuration' });
-    return openSheet(f.lg != null ? lgSheet(f.lg) : mkSheet(f.mk), { label: 'Détail du suivi' });
-  }
-
-  // Suivis de matchs.
-  if (d.mf) return follows.openMF(d.mf);
-  if (d.mfk !== undefined) {
-    const k = d.mfk;
-    const m = (state.cache.ec?.matches || []).find((x) => x.id === state.md?.id);
-    if (k === '') state.md.mk = [];
-    else {
-      state.md.mk = state.md.mk.includes(k) ? state.md.mk.filter((x) => x !== k) : [...state.md.mk, k];
-      if (m && state.md.mk.length === m.mk.length) state.md.mk = [];
-    }
-    return follows.drawMF();
-  }
-  if (d.mfm) { state.md.mode = d.mfm; return follows.drawMF(); }
-  if (d.mfe) { state.md.ev[d.mfe] = !state.md.ev[d.mfe]; return follows.drawMF(); }
-  if (d.mft) { state.md.th = Number(d.mft); return follows.drawMF(); }
-  if (d.mfs) return follows.saveMF();
-  if (d.mfd) return follows.delMF();
-
-  // Fiches de l'Observatoire.
-  if (d.cfg) return openSheet(cfgSheet(d.cfg, { tab: d.cft || 'mk', lg: d.cfl ?? 'all', when: d.cfw || 'up' }), { label: 'Configuration' });
-  if (d.mk) return openSheet(mkSheet(d.mk), { label: 'Marché' });
-  if (d.lg) return openSheet(lgSheet(Number(d.lg)), { label: 'Ligue' });
-  if (d.cst) {
-    state.cs.tab = d.cst;
-    if (d.cl !== undefined) state.cs.lg = d.cl;
-    if (d.cw) state.cs.when = d.cw;
-    state.cs.more = false;
-    return openSheet(cfgSheet(state.cs.code), { label: 'Configuration' });
-  }
-  if (d.cw) { state.cs.when = d.cw; state.cs.more = false; return openSheet(cfgSheet(state.cs.code), { label: 'Configuration' }); }
-  if (d.cl !== undefined) { state.cs.lg = d.cl; state.cs.more = false; return openSheet(cfgSheet(state.cs.code), { label: 'Configuration' }); }
-  if (d.cmore) { state.cs.more = true; return openSheet(cfgSheet(state.cs.code), { label: 'Configuration' }); }
-
-  if (d.id) return openDetail(d.id, d.from);
-  if (d.retry) return refreshAll();
-  if (d.retryDetail && state.re) return state.re();
-
-  if (d.lang) {
-    setLang(d.lang);
-    applyStatic();
-    render();
-    if (document.body.classList.contains('o')) state.re?.();
-    return;
-  }
-  if (d.pft) { state.pf.theme = d.pft; saveProfile(); applyTheme(); return render(); }
-  if (d.pf) {
-    // Les réglages de notifications sont synchronisés au serveur (sinon
-    // l'interrupteur ne ferait que changer une préférence locale).
-    state.pf[d.pf] = !state.pf[d.pf];
-    saveProfile();
-    const view = state.pf[d.pf];
-    if (d.pf === 'al') {
-      api.setAlertes(view).catch((err) => {
-        state.pf.al = !view;
-        saveProfile();
-        toast(err?.message || 'Alertes indisponibles hors Telegram.');
-        render();
-      });
-    } else if (d.pf === 'quiet') {
-      api.setAlertRules({ quietHours: view }).catch(() => {
-        state.pf.quiet = !view;
-        saveProfile();
-        render();
-      });
-    }
-    return render();
-  }
-  if (d.pfc) {
-    const previousCap = state.pf.cap;
-    state.pf.cap = Number(d.pfc);
-    saveProfile();
-    const cap = state.pf.cap;
-    api.setAlertRules({ dailyCap: cap }).catch(() => {
-      state.pf.cap = previousCap;
-      saveProfile();
-      render();
-    });
-    return render();
-  }
-  if (d.doc) return openSheet(docSheet(d.doc), { label: 'Information' });
-  if (d.pa) {
-    const x = d.pa;
-    if (x === 'mf') return openSheet(follows.mfSheet(), { label: 'Matchs suivis' });
-    if (x === 'fw') { state.fs = 'up'; return openSheet(follows.fwSheet(), { label: 'Mes suivis' }); }
-    if (x === 'gloss') return glossary();
-    if (x === 'exp') return toast('Export demandé : le fichier sera envoyé sur Telegram.');
-    if (x === 'del') return openSheet(docSheet('del'), { label: 'Suppression' });
-    if (x === 'delok') { api.setAlertes(false).catch(() => {}); deleteAll(); return render(); }
-    return toast('Bientôt disponible.');
-  }
-
-  if (b.id === 'bh') return glossary();
-  if (b.id === 'br') return refreshAll();
-  const a = d.a;
-  if (a === 'al') return alertSheet();
-  if (a === 'cl') return closeSheet();
-  if (a === 'fw') {
-    if (state.tab === 'lab') { state.fs = 'up'; return openSheet(follows.fwSheet(), { label: 'Mes suivis' }); }
-    return openSheet(follows.mfSheet(), { label: 'Matchs suivis' });
-  }
-  if (d.alertes) return alertSheet();
-  if (d.alertesSet) {
-    try {
-      const r = await api.setAlertes(!alertState);
-      toast(r.actif ? 'Alertes activées.' : 'Alertes désactivées.');
-      return alertSheet();
-    } catch (err) {
-      return toast(err?.message || 'Action indisponible.');
-    }
-  }
-});
-
-document.addEventListener('change', (e) => {
-  const t = e.target?.dataset?.fsel;
-  if (!t || !state.fd) return;
-  const v = e.target.value;
-  state.fd[t] = v === '' ? null : t === 'lg' ? Number(v) : v;
-  follows.drawCard();
-});
-
-applyStatic();
-initSheet();
-initTelegram().finally(loadTab);
+initKeyboard();
+state.route = parseRoute();
+if (state.route.expGroup) state.expGroup = state.route.expGroup;
+renderPage(false);
+initTelegram().finally(() => ensureData(false));

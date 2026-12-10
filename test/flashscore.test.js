@@ -4,6 +4,12 @@ import test from 'node:test';
 import {
   LAB_REQUIRED_MARKETS,
   createFlashscoreClient,
+  discoverFeedSign,
+  discoverOddsHash,
+  discoverSourceConfig,
+  extractSourceConfig,
+  extractFeedSign,
+  extractOddsComparisonHash,
   hasLabMarkets,
   normalizeOddsPayload,
   parseFeed,
@@ -637,4 +643,148 @@ test('Flashscore : un match sans aucun marché est écarté sans appel mi-temps'
   assert.equal(report.calls, 4, 'feed + 3 cotes, aucun df_sui');
   assert.equal(calls.filter((url) => url.includes('df_sui')).length, 0);
   assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/6, minimum 3\)/);
+});
+
+test('découverte du hash : extraction directe et chaîne bundles complète', async () => {
+  assert.equal(extractOddsComparisonHash('e.ODDS_EVENT_COMPARISON="zz9",e.X="a"'), 'zz9');
+  assert.equal(extractOddsComparisonHash('aucun hash ici'), null);
+
+  const routes = new Map([
+    ['https://www.flashscore.com/football/', '<script src="https://static.example/a.js"></script><script src="https://static.example/b.js"></script>'],
+    ['https://static.example/a.js', 'import{t}from"./FindOddsByEventId.X1.js";'],
+    ['https://static.example/b.js', 'rien à voir'],
+    ['https://static.example/FindOddsByEventId.X1.js', 'import{t}from"./HashQueries.Y2.js";const h=t.ODDS_EVENT_COMPARISON;'],
+    ['https://static.example/HashQueries.Y2.js', 'e.ODDS_EVENT_COMPARISON="zz9";'],
+  ]);
+  const fetchImpl = async (url) => {
+    const body = routes.get(String(url));
+    return body === undefined ? response('', 404) : response(body);
+  };
+  assert.equal(await discoverOddsHash({ fetchImpl, throttle: null }), 'zz9');
+  assert.equal(await discoverOddsHash({ fetchImpl: async () => response('', 500), throttle: null }), null);
+});
+
+test('auto-réparation : un 404 de hash retiré redécouvre le hash et rejoue la requête', async () => {
+  const calls = [];
+  const discovered = [];
+  let oddsAttempts = 0;
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    if (url.includes('/f_1_')) return response(FEED);
+    if (url.includes('df_sui')) return response(SUI);
+    if (url.includes('pq_graphql')) {
+      oddsAttempts += 1;
+      return oddsAttempts === 1 ? response('Query not stored', 404) : response(JSON.stringify(payload()));
+    }
+    if (url.includes('www.flashscore.com/football/')) return response('<script src="https://static.example/a.js"></script>');
+    if (url.endsWith('/a.js')) return response('import{t}from"./FindOddsByEventId.X1.js";');
+    if (url.includes('FindOddsByEventId')) return response('import{t}from"./HashQueries.Y2.js";');
+    if (url.includes('HashQueries')) return response('e.ODDS_EVENT_COMPARISON="zz9";');
+    return response('', 404);
+  };
+  const client = createFlashscoreClient({
+    cfg: { ...baseCfg, flashscoreDiscoveredHash: 'ancien', onOddsHashDiscovered: (h) => discovered.push(h) },
+    fetchImpl,
+  });
+  const report = await client.collectDaily('2026-11-30', { limit: 1 });
+  assert.equal(report.withOdds, 1, 'le match est collecté après réparation du hash');
+  assert.deepEqual(discovered, ['zz9'], 'hash découvert notifié au persistant');
+  const oddsUrls = calls.filter((u) => u.includes('pq_graphql'));
+  assert.ok(oddsUrls[0].includes('_hash=ancien'), oddsUrls[0]);
+  assert.ok(oddsUrls[1].includes('_hash=zz9'), oddsUrls[1]);
+  assert.equal(client.status().oddsHash, 'zz9');
+});
+
+test('découverte du x-fsign : extraction directe depuis un bundle', async () => {
+  assert.equal(extractFeedSign("var feed_sign = 'zzsign';"), 'zzsign');
+  assert.equal(extractFeedSign('rien'), null);
+  const routes = new Map([
+    ['https://www.flashscore.com/football/', '<script src="https://static.example/a.js"></script>'],
+    ['https://static.example/a.js', "var feed_sign = 'zzsign';"],
+  ]);
+  const fetchImpl = async (url) => {
+    const body = routes.get(String(url));
+    return body === undefined ? response('', 404) : response(body);
+  };
+  assert.equal(await discoverFeedSign({ fetchImpl, throttle: null }), 'zzsign');
+});
+
+test('auto-réparation x-fsign : un 401 du feed redécouvre le secret et rejoue', async () => {
+  const discovered = [];
+  const feedSigns = [];
+  let feedAttempts = 0;
+  const fetchImpl = async (url, options = {}) => {
+    const u = String(url);
+    if (u.includes('/f_1_')) {
+      feedAttempts += 1;
+      feedSigns.push(options.headers?.['x-fsign']);
+      return feedAttempts === 1 ? response('', 401) : response(FEED);
+    }
+    if (u.includes('df_sui')) return response(SUI);
+    if (u.includes('pq_graphql')) return response(JSON.stringify(payload()));
+    if (u.includes('www.flashscore.com/football/')) return response('<script src="https://static.example/a.js"></script>');
+    if (u.endsWith('/a.js')) return response("var feed_sign = 'zzsign';");
+    return response('', 404);
+  };
+  const client = createFlashscoreClient({
+    cfg: { ...baseCfg, flashscoreDiscoveredFsign: 'ancien-sign', onFsignDiscovered: (sgn) => discovered.push(sgn) },
+    fetchImpl,
+  });
+  const report = await client.collectDaily('2026-11-30', { limit: 1 });
+  assert.equal(report.withOdds, 1, 'collecte réussie après réparation du x-fsign');
+  assert.deepEqual(feedSigns, ['ancien-sign', 'zzsign']);
+  assert.deepEqual(discovered, ['zzsign']);
+  assert.equal(client.status().feedSign, 'zzsign');
+});
+
+test('extractSourceConfig : hash, x-fsign et URL des cotes (JSON échappé des bundles)', () => {
+  const text = '"odds":"https:\\/\\/new.example\\/pq_graphql" var feed_sign = \'zzsign\'; e.ODDS_EVENT_COMPARISON="zz9";';
+  assert.deepEqual(extractSourceConfig(text), {
+    oddsHash: 'zz9',
+    feedSign: 'zzsign',
+    oddsUrl: 'https://new.example/pq_graphql',
+  });
+});
+
+test('discoverSourceConfig : un seul passage collecte les trois constantes', async () => {
+  const routes = new Map([
+    ['https://www.flashscore.com/football/', '<script src="https://static.example/a.js"></script><script src="https://static.example/b.js"></script>'],
+    ['https://static.example/a.js', 'var feed_sign = \'zzsign\'; "odds":"https:\\/\\/new.example\\/pq_graphql"'],
+    ['https://static.example/b.js', 'import{t}from"./FindOddsByEventId.X1.js";'],
+    ['https://static.example/FindOddsByEventId.X1.js', 'import{t}from"./HashQueries.Y2.js";'],
+    ['https://static.example/HashQueries.Y2.js', 'e.ODDS_EVENT_COMPARISON="zz9";'],
+  ]);
+  const fetchImpl = async (url) => {
+    const body = routes.get(String(url));
+    return body === undefined ? response('', 404) : response(body);
+  };
+  assert.deepEqual(await discoverSourceConfig({ fetchImpl, throttle: null }), {
+    oddsHash: 'zz9',
+    feedSign: 'zzsign',
+    oddsUrl: 'https://new.example/pq_graphql',
+  });
+});
+
+test('auto-réparation URL des cotes : hôte injoignable, découverte puis rejeu', async () => {
+  const discovered = [];
+  const oddsUrls = [];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('/f_1_')) return response(FEED);
+    if (u.includes('df_sui')) return response(SUI);
+    if (u.includes('old.example')) { oddsUrls.push(u); throw new TypeError('fetch failed'); }
+    if (u.includes('new.example')) { oddsUrls.push(u); return response(JSON.stringify(payload())); }
+    if (u.includes('www.flashscore.com/football/')) return response('<script src="https://static.example/a.js"></script>');
+    if (u.endsWith('/a.js')) return response('"odds":"https:\\/\\/new.example\\/pq_graphql"');
+    return response('', 404);
+  };
+  const client = createFlashscoreClient({
+    cfg: { ...baseCfg, flashscoreDiscoveredOddsUrl: 'https://old.example/pq_graphql', onOddsUrlDiscovered: (u) => discovered.push(u) },
+    fetchImpl,
+  });
+  const report = await client.collectDaily('2026-11-30', { limit: 1 });
+  assert.equal(report.withOdds, 1, 'collecte réussie après réparation de l’URL');
+  assert.deepEqual(discovered, ['https://new.example/pq_graphql']);
+  assert.ok(oddsUrls.some((u) => u.includes('new.example')), 'rejoué sur le nouvel hôte');
+  assert.equal(client.status().oddsUrl, 'https://new.example/pq_graphql');
 });

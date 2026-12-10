@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf } from '../site/modules/data.js';
-import { roiFrom } from '../site/modules/ui/metrics.js';
+import { goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf, roiFrom } from '../site/modules/core.js';
 
 test('outcomeOf : le score réel, jamais le favori', () => {
   assert.equal(outcomeOf('2-0'), '1');
@@ -47,4 +46,118 @@ test('goalMarketLabel : la direction du favori est explicite, la clé reste stab
   assert.equal(goalMarketLabel('over-under-2-5', null), 'Buts 2,5');
   assert.equal(goalMarketLabel('1x2', '1'), 'Résultat');
   assert.equal(goalsProfileLabel('G2'), 'Plus de 1,5 · Moins de 2,5 · Moins de 3,5 buts');
+});
+
+import { buildExplorerRows, clearMatchesPages, loadMatchesPage } from '../site/modules/core.js';
+
+test('buildExplorerRows : regroupements simples et croisés avec échantillon explicite', () => {
+  const data = {
+    configurations: [
+      {
+        code: '1 | Oui | ? | G2',
+        label: 'Résultat : 1 · BTTS : Oui',
+        taux: 100,
+        brier: 0.16,
+        roi: 20,
+        joues: 4,
+        n: 5,
+        recent: { depuis: '2026-10-22', fin: '2026-11-20', n: 3, evaluable: 3, hits: 3, taux: 100, brier: 0.16 },
+        own: [{ league: 'Ligue A', up: false, res: 'c', favProb: 60 }],
+        marches: {
+          '1x2': { n: 4, taux: 100, brier: 0.16, favorite: '1', roi_indicatif: { staked: 4, roiPct: 70 } },
+          btts: { n: 4, taux: 0, brier: 0.42, favorite: 'Oui', roi_indicatif: { staked: 12, roiPct: -50 } },
+        },
+        roi_par_ligue: { 'Ligue A': { staked: 12, roiPct: 20, n: 5, taux: 80, evaluable: 25, hits: 20, brier: 0.2 } },
+      },
+    ],
+    marges: [
+      { code: '1 | Oui | * | G2', label: 'Résultat : 1 · BTTS : Oui · Mi-temps : tous · Buts : G2', mask: '1101', blocsConnus: 3, marginal: true, taux: 90, brier: 0.18, roi: 5, joues: 40, n: 44 },
+      { code: '1 | * | * | *', label: 'Résultat : 1 · BTTS : tous · Mi-temps : tous · Buts : tous', mask: '1000', blocsConnus: 1, marginal: true, taux: 70, brier: 0.22, roi: -2, joues: 120, n: 130 },
+    ],
+    zones: [{ name: 'ENGLAND', taux: 60, brier: 0.2, roi: 4, n: 300 }],
+    markets: [{ key: '1x2', label: 'Résultat', n: 569, taux: 54.3, brier: 0.21, roi: -10.49, favorite: '1' }],
+    leagues: [{ name: 'Ligue A', stats: { taux: 60, brier: 0.22, evaluable: 30 }, upcoming: 3, roi: 5 }],
+    cells: [{ market: 'over-under-2-5', league: 'Ligue A', n: 12, hits: 7, taux: 58.3, brier: 0.24, favorite: 'Under' }],
+  };
+
+  const byCfg = buildExplorerRows(data, 'cfg');
+  assert.equal(byCfg.length, 1);
+  assert.equal(byCfg[0].n, 4);
+  assert.equal(byCfg[0].roi, 20);
+  assert.equal(byCfg[0].recent.taux, 100);
+
+  const byMarket = buildExplorerRows(data, 'mk');
+  assert.equal(byMarket[0].label, 'Résultat');
+  assert.equal(byMarket[0].n, 569);
+
+  const byLeague = buildExplorerRows(data, 'lg');
+  assert.equal(byLeague[0].n, 30);
+
+  const byBoth = buildExplorerRows(data, 'mk-lg');
+  assert.equal(byBoth[0].label, 'Moins de 2,5 buts · Ligue A');
+  assert.equal(byBoth[0].n, 12);
+  assert.equal(byBoth[0].roi, null, 'pas de ROI par cellule marché×ligue');
+
+  const byCfgMarket = buildExplorerRows(data, 'cfg-mk');
+  assert.equal(byCfgMarket.length, 2);
+  const oneXTwo = byCfgMarket.find((r) => r.mk === '1x2');
+  assert.equal(oneXTwo.roi, null, 'ROI masqué sous 10 paris cotés');
+
+  const byCfgLeague = buildExplorerRows(data, 'cfg-lg');
+  assert.equal(byCfgLeague.length, 1);
+  assert.equal(byCfgLeague[0].taux, 80, 'stats serveur roi_par_ligue préférées au sous-ensemble local');
+  assert.equal(byCfgLeague[0].n, 25);
+  assert.equal(byCfgLeague[0].brier, 0.2);
+
+  const byCfg3 = buildExplorerRows(data, 'cfg3');
+  assert.equal(byCfg3.length, 1);
+  assert.equal(byCfg3[0].n, 40);
+  assert.equal(byCfg3[0].cfg, '1 | Oui | * | G2');
+
+  const byCfg1 = buildExplorerRows(data, 'cfg1');
+  assert.equal(byCfg1.length, 1);
+  assert.equal(byCfg1[0].taux, 70);
+
+  const byZone = buildExplorerRows(data, 'zone');
+  assert.equal(byZone.length, 1);
+  assert.equal(byZone[0].zone, 'ENGLAND');
+  assert.equal(byZone[0].n, 300);
+
+  const byZoneMk = buildExplorerRows(data, 'zone-mk');
+  assert.equal(byZoneMk.length, 1);
+  assert.equal(byZoneMk[0].zone, 'Ligue A', 'sans préfixe, la ligue est sa propre zone');
+  assert.equal(byZoneMk[0].mk, 'over-under-2-5');
+  assert.equal(byZoneMk[0].n, 12);
+  assert.equal(byZoneMk[0].taux, 58.3);
+});
+
+test('loadMatchesPage : normalisation, paramètres propres et cache par page', async () => {
+  clearMatchesPages();
+  const calls = [];
+  const fetcher = async (q) => {
+    calls.push(q);
+    return {
+      total: 1,
+      counts: { total: 1, up: 0, past: 1, evaluable: 1, hits: 1 },
+      leagues: ['Ligue A'],
+      matchs: [{
+        fixtureId: '9', date: '2026-11-20', league: 'Ligue A', home: 'A', away: 'B',
+        score: '2-0', miTemps: '1-0', verified: true, favori: { label: '1', probPct: 60 },
+        signature: 'SIG', complet: true, marches: 3, source: 'observatoire',
+      }],
+    };
+  };
+  const page = await loadMatchesPage({ signature: 'SIG', when: 'past', limit: 20, offset: 0 }, fetcher);
+  assert.deepEqual(calls[0], { limit: 20, offset: 0, tri: 'date-desc', source: 'observatoire', when: 'past', signature: 'SIG' });
+  assert.equal(page.matchs[0].up, false);
+  assert.equal(page.matchs[0].res, 'c');
+  assert.equal(page.counts.hits, 1);
+
+  const cached = await loadMatchesPage({ signature: 'SIG', when: 'past', limit: 20, offset: 0 }, fetcher);
+  assert.equal(calls.length, 1, 'même page = cache, pas de second appel');
+  assert.equal(cached, page);
+
+  clearMatchesPages();
+  await loadMatchesPage({ signature: 'SIG', when: 'past', limit: 20, offset: 0 }, fetcher);
+  assert.equal(calls.length, 2, 'cache vidé = nouvel appel');
 });

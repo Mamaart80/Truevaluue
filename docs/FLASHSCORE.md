@@ -136,7 +136,7 @@ et couvrent tous les types de marchés.
    match est en cours, mais l'endpoint est le même (pas de flux dédié).
 6. **Cadre légal** : les CGU Flashscore interdisent la collecte automatisée ;
    les cotes affichées sont informatives. Toute réutilisation publique impose
-   la mention 18+ et la vérification des règles ANJ, comme pour Arbworld.
+   la mention 18+ et la vérification des règles ANJ applicables aux sources externes.
 
 ## Intérêt pour Truevalue
 

@@ -4,8 +4,8 @@ L’Observatoire n'utilise **que Flashscore** (feed des matchs + GraphQL de cote
 API-Football et TheRundown ne sont plus configurés ni collectés : les variables
 `API_FOOTBALL_*` et `THERUNDOWN_*` ont été retirées, la route
 `/api/observatoire/collect` reste supprimée et la collecte TheRundown a été remplacée
-par `/api/observatoire/collect-flashscore`. Arbworld/Polymarket/ESPN restent en place
-pour les écarts et les alertes du site principal, pas pour l’Observatoire.
+par `/api/observatoire/collect-flashscore`. L’ancienne fonctionnalité Écarts
+(Arbworld/Polymarket/ESPN) a été abandonnée : l’Observatoire est le produit entier.
 
 L'apport par rapport à TheRundown : **le BTTS est enfin disponible**, sur
 `FULL_TIME`, en plus du 1X2, du résultat mi-temps et de l'Over/Under 1,5 / 2,5 /
@@ -92,7 +92,11 @@ reste gitignoré. Aucune clé n'est nécessaire sur Render.
 Les cinq paramètres du GraphQL sont obligatoires. `geoIpCode=FR` renvoie les
 huit opérateurs ANJ (Betclic.fr, Winamax, Unibet.fr, Pmu, Betsson.fr,
 Bet365.fr, bwin.fr, NetBet.fr). Un `_hash` retiré renvoie `404 Query not
-stored` : c'est le point de fragilité principal.
+stored` : c'est le point de fragilité principal. Le client redécouvre
+automatiquement hash, `x-fsign` et URL des cotes depuis les bundles publics
+du site en cas de 404/401/échec réseau (un passage, cooldown 10 min,
+persistance en réglages sauf épinglage par l'environnement) ; l'hôte du
+feed ne figure pas dans les bundles et reste une valeur de configuration.
 
 ### Marchés collectés
 

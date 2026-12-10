@@ -1,7 +1,7 @@
-// Vérification navigateur de l'interface finale (maquette truevalue-ui.html).
+// Vérification navigateur de l'interface simplifiée (3 écrans).
 // Usage : node scripts/verify-ui.mjs
 // Démarre un serveur de test en mémoire, ouvre Chromium et contrôle les écrans.
-/* global console, document, window */
+/* global console, window */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,10 +35,10 @@ fs.mkdirSync(shots, { recursive: true });
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+// Vérification en français : langue par défaut (navigateur) forcée via les préférences.
+await page.addInitScript(() => window.localStorage.setItem('tv_pref2', JSON.stringify({ lang: 'fr' })));
 const problems = [];
 page.on('console', (msg) => {
-  // Les 401 attendus sur /api/v2/alertes sans session Telegram ne sont pas des
-  // erreurs d'interface : seul le comportement JS doit être contrôlé ici.
   if (msg.type() === 'error' && !msg.text().includes('Failed to load resource')) problems.push(`console: ${msg.text()}`);
 });
 page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
@@ -48,130 +48,57 @@ const check = (label, ok) => {
   assert.ok(ok, label);
   console.log(`✓ ${label}`);
 };
+const navTo = async (href, heading) => {
+  await page.locator(`#nav a[href="${href}"]`).click();
+  await page.getByRole('heading', { name: heading }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(300);
+};
 
 try {
   await page.goto(base, { waitUntil: 'networkidle' });
-  await page.locator('#nav button').first().waitFor();
+  await page.locator('#nav a').first().waitFor();
+  await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
-  check('en-tête à 3 zones et badge vérifié', (await page.locator('#top h1').innerText()).includes('Truevalue'));
-  check('navigation à 3 onglets', (await page.locator('#nav button').count()) === 3);
-  check('anglais par défaut', (await page.locator('#nav').innerText()).includes('Gaps') && (await page.locator('#nav').innerText()).includes('Profile'));
-  check('actions du haut : glossaire, actualiser, suivis, alertes',
-    (await page.locator('#bh').count()) === 1 &&
-    (await page.locator('#br').count()) === 1 &&
-    (await page.locator('[data-a="fw"]').count()) === 1 &&
-    (await page.locator('[data-a="al"]').count()) === 1);
+  check('marque Truevalue visible', (await page.locator('.brand').innerText()).includes('Truevalue'));
+  check('navigation à 3 écrans seulement', (await page.locator('#nav a').count()) === 3);
+  const navText = await page.locator('#nav').innerText();
+  check('navigation Observatoire / Explorer / Profil', navText.includes('Observatoire') && navText.includes('Explorer') && navText.includes('Profil'));
 
-  await page.locator('[data-lv="all"]').waitFor();
-  const e = await text();
-  check('Écarts : bascule Écarts / Résultats / Bilan', e.includes('Gaps ·') && e.includes('Results') && e.includes('Review'));
-  check('Écarts : filtres de niveau', e.includes('All') && e.includes('High') && e.includes('Medium') && e.includes('Low'));
-  check('mention 18+ et non-affiliation', e.includes('18+') && e.includes('Polymarket'));
-  await page.screenshot({ path: path.join(shots, 'truevalue-ecarts.png'), fullPage: true });
+  const home = await text();
+  check('accueil : héros ou état vide explicite', home.includes('Meilleure configuration') || home.includes('Aucun élément pour le moment'));
+  check('accueil : pas de doublon explorateur sur l’accueil', !home.includes('Regrouper par'));
+  check('accueil : segments et motifs', home.includes('Motifs statistiquement solides') && home.includes('Marchés') && home.includes('Matchs'));
+  check('mention 18+ et aucun gain garanti', home.includes('18+') && home.includes('Aucun gain garanti'));
+  await page.screenshot({ path: path.join(shots, 'truevalue-decouvrir.png'), fullPage: true });
 
-  await page.locator('[data-es="rs"]').click();
-  await page.waitForTimeout(250);
-  const r = await text();
-  check('Résultats : filtres Tous / Direct / Suivis', r.includes('Live ·') && r.includes('♥ Followed'));
-  check('Résultats : tri par date / ligue / marché / signal', r.includes('Sort:') && r.includes('League'));
-  check('Résultats : source des scores documentée', r.includes('Scores: ESPN'));
-  await page.screenshot({ path: path.join(shots, 'truevalue-resultats.png'), fullPage: true });
+  await navTo('#/explorer', 'Explorer');
+  const expText = await text();
+  check('Explorer : regroupements croisés', expText.includes('Filtres') && (await page.locator('#exp-filters .chip').count()) > 0);
+  await page.screenshot({ path: path.join(shots, 'truevalue-explorer.png'), fullPage: true });
 
-  await page.locator('[data-es="bi"]').click();
-  await page.locator('[data-per="30"]').waitFor();
-  const bi = await text();
-  check('Bilan : périodes et répartition', bi.includes('7 days') && bi.includes('Breakdown'));
-  check('Bilan : précision Betfair / Polymarket', bi.includes('Who was most accurate?') && bi.includes('Betfair'));
-  check('Bilan : avertissement ROI', bi.includes('Simulated ROI'));
-  await page.screenshot({ path: path.join(shots, 'truevalue-bilan.png'), fullPage: true });
+  await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });
+  await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
+  check('ancienne page Matchs : alias vers l’accueil Observatoire', (await text()).includes('Motifs statistiquement solides'));
 
-  await page.locator('[data-t="lab"]').click();
-  await page.locator('[data-seg="cfg"]').waitFor();
-  const lab = await text();
-  check('Observatoire : meilleure configuration et bascule', lab.includes('Configurations') && lab.includes('Markets') && lab.includes('Leagues'));
-  check('Observatoire : onglet Matchs', lab.includes('Matches'));
-  check('Observatoire : tri Taux / Précision / ROI / Volume', lab.includes('Precision') && lab.includes('ROI'));
-  for (const seg of ['mk', 'lg', 'ma', 'cfg']) {
-    await page.locator(`[data-seg="${seg}"]`).click();
-    await page.waitForTimeout(120);
-    if (seg === 'ma') {
-      const matches = await text();
-      check('Observatoire : filtres de la vue Matchs', matches.includes('All dates') && matches.includes('Upcoming'));
-    }
-  }
-  await page.screenshot({ path: path.join(shots, 'truevalue-lab.png'), fullPage: true });
-
-  await page.locator('[data-t="pf"]').click();
-  await page.locator('[data-pft="dark"]').waitFor();
-  const pf = await text();
-  check('Profil : préférences, notifications, suivis', pf.includes('Preferences') && pf.includes('Notifications') && pf.includes('My follows'));
-  await page.locator('[data-pft="dark"]').click();
+  await navTo('#/espace', 'Profil');
+  const espace = await text();
+  check('Profil : suivis et réglages réunis', espace.includes('Commencer à suivre') && espace.includes('Alertes Telegram') && espace.includes('Apparence'));
+  await page.locator('[data-action="theme"][data-value="dark"]').waitFor();
+  await page.locator('[data-action="theme"][data-value="dark"]').click();
   check('Profil : thème sombre appliqué', (await page.locator('html').getAttribute('data-theme')) === 'dark');
-  await page.locator('[data-pft="auto"]').click();
-  await page.screenshot({ path: path.join(shots, 'truevalue-profil.png'), fullPage: true });
+  await page.locator('[data-action="theme"][data-value="auto"]').click();
+  await page.screenshot({ path: path.join(shots, 'truevalue-espace.png'), fullPage: true });
 
-  // Multilingue : anglais par défaut, puis français, russe, espagnol.
-  await page.locator('[data-lang="fr"]').click();
-  await page.screenshot({ path: path.join(shots, 'truevalue-fr.png'), fullPage: true });
-  check('français : navigation et pied de page traduits',
-    (await page.locator('#nav').innerText()).includes('Écarts') &&
-    (await page.locator('#nav').innerText()).includes('Profil') &&
-    (await page.locator('#ft').innerText()).includes('À propos'));
-  await page.locator('[data-lang="ru"]').click();
-  await page.screenshot({ path: path.join(shots, 'truevalue-ru.png'), fullPage: true });
-  check('russe : navigation traduite',
-    (await page.locator('#nav').innerText()).includes('Разрывы') &&
-    (await page.locator('#nav').innerText()).includes('Профиль'));
-  await page.locator('[data-lang="es"]').click();
-  await page.screenshot({ path: path.join(shots, 'truevalue-es.png'), fullPage: true });
-  check('espagnol : navigation traduite',
-    (await page.locator('#nav').innerText()).includes('Diferencias') &&
-    (await page.locator('#nav').innerText()).includes('Perfil'));
-  await page.reload({ waitUntil: 'networkidle' });
-  await page.locator('[data-t="pf"]').click();
-  await page.locator('[data-pft="auto"]').waitFor();
-  check('langue mémorisée après rechargement',
-    (await page.locator('[data-lang="es"]').getAttribute('class')).includes('on'));
-  await page.locator('[data-lang="en"]').click();
-  check('retour à l’anglais', (await page.locator('#nav').innerText()).includes('Gaps'));
-
-  await page.locator('#bh').click();
+  await page.locator('[data-action="glossary"]').click();
   const gl = await text();
-  check('Glossaire : termes de la nouvelle interface', gl.includes('Precision') && gl.includes('Simulated ROI') && gl.includes('Score source'));
+  check('Glossaire : termes expliqués', gl.includes('Comprendre les chiffres') && gl.includes('Brier'));
   await page.keyboard.press('Escape');
-  check('Feuille fermée avec Échap', !(await page.locator('body').evaluate((b) => b.classList.contains('o'))));
+  check('Dialogue fermé avec Échap', (await page.locator('#sheet-root').innerText()).trim() === '');
 
-  await page.locator('[data-t="ec"]').click();
-  await page.locator('[data-a="fw"]').click();
-  check('Suivis : ouverture de la feuille', (await text()).includes('Followed matches'));
-  await page.keyboard.press('Escape');
-  await page.locator('[data-a="al"]').click();
-  await page.waitForFunction(() => {
-    const t = document.getElementById('sh')?.innerText || '';
-    return t.includes('Telegram alerts') || t.includes('Telegram authentication required.');
-  });
-  check('Alertes : feuille ouverte (session Telegram requise hors Mini App)',
-    (await page.locator('#sh').innerText()).includes('Telegram authentication required.') ||
-    (await page.locator('#sh').innerText()).includes('Telegram alerts'));
-  await page.keyboard.press('Escape');
-
-  // Détection automatique : navigateur, puis priorité au compte Telegram.
-  const frContext = await browser.newContext({ locale: 'fr-FR' });
-  const frPage = await frContext.newPage();
-  await frPage.goto(base, { waitUntil: 'networkidle' });
-  await frPage.locator('#nav button').first().waitFor();
-  check('détection via le navigateur (fr-FR)', (await frPage.locator('#nav').innerText()).includes('Écarts'));
-  await frContext.close();
-
-  const tgContext = await browser.newContext({ locale: 'fr-FR' });
-  await tgContext.addInitScript(() => {
-    window.Telegram = { WebApp: { initDataUnsafe: { user: { language_code: 'es' } } } };
-  });
-  const tgPage = await tgContext.newPage();
-  await tgPage.goto(base, { waitUntil: 'networkidle' });
-  await tgPage.locator('#nav button').first().waitFor();
-  check('détection via Telegram prioritaire (es)', (await tgPage.locator('#nav').innerText()).includes('Diferencias'));
-  await tgContext.close();
+  // Ancienne adresse : elle doit aboutir sur l'écran Découvrir, groupé par ligue.
+  await page.goto(`${base}/#/ligues`, { waitUntil: 'networkidle' });
+  await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
+  check('anciennes routes : alias vers Explorer', (await text()).includes('Filtres'));
 
   check('aucune erreur JavaScript / console', problems.length === 0);
   console.log(`Captures : ${shots}/truevalue-*.png`);

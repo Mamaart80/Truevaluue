@@ -1,0 +1,67 @@
+# Glossaire — Observatoire des marchés
+
+Vocabulaire canonique du produit. Aucun détail d'implémentation : définitions
+métier uniquement, alignées sur l'interface et les calculs servis. Quand un
+terme change de sens, c'est ce fichier qui fait foi — trancher ici avant
+d'écrire specs, tests ou textes d'interface.
+
+## Concepts
+
+**Configuration**
+Groupe de matchs partageant la même signature. C'est l'unité d'analyse de
+l'Observatoire : on mesure comment une configuration a performé sur des
+résultats réels et vérifiés.
+
+**Signature**
+Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non),
+Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur
+ce match.
+
+**Profil de buts (G1–G4)**
+Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts.
+G1 = moins de partout, G4 = plus de partout.
+
+**Marché**
+L'un des six marchés observés : Résultat (1X2), BTTS, Mi-temps, et
+Plus/Moins de 1,5 / 2,5 / 3,5 buts.
+
+**Favori**
+Issue la plus probable d'un marché, d'après la probabilité consensuelle.
+Pour le Résultat (1X2), c'est le favori de ce marché qui est comparé au
+score final.
+
+## Mesures
+
+**Taux de confirmation**
+Part des matchs joués où le favori du marché Résultat (1X2) correspond au
+score final. Calculé uniquement sur les matchs évaluables (favori présent).
+
+**Précision (Brier)**
+Qualité des probabilités annoncées : plus le nombre est bas, plus les
+probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.
+
+**ROI simulé**
+Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de
+clôture à défaut de cote enregistrée. Affiché seulement à partir de
+10 paris cotés. Ce n'est pas un gain garanti.
+
+**Confirmé / Infirmé**
+Issue du favori 1X2 après le score final. « Non évaluable » = favori absent
+ou score manquant : le match ne pèse pas dans le taux.
+
+**Petit échantillon**
+Moins de 30 matchs joués évaluables : le taux peut varier fortement d'un
+match à l'autre. À interpréter avec prudence.
+
+**Échantillon exploitable**
+Au moins 100 matchs joués évaluables sur la configuration. En dessous,
+les classements sont des tendances à confirmer, pas des recommandations.
+
+**Couverture**
+Part des matchs d'une configuration pour lesquels les six marchés sont
+observés (signature complète) ; se lit aussi marché par marché.
+
+**Snapshot**
+Relevé des cotes d'un match à un passage de collecte. L'historique des
+snapshots d'un match permet de suivre l'évolution des probabilités entre
+l'ouverture et la clôture.

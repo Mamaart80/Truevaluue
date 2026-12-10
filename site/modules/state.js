@@ -1,5 +1,6 @@
-// État de l'interface. Les suivis et préférences restent locaux au navigateur
-// tant que le serveur n'expose pas de table `follows` / `match_follows`.
+// État de la nouvelle interface : Observatoire uniquement.
+// Les suivis réutilisent l'ancien format ({k, cfg, mk, lg, mode, ev, min})
+// pour ne pas perdre les réglages des utilisateurs existants.
 
 const read = (key, fallback) => {
   try {
@@ -18,47 +19,61 @@ const write = (key, value) => {
   }
 };
 
-export const KEYS = Object.freeze({ follows: 'tv_fw2', matchFollows: 'tv_mf', profile: 'tv_pf' });
+export const FOLLOW_KEY = 'tv_fw2';
+export const PREF_KEY = 'tv_pref2';
 
 export const state = {
-  tab: 'ec',
-  eseg: 'en', // en | rs | bi
-  per: '30',
-  lv: 'all',
-  emore: false,
-  so: 't', // tri des configurations : t | br | roi | n
-  lseg: 'cfg', // cfg | mk | lg | ma (Observatoire)
-  lm: { lg: 'all', when: 'all', date: 'all', more: false }, // filtres de la vue Matchs
-  cs: null, // configuration ouverte dans sa fiche
-  rf: 'all', // filtre des résultats
-  rg: 'd', // regroupement des résultats
-  rx: {}, // groupes dépliés
-  fw: read(KEYS.follows, []), // suivis Lab : {k,cfg,mk,lg,mode,ev,min}
-  mf: read(KEYS.matchFollows, []), // suivis de matchs : {id,mk,mode,ev,th}
-  fs: 'up',
-  re: null, // rendu de la feuille ouverte (pour la rafraîchir après un suivi)
-  md: null, // brouillon de suivi de match
-  fd: null, // brouillon de suivi Lab
-  pf: { theme: 'auto', lang: 'auto', al: true, cap: 10, quiet: false, ...read(KEYS.profile, {}) },
-  on: false, // alertes globales
+  route: { name: 'home', param: null },
+  data: null,
+  loading: false,
+  error: null,
+  loadedAt: null,
+  follows: read(FOLLOW_KEY, []),
+  prefs: { theme: 'auto', lang: 'auto', cap: 10, quiet: false, ...read(PREF_KEY, {}) },
+  alertsInfo: null,
   isTelegram: false,
-  data: { ec: null, bi: null, rs: null, lab: null, sources: null, detail: null },
-  cache: { ec: null, bi: {}, rs: null, lab: null },
-  loading: {},
-  error: {},
-  ecartIds: {}, // clé de match -> identifiant de signal pour le détail API
+  // Réglages d'écran (non persistés)
+  cfgSort: 't',
+  cfgQuery: '',
+  cfgSample: 'all',
+  expGroup: 'cfg', // cfg | mk | lg | mk-lg | cfg-mk | cfg-lg
+  expSort: 't',
+  expMin: '0',
+  matchWhen: 'up',
+  matchLeague: 'all',
+  matchQuery: '',
+  matchDate: 'all',
+  matchMore: false,
+  detailTab: 'marches',
+  detailWhen: 'up',
+  detailLeague: 'all',
+  confirmClear: false,
+  detailPage: null,
+  followPages: {},
+  matchMissing: {},
+  matchDetailLoading: null,
+  followPagesFailed: {},
+  adminInfo: null,
+  adminOverview: null,
+  adminBusy: false,
+  adminDate: '',
+  configMovements: null,
+  matchMovements: null,
+  oldSeg: 'cfg',
+  expOpen: false,
 };
 
-export const saveFollows = () => write(KEYS.follows, state.fw);
-export const saveMatchFollows = () => write(KEYS.matchFollows, state.mf);
-export const saveProfile = () => write(KEYS.profile, state.pf);
+export const saveFollows = () => write(FOLLOW_KEY, state.follows);
+export const savePrefs = () => write(PREF_KEY, state.prefs);
 
 export function applyTheme() {
-  const root = document.documentElement;
-  if (state.pf.theme === 'auto') root.removeAttribute('data-theme');
-  else root.dataset.theme = state.pf.theme;
+  const theme = state.prefs.theme;
+  if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = theme;
 }
 
-export function badgeCount() {
-  return state.tab === 'lab' ? state.fw.length : state.mf.length;
-}
+// Clé d'un suivi : configuration | marché | ligue, « * » = critère libre.
+export const followKey = (cfg, mk, lg) => `${cfg ?? '*'}|${mk ?? '*'}|${lg ?? '*'}`;
+
+export const isFollowing = (cfg, mk, lg) =>
+  state.follows.some((f) => f.k === followKey(cfg, mk, lg));
