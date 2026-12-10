@@ -4,14 +4,22 @@
 import crypto from 'node:crypto';
 
 
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+// Secret éphémère généré paresseusement au premier usage (dans un handler) :
+// le runtime Workers interdit la génération aléatoire en portée globale, au
+// chargement du module. Sur Node, le comportement est inchangé (un secret
+// par processus, stable ensuite). En production Workers, définir le secret
+// SESSION_SECRET pour des sessions stables entre isolates.
+let ephemeralSessionSecret = null;
 
 function getSessionSecret() {
-  const envSecret = process.env.SESSION_SECRET;
+  const envSecret = process.env?.SESSION_SECRET;
   if (typeof envSecret === 'string' && envSecret.trim().length >= 16) {
     return envSecret.trim();
   }
-  return EPHEMERAL_SESSION_SECRET;
+  if (!ephemeralSessionSecret) {
+    ephemeralSessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralSessionSecret;
 }
 
 function b64urlEncode(input) {

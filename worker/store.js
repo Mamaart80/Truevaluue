@@ -1,0 +1,252 @@
+// Magasin Worker : mêmes fichiers app_state que le serveur Render
+// (lab-observations.json, lab-meta.json, store-meta.json) via l'API REST
+// Supabase, avec cache en mémoire d'isolate. Aucune donnée à migrer :
+// le Worker lit et écrit les mêmes clés que le serveur historique.
+
+import { createHash } from 'node:crypto';
+
+export const STORE_FILES = ['lab-observations.json', 'lab-meta.json', 'store-meta.json'];
+
+// Empreinte native (SHA-256) : beaucoup plus rapide qu'une boucle JS sur
+// des megabiets de JSON — le CPU est la ressource rare du tier gratuit.
+const digestOf = (text) =>
+  `${text.length}:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+
+export class SupabaseBlobStore {
+  constructor(env = {}, fetchImpl = fetch) {
+    this.url = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
+    this.key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || null;
+    this.fetchImpl = fetchImpl;
+    this.enabled = Boolean(this.url && this.key);
+    this.texts = new Map();
+    this.parsed = new Map();
+    this.synced = new Map();
+    this.dirty = new Set();
+    this.loaded = null;
+    this.lastError = null;
+  }
+
+  headers() {
+    const headers = { apikey: this.key, Accept: 'application/json' };
+    if (String(this.key).startsWith('eyJ')) headers.Authorization = `Bearer ${this.key}`;
+    return headers;
+  }
+
+  async load() {
+    if (this.loaded) return this.loaded;
+    this.loaded = (async () => {
+      if (!this.enabled) return { loaded: [] };
+      const keys = STORE_FILES.map((k) => encodeURIComponent(k)).join(',');
+      const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${keys})`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`Supabase hydrate: HTTP ${res.status}`);
+      const rows = await res.json();
+      const loaded = [];
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (!STORE_FILES.includes(row.key) || typeof row.raw !== 'string') continue;
+        // Validation par parsing seulement pour les petits fichiers : le
+        // gros fichier d'observations est parse une seule fois, a la
+        // demande (getJson), pas une deuxieme fois ici.
+        if (row.key !== 'lab-observations.json') {
+          try {
+            JSON.parse(row.raw);
+          } catch {
+            console.warn(`Supabase hydrate: JSON invalide pour ${row.key}, ligne ignorée`);
+            continue;
+          }
+        }
+        this.texts.set(row.key, row.raw);
+        this.synced.set(row.key, digestOf(row.raw));
+        loaded.push(row.key);
+      }
+      return { loaded };
+    })().catch((err) => {
+      this.lastError = err;
+      this.loaded = null;
+      throw err;
+    });
+    return this.loaded;
+  }
+
+  getJson(file, fallback) {
+    if (this.parsed.has(file)) return this.parsed.get(file);
+    const text = this.texts.get(file);
+    if (text === undefined) return fallback;
+    try {
+      const value = JSON.parse(text);
+      this.parsed.set(file, value);
+      return value;
+    } catch {
+      return fallback;
+    }
+  }
+
+  setJson(file, value) {
+    const text = JSON.stringify(value);
+    this.texts.set(file, text);
+    this.parsed.set(file, value);
+    if (this.synced.get(file) !== digestOf(text)) this.dirty.add(file);
+    else this.dirty.delete(file);
+  }
+
+  async flush() {
+    const saved = [];
+    const skipped = [];
+    const errors = [];
+    if (!this.enabled) return { saved, skipped, reason: 'supabase non configuré' };
+    for (const file of STORE_FILES) {
+      if (!this.dirty.has(file)) { skipped.push(file); continue; }
+      const text = this.texts.get(file);
+      // Corps construit par concatenation : `text` est deja la forme
+      // serialisee de la valeur, inutile de re-parser puis re-serialiser
+      // des megabiets a chaque flush.
+      const body = `{"key":${JSON.stringify(file)},"value":${text},"raw":${JSON.stringify(text)}}`;
+      try {
+        const res = await this.fetchImpl(`${this.url}/rest/v1/app_state`, {
+          method: 'POST',
+          headers: { ...this.headers(), Prefer: 'resolution=merge-duplicates,return=minimal', 'Content-Type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) throw new Error(`Supabase put ${file}: HTTP ${res.status}`);
+        this.synced.set(file, digestOf(text));
+        this.dirty.delete(file);
+        saved.push(file);
+      } catch (err) {
+        this.lastError = err;
+        errors.push({ key: file, error: err?.message || String(err) });
+      }
+    }
+    return { saved, skipped, ...(errors.length ? { errors } : {}) };
+  }
+}
+
+export class MemoryBlobStore {
+  constructor(seed = {}) {
+    this.texts = new Map(Object.entries(seed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+    this.parsed = new Map();
+    this.dirty = new Set();
+    this.enabled = false;
+    this.flushCount = 0;
+  }
+
+  async load() { return { loaded: [...this.texts.keys()] }; }
+  getJson(file, fallback) {
+    if (this.parsed.has(file)) return this.parsed.get(file);
+    const text = this.texts.get(file);
+    if (text === undefined) return fallback;
+    const value = JSON.parse(text);
+    this.parsed.set(file, value);
+    return value;
+  }
+  setJson(file, value) {
+    this.texts.set(file, JSON.stringify(value));
+    this.parsed.set(file, value);
+    this.dirty.add(file);
+  }
+  async flush() {
+    this.flushCount += 1;
+    const saved = [...this.dirty];
+    this.dirty.clear();
+    return { saved, skipped: [] };
+  }
+}
+
+// Adaptateur réglages/abonnements sur store-meta.json : même surface que
+// CalibrationStore pour les appelants existants (alertes, auth, billing).
+export class MiniSettings {
+  constructor(store) {
+    this.store = store;
+  }
+
+  _meta() {
+    let meta = this.store.getJson('store-meta.json', null);
+    if (!meta || typeof meta !== 'object') {
+      meta = { settings: {}, subscriptions: {}, source_heartbeats: {} };
+    }
+    if (!meta.settings || typeof meta.settings !== 'object') meta.settings = {};
+    if (!meta.subscriptions || typeof meta.subscriptions !== 'object') meta.subscriptions = {};
+    if (!meta.source_heartbeats || typeof meta.source_heartbeats !== 'object') meta.source_heartbeats = {};
+    return meta;
+  }
+
+  _save(meta) {
+    this.store.setJson('store-meta.json', meta);
+  }
+
+  getSetting(key) {
+    if (!key) return null;
+    const value = this._meta().settings[String(key)];
+    return value === undefined ? null : value;
+  }
+
+  setSetting(key, value) {
+    if (!key) return false;
+    const meta = this._meta();
+    meta.settings[String(key)] = String(value);
+    this._save(meta);
+    return true;
+  }
+
+  claimSettingOnce(key, value) {
+    if (!key) return false;
+    const meta = this._meta();
+    const id = String(key);
+    if (Object.prototype.hasOwnProperty.call(meta.settings, id)) return false;
+    meta.settings[id] = String(value);
+    this._save(meta);
+    return true;
+  }
+
+  getSubscription(telegramUserId) {
+    if (!telegramUserId) return null;
+    const row = this._meta().subscriptions[String(telegramUserId)];
+    if (!row) return null;
+    const active = row.status === 'active' && (!row.expires_at || Date.parse(row.expires_at) > Date.now());
+    return { ...row, active };
+  }
+
+  upsertSubscription({ telegramUserId, status = 'active', plan = 'pro_monthly', expiresAt = null, chargeId = null } = {}) {
+    if (!telegramUserId) return null;
+    const meta = this._meta();
+    const id = String(telegramUserId);
+    const previous = meta.subscriptions[id] || {};
+    meta.subscriptions[id] = {
+      telegram_user_id: id,
+      status: String(status),
+      plan: plan ? String(plan) : null,
+      expires_at: expiresAt ? String(expiresAt) : null,
+      charge_id: chargeId ? String(chargeId) : previous.charge_id || null,
+      updated_at: new Date().toISOString(),
+    };
+    this._save(meta);
+    return this.getSubscription(id);
+  }
+
+  getSourceHeartbeats() {
+    return { ...this._meta().source_heartbeats };
+  }
+
+  recordSourceHeartbeats(heartbeats) {
+    const meta = this._meta();
+    const clean = {};
+    for (const [name, at] of Object.entries(heartbeats || {})) {
+      if (Number.isFinite(at)) clean[String(name)] = Number(at);
+    }
+    meta.source_heartbeats = clean;
+    this._save(meta);
+    return true;
+  }
+
+  getPersistenceStatus() {
+    const err = this.store.lastError;
+    return {
+      storage_mode: this.store.enabled ? 'supabase' : 'local',
+      etat: err ? 'degrade' : 'ok',
+      erreur_persistance: err ? { operation: 'store', message: err?.message || String(err), at: new Date().toISOString() } : null,
+      derniere_reussite_at: null,
+    };
+  }
+}

@@ -1,6 +1,13 @@
 # Déploiement — Render (gratuit) + Supabase (base de données)
 
 > État : **déployé**. Le code est poussé sur `Mamaart80/Truevaluue` (`main`) et Render déploie automatiquement la branche.
+>
+> **Migration en préparation** : le service Render gratuit est suspendu
+> (facturation/heures+bande passante épuisées). La cible gratuite sans
+> carte est le Worker Cloudflare dans `worker/` — voir
+> [`CLOUDFLARE_MIGRATION.md`](CLOUDFLARE_MIGRATION.md) (secrets, bascule,
+> budgets de limites, Phase 2). Le présent document reste la référence
+> du chemin Render (retour arrière) tant que la bascule n'a pas eu lieu.
 
 ## Architecture cible
 

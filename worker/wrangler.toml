@@ -1,0 +1,37 @@
+name = "truevalue"
+main = "index.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Tier gratuit vise : cron chaque minute = un micro-lot de collecte par tick
+# (voir worker/collect.js). Les lectures sont servies depuis le cache
+# d'isolate ; l'etat persistant reste dans Supabase (cles app_state).
+[triggers]
+crons = ["* * * * *"]
+
+# SPA statique : le Worker passe d'abord (CSP, pages legales, API), puis
+# delegue les fichiers au binding ASSETS avec repli SPA sur index.html.
+[assets]
+directory = "../site"
+binding = "ASSETS"
+run_worker_first = true
+not_found_handling = "single-page-application"
+
+[observability]
+enabled = true
+
+# Optimisations tier gratuit (voir docs/CLOUDFLARE_MIGRATION.md) :
+# - retention 90 jours : a ~60 observations/jour, le magasin reste
+#   quelques Mo ; a 365 jours il depasserait la memoire d'isolate (128 Mo)
+#   et le CPU d'une invocation froide. Relever seulement apres mesure.
+# - micro-lots de 6 cotes par tick : budget ~15 subrequests sur 50.
+[vars]
+LAB_RETENTION_DAYS = "90"
+WORKER_BATCH_SIZE = "6"
+
+# Secrets (jamais en clair ici) : ADMIN_PASSCODE, SESSION_SECRET,
+# CRON_SECRET, SUPABASE_URL, SUPABASE_SECRET_KEY, TELEGRAM_BOT_TOKEN,
+# TELEGRAM_WEBHOOK_SECRET, TELEGRAM_ADMIN_CHAT_ID — voir
+# docs/CLOUDFLARE_MIGRATION.md pour les commandes `wrangler secret put`.
+# PUBLIC_BASE_URL se regle apres le premier deploiement (URL workers.dev
+# ou domaine personnalise), en [vars] ou en secret.

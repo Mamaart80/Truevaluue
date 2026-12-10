@@ -19,3 +19,6 @@ backups/
 .config/
 .local/
 *.log
+.dev.vars
+worker/.dev.vars
+.wrangler/

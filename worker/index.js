@@ -1,0 +1,1282 @@
+// Worker Cloudflare — portage du serveur Express (mêmes routes, mêmes
+// calculs, mêmes clés de stockage Supabase). Voir docs/CLOUDFLARE_MIGRATION.md.
+//
+// Différences assumées avec le serveur historique :
+// - État en mémoire d'isolate (labStore + caches), rechargé depuis Supabase
+//   au premier rafraîchissement de l'isolate ; les mutations partent au
+//   flush explicite (collecte, webhook, réglages).
+// - Collecte découpée en micro-lots par minute cron (voir collect.js).
+
+import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import {
+  catalogue72,
+  configurationVersion,
+  favoriteOf,
+  fdrAdjust,
+  marketMetrics,
+  optionsWith,
+  performanceByMarketAndLeague,
+  simulatedRoi,
+  twoProportionPValue,
+  variationFromSnapshots,
+  wilsonInterval,
+} from '../src/observatoire.js';
+import { createFlashscoreClient } from '../src/flashscore.js';
+import {
+  extractBearerToken,
+  hashPasscode,
+  signSessionToken,
+  verifyEnvPasscode,
+  verifyPasscodeHash,
+  verifySessionToken,
+  verifyTelegramInitData,
+} from '../src/auth.js';
+import { TelegramAlerts } from '../src/telegramAlerts.js';
+import { evaluateCollectionHealth } from '../src/collectionHealth.js';
+import { renderLegalPage } from '../site/legal.js';
+import { SupabaseBlobStore, MiniSettings } from './store.js';
+import { runCollectTick } from './collect.js';
+
+const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+const PUBLIC_BASE_URL = 'https://truevalue-zsw1.onrender.com';
+const CSP_HTML = "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
+
+export function cfgFromEnv(env = {}) {
+  const num = (v, d) => {
+    const n = Number.parseInt(String(v ?? ''), 10);
+    return Number.isFinite(n) ? n : d;
+  };
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  return {
+    adminPasscode: str(env.ADMIN_PASSCODE),
+    paymentsEnabled: env.PAYMENTS_ENABLED === '1',
+    telegramBotToken: str(env.TELEGRAM_BOT_TOKEN),
+    telegramWebhookSecret: str(env.TELEGRAM_WEBHOOK_SECRET),
+    telegramBotUsername: str(env.TELEGRAM_BOT_USERNAME),
+    telegramAdminChatId: str(env.TELEGRAM_ADMIN_CHAT_ID),
+    alertQuietTz: str(env.ALERT_QUIET_TZ) || 'Europe/Paris',
+    alertDailyCap: num(env.ALERT_DAILY_CAP, 10),
+    telegramProStarsPrice: num(env.TELEGRAM_PRO_STARS_PRICE, 1500),
+    cronSecret: str(env.CRON_SECRET),
+    flashscoreEnabled: env.FLASHSCORE_ENABLED !== '0',
+    flashscoreFeedHost: str(env.FLASHSCORE_FEED_HOST) || undefined,
+    flashscoreOddsUrl: str(env.FLASHSCORE_ODDS_URL) || undefined,
+    flashscoreFsign: str(env.FLASHSCORE_FSIGN) || undefined,
+    flashscoreOddsHash: str(env.FLASHSCORE_ODDS_HASH) || undefined,
+    flashscoreProjectId: num(env.FLASHSCORE_PROJECT_ID, 2),
+    flashscoreRetryBaseMs: num(env.FLASHSCORE_RETRY_BASE_MS, 1000),
+    flashscoreGeo: str(env.FLASHSCORE_GEO) || 'FR',
+    flashscoreSubdivision: str(env.FLASHSCORE_SUBDIVISION) || str(env.FLASHSCORE_GEO) || 'FR',
+    flashscoreUserAgent: str(env.FLASHSCORE_UA) || undefined,
+    flashscoreDelayMs: Math.max(200, num(env.FLASHSCORE_DELAY_MS, 1500)),
+    flashscoreFetchHalfTime: env.FLASHSCORE_FETCH_HALF_TIME !== '0',
+    labMarginMethod: str(env.LAB_MARGIN_METHOD) || 'proportional',
+    labBalancedThresholdPp: num(env.LAB_BALANCED_THRESHOLD_PP, 4),
+    labMinSignatureN: num(env.LAB_MIN_SIGNATURE_N, 100),
+    labMinLeagueN: num(env.LAB_MIN_LEAGUE_N, 20),
+    labBackfillDays: num(env.LAB_BACKFILL_DAYS, 3),
+    labBatchSize: num(env.LAB_BATCH_SIZE, 20),
+    labRetentionDays: num(env.LAB_RETENTION_DAYS, 365),
+    historiqueEnabled: false,
+    publicBaseUrl: (str(env.PUBLIC_BASE_URL) || PUBLIC_BASE_URL).replace(/\/+$/, ''),
+    workerBatchSize: Math.max(1, Math.min(20, num(env.WORKER_BATCH_SIZE, 6))),
+  };
+}
+
+const zoneOfLeague = (lg) => {
+  const name = String(lg || '?').trim();
+  const idx = name.indexOf(':');
+  return idx > 0 ? name.slice(0, idx).trim() : name;
+};
+
+const labOutcomeFor = (market, result = {}) => {
+  const hs = result.homeScore;
+  const as = result.awayScore;
+  if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
+  if (market === '1x2') return hs > as ? '1' : hs < as ? '2' : 'X';
+  if (market === 'btts') return hs > 0 && as > 0 ? 'Oui' : 'Non';
+  if (market === 'half-time') {
+    const h = result.homeHt;
+    const a = result.awayHt;
+    if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
+    return h > a ? '1' : h < a ? '2' : 'X';
+  }
+  const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
+  if (line === undefined) return null;
+  return hs + as > line ? 'Over' : 'Under';
+};
+
+const consensusFromBookmakers = (side) => {
+  const values = Object.values(side?.oddsByBookmaker || {})
+    .filter((v) => Number.isFinite(v) && v > 1)
+    .sort((a, b) => a - b);
+  if (!values.length) return null;
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+};
+
+const recordsByObs = new WeakMap();
+
+function recordsForObs(obs) {
+  if (!obs || typeof obs !== 'object') return [];
+  const cached = recordsByObs.get(obs);
+  if (cached) return cached;
+  const records = [];
+  {
+    if (obs?.results?.resultVerified === false) {
+      recordsByObs.set(obs, records);
+      return records;
+    }
+    for (const market of LAB_MARKETS) {
+      const sides = obs?.markets?.[market] || [];
+      const fav = favoriteOf(sides);
+      const outcome = labOutcomeFor(market, obs?.results || {});
+      if (!fav || outcome === null) continue;
+      const median = consensusFromBookmakers(fav);
+      const recordedOdds = Number.isFinite(fav.recordedOdds)
+        ? fav.recordedOdds
+        : Number.isFinite(median)
+          ? median
+          : Number.isFinite(fav.rawPct) && fav.rawPct > 0
+            ? 100 / fav.rawPct
+            : Number.isFinite(fav.openingOdds)
+              ? fav.openingOdds
+              : null;
+      records.push({
+        market,
+        league: obs.league || '?',
+        date: obs.date,
+        probPct: fav.probPct,
+        favoriteLabel: fav.label,
+        outcome,
+        isFavorite: true,
+        intensity: obs.intensity || null,
+        closingOdds: Number.isFinite(fav.consensusOdds)
+          ? fav.consensusOdds
+          : Number.isFinite(median)
+            ? median
+            : Number.isFinite(fav.odds?.[0])
+              ? fav.odds[0]
+              : null,
+        recordedOdds,
+        rawPct: fav.rawPct ?? null,
+        sides: sides.filter((s) => Number.isFinite(s.probPct)).map((s) => ({ label: s.label, probPct: s.probPct })),
+        resultVerified: obs.results?.resultVerified ?? null,
+      });
+    }
+  }
+  recordsByObs.set(obs, records);
+  return records;
+}
+
+function computeLabRecords(list = []) {
+  const records = [];
+  for (const obs of list || []) records.push(...recordsForObs(obs));
+  return records;
+}
+
+function makeLimiter(maxRequests, windowMs = 60_000) {
+  const buckets = new Map();
+  return (key) => {
+    const now = Date.now();
+    let entry = buckets.get(key);
+    if (!entry || now >= entry.resetAt) {
+      if (buckets.size > 5000) for (const [k, v] of buckets) if (now >= v.resetAt) buckets.delete(k);
+      entry = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    const remaining = Math.max(0, maxRequests - entry.count);
+    if (entry.count > maxRequests) {
+      return { limited: true, remaining, retryAfter: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+    }
+    return { limited: false, remaining };
+  };
+}
+
+export function createWorkerApp({ env = {}, store = null, fetchImpl = fetch, createFlashscoreClientImpl = null } = {}) {
+  const cfg = cfgFromEnv(env);
+  const blobStore = store || new SupabaseBlobStore(env, fetchImpl);
+  const settings = new MiniSettings(blobStore);
+  const alerts = new TelegramAlerts({ cfg, calibration: settings });
+  const startedAt = Date.now();
+  const labOptions = optionsWith({
+    marginMethod: cfg.labMarginMethod,
+    balancedThresholdPp: cfg.labBalancedThresholdPp,
+    minSignatureN: cfg.labMinSignatureN,
+    minLeagueN: cfg.labMinLeagueN,
+  });
+  const labStore = { observations: [], meta: {} };
+  let loaded = false;
+  let obsLoaded = false;
+  let loadPromise = null;
+  let dataVersion = 0;
+  const responseCache = new Map();
+  let recordsCache = { fp: null, value: null };
+  let flashClient = null;
+  const apiLimiter = makeLimiter(120);
+  const sensitiveLimiter = makeLimiter(20);
+
+  // Charge les textes et la petite méta. Le gros fichier d'observations
+  // n'est parsé qu'à la demande (ensureObservationsLoaded) : les routes
+  // auth/santé/alertes d'un isolate froid ne paient pas ce parsing.
+  async function ensureLoaded() {
+    if (loaded) return;
+    if (!loadPromise) {
+      loadPromise = (async () => {
+        await blobStore.load();
+        labStore.meta = blobStore.getJson('lab-meta.json', {});
+        loaded = true;
+      })().catch((err) => { loadPromise = null; throw err; });
+    }
+    return loadPromise;
+  }
+
+  async function ensureObservationsLoaded() {
+    await ensureLoaded();
+    if (!obsLoaded) {
+      labStore.observations = blobStore.getJson('lab-observations.json', []);
+      obsLoaded = true;
+    }
+  }
+
+  function fingerprint() {
+    return `${labStore.observations.length}:${labStore.meta?.collectedAt || ''}:${dataVersion}`;
+  }
+  function cachedLab(key, build) {
+    const ck = `${fingerprint()}:${key}`;
+    if (responseCache.has(ck)) return responseCache.get(ck);
+    const value = build();
+    if (responseCache.size >= 24) responseCache.clear();
+    responseCache.set(ck, value);
+    return value;
+  }
+  function labRecords(list) {
+    if (list !== undefined) return computeLabRecords(list);
+    const fp = fingerprint();
+    if (recordsCache.fp === fp) return recordsCache.value;
+    const value = computeLabRecords(labStore.observations);
+    recordsCache = { fp, value };
+    return value;
+  }
+
+  function getClient() {
+    if (flashClient) return flashClient;
+    const labCfg = {
+      ...cfg,
+      flashscoreDiscoveredHash: settings.getSetting('flashscore_odds_hash') || undefined,
+      flashscoreDiscoveredFsign: settings.getSetting('flashscore_fsign') || undefined,
+      flashscoreDiscoveredOddsUrl: settings.getSetting('flashscore_odds_url') || undefined,
+      onOddsHashDiscovered: (h) => settings.setSetting('flashscore_odds_hash', h),
+      onFsignDiscovered: (sgn) => settings.setSetting('flashscore_fsign', sgn),
+      onOddsUrlDiscovered: (u) => settings.setSetting('flashscore_odds_url', u),
+    };
+    flashClient = (createFlashscoreClientImpl || createFlashscoreClient)({ cfg: labCfg, fetchImpl });
+    return flashClient;
+  }
+
+  const jsonRes = (obj, status = 200, headers = {}) => new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+  });
+  const errRes = (status, message) => jsonRes({ ok: false, error: message }, status);
+  const htmlRes = (html, status = 200) => new Response(html, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': CSP_HTML, 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-cache' },
+  });
+
+  function authFrom(request) {
+    const guest = { authenticated: false, role: 'guest', isAdmin: false, isPro: false, proPreviewOff: false, telegramUserId: null, username: null, firstName: null, lang: null };
+    let token = null;
+    try { token = extractBearerToken({ headers: Object.fromEntries(request.headers.entries()) }); } catch { token = null; }
+    const claims = token ? verifySessionToken(token) : null;
+    if (!claims) return guest;
+    const sub = cfg.paymentsEnabled && claims.telegramUserId ? settings.getSubscription(claims.telegramUserId) : null;
+    return {
+      authenticated: true,
+      role: claims.role || 'user',
+      isAdmin: claims.role === 'admin',
+      isPro: cfg.paymentsEnabled ? Boolean(sub?.active) : Boolean(claims.isPro),
+      proPreviewOff: claims.proPreviewOff === true,
+      telegramUserId: claims.telegramUserId || null,
+      username: claims.username || null,
+      firstName: claims.firstName || null,
+      lang: claims.lang || null,
+    };
+  }
+
+  const isAdminConfigured = () => Boolean(cfg.adminPasscode) || Boolean(settings.getSetting('admin_passcode_hash'));
+  const isAdminClaimed = () => Boolean(settings.getSetting('admin_passcode_hash'));
+  const requireAdmin = (auth) => (auth?.authenticated && auth.isAdmin ? null : errRes(401, 'Authentification administrateur requise.'));
+
+  async function flushState(ctx) {
+    const p = blobStore.flush().catch((err) => console.error('Flush Supabase impossible:', err?.message || err));
+    if (ctx?.waitUntil) ctx.waitUntil(p);
+    else await p;
+  }
+
+  // ---- Handlers de lecture (mêmes calculs que server.js) ----
+
+  function handleOverview() {
+    const observations = labStore.observations || [];
+    const coverage = {};
+    for (const key of LAB_MARKETS) coverage[key] = observations.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
+    const period = observations.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+    const fullSource = getClient()?.status?.() || { nom: 'flashscore', active: false };
+    return {
+      ok: true,
+      version: configurationVersion(labOptions),
+      source: fullSource,
+      observations: observations.length,
+      couverture: coverage,
+      signatures_completes: observations.filter((o) => o.signature?.complet).length,
+      profils_incoherents: observations.filter((o) => o.signature?.coherent === false).length,
+      resultats_verifies: observations.filter((o) => o.results?.resultVerified === true).length,
+      resultats_conflicts: observations.filter((o) => o.results?.resultVerified === false).length,
+      resultats_non_verifies: observations.filter((o) => o.results?.resultVerified == null).length,
+      periode: period.length ? { min: period[0], max: period.at(-1) } : null,
+      seuils: labOptions,
+    };
+  }
+
+  function buildStats(code, items, extra = {}) {
+    const dates = items.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+    const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false);
+    const evaluable = played.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+    const hits = evaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+    const ic = wilsonInterval(hits, evaluable.length, labOptions.wilsonZ);
+    const records = labRecords(items);
+    const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
+    const roiParMarche = {};
+    const marches = {};
+    for (const key of LAB_MARKETS) {
+      const rows = records.filter((r) => r.market === key);
+      if (!rows.length) continue;
+      const roi = simulatedRoi(rows, labOptions);
+      roiParMarche[key] = roi.roiPct;
+      marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate }), roi_indicatif: roi };
+    }
+    const couvertureMarches = {};
+    for (const key of LAB_MARKETS) {
+      couvertureMarches[key] = items.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
+    }
+    const sixMarches = items.filter((o) => LAB_MARKETS.every((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct)))).length;
+    const recentEnd = dates.at(-1) || null;
+    const recentStart = recentEnd ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10) : null;
+    const recentItems = recentEnd ? items.filter((o) => { const d = String(o.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; }) : [];
+    const recentPlayed = recentItems.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false);
+    const recentEvaluable = recentPlayed.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+    const recentHits = recentEvaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+    const recentBrier = recentEvaluable.length
+      ? Math.round((recentEvaluable.reduce((sum, o) => {
+          const fav = favoriteOf(o.markets?.['1x2'] || []);
+          return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
+        }, 0) / recentEvaluable.length) * 1000) / 1000
+      : null;
+    const parLigueMarche = {};
+    for (const lg of new Set(items.map((o) => o.league || '?'))) {
+      parLigueMarche[lg] = {};
+      for (const key of LAB_MARKETS) {
+        const rows = records.filter((r) => r.league === lg && r.market === key);
+        if (!rows.length) continue;
+        const mm = marketMetrics(rows, { ...labOptions, priorRate });
+        parLigueMarche[lg][key] = { n: mm.n, taux: mm.taux, brier: mm.brier, roi_indicatif: simulatedRoi(rows, labOptions) };
+      }
+    }
+    const intensites = {};
+    for (const lvl of ['equilibre', 'faible', 'moderee', 'forte', 'extreme']) {
+      const lvlItems = evaluable.filter((o) => o.intensity === lvl);
+      if (!lvlItems.length) continue;
+      const lvlHits = lvlItems.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+      intensites[lvl] = { n: lvlItems.length, hits: lvlHits, taux: Math.round((lvlHits / lvlItems.length) * 1000) / 10 };
+    }
+    const roiParLigue = {};
+    for (const lg of new Set(items.map((o) => o.league || '?'))) {
+      const leagueItems = items.filter((o) => (o.league || '?') === lg);
+      const lgPlayed = leagueItems.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false);
+      const lgFav = lgPlayed.map((o) => ({ o, fav: favoriteOf(o.markets?.['1x2'] || []) })).filter((x) => x.fav);
+      const lgHits = lgFav.filter((x) => labOutcomeFor('1x2', x.o.results) === x.fav.label).length;
+      const lgBrier = lgFav.length
+        ? Math.round((lgFav.reduce((sum, x) => sum + (x.fav.probPct / 100 - (labOutcomeFor('1x2', x.o.results) === x.fav.label ? 1 : 0)) ** 2, 0) / lgFav.length) * 1000) / 1000
+        : null;
+      roiParLigue[lg] = {
+        ...simulatedRoi(labRecords(leagueItems), labOptions),
+        n: leagueItems.length,
+        evaluable: lgFav.length,
+        hits: lgHits,
+        taux: lgFav.length ? Math.round((lgHits / lgFav.length) * 1000) / 10 : null,
+        brier: lgBrier,
+      };
+    }
+    return {
+      code,
+      n: items.length,
+      complete: !code.includes('*') && items.every((o) => o.signature?.complet),
+      blocsConnus: extra.blocsConnus ?? code.split('|').filter((part) => part.trim() && part.trim() !== '?').length,
+      marginal: Boolean(extra.marginal),
+      mask: extra.mask || '1111',
+      flags: items.at(-1)?.signature?.flags || {},
+      periode: dates.length ? { min: dates[0], max: dates.at(-1) } : null,
+      favori_confirmations: hits,
+      taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null,
+      ic95: ic,
+      joues: evaluable.length,
+      recent: {
+        depuis: recentStart,
+        fin: recentEnd,
+        n: recentItems.length,
+        evaluable: recentEvaluable.length,
+        hits: recentHits,
+        taux: recentEvaluable.length ? Math.round((recentHits / recentEvaluable.length) * 1000) / 10 : null,
+        brier: recentBrier,
+      },
+      resultats_verifies: evaluable.filter((o) => o.results?.resultVerified === true).length,
+      roi_indicatif: simulatedRoi(records, labOptions),
+      roi_par_marche: roiParMarche,
+      roi_par_ligue: roiParLigue,
+      par_ligue_marche: parLigueMarche,
+      intensites,
+      marches,
+      six_marches: sixMarches,
+      couverture_marches: couvertureMarches,
+      statut: evaluable.length === 0 ? 'aucun résultat' : evaluable.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',
+    };
+  }
+
+  function handleConfigurations(q) {
+    return cachedLab(`configurations:${q.get('minN') || ''}:${q.get('balanced') || ''}:${q.get('intensity') || 'all'}:${q.get('market') || 'all'}:${q.get('source') || 'observatoire'}`, () => {
+      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '1'), 10) || 1);
+      const balanced = ['0', '1', 'true', 'false'].includes(String(q.get('balanced'))) ? String(q.get('balanced')) : null;
+      const intensity = String(q.get('intensity') || 'all');
+      const market = String(q.get('market') || 'all');
+      const requestedSource = String(q.get('source') || 'observatoire');
+      const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+      const byCode = new Map();
+      const eligible = [];
+      for (const obs of labStore.observations || []) {
+        if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
+        if (intensity !== 'all' && obs.intensity !== intensity) continue;
+        if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
+        const code = obs.signature?.code;
+        if (!code) continue;
+        const flags = obs.signature?.flags || {};
+        if (balanced === '1' && !Object.values(flags).some(Boolean)) continue;
+        if (balanced === '0' && Object.values(flags).some(Boolean)) continue;
+        if (!byCode.has(code)) byCode.set(code, []);
+        byCode.get(code).push(obs);
+        eligible.push(obs);
+      }
+      const configurations = [...byCode.entries()]
+        .filter(([, items]) => items.length >= minN)
+        .map(([code, items]) => buildStats(code, items))
+        .sort((a, b) => b.n - a.n);
+      const marges = [];
+      for (let bits = 1; bits < 15; bits += 1) {
+        const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
+        const popcount = mask.reduce((a, b) => a + b, 0);
+        if (popcount === 4) continue;
+        const maskStr = mask.join('');
+        const byMasked = new Map();
+        for (const obs of eligible) {
+          const parts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
+          if (parts.length !== 4) continue;
+          if (!mask.every((keep, idx) => !keep || (parts[idx] && parts[idx] !== '?'))) continue;
+          const key = parts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
+          if (!byMasked.has(key)) byMasked.set(key, []);
+          byMasked.get(key).push(obs);
+        }
+        for (const [code, items] of byMasked.entries()) {
+          if (items.length < minN) continue;
+          marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
+        }
+      }
+      marges.sort((a, b) => b.n - a.n);
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        catalogue: catalogue72(),
+        configurations,
+        marges,
+        filtres: { minN, balanced, intensity, market, source: sourceFilter },
+      };
+    });
+  }
+
+  function handlePerformance(q) {
+    return cachedLab(`performance:${q.get('market') || 'all'}:${q.get('league') || 'all'}:${q.get('minN') || ''}`, () => {
+      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
+      const records = labRecords();
+      const market = String(q.get('market') || 'all');
+      const league = String(q.get('league') || 'all');
+      const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
+      const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
+      const recentEnd = [...new Set(filtered.map((r) => String(r.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().at(-1) || null;
+      const recentStart = recentEnd ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10) : null;
+      const recentOf = (rows) => {
+        const rr = recentEnd ? rows.filter((r) => { const d = String(r.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; }) : [];
+        const mm = marketMetrics(rr, { ...labOptions, minLeagueN: minN, priorRate });
+        return { depuis: recentStart, fin: recentEnd, n: mm.n, taux: mm.taux, brier: mm.brier };
+      };
+      const compteOf = (items) => {
+        const played = items.filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false);
+        const evaluable = played.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+        const hits = evaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+        const brier = evaluable.length
+          ? Math.round((evaluable.reduce((sum, o) => {
+              const fav = favoriteOf(o.markets?.['1x2'] || []);
+              return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
+            }, 0) / evaluable.length) * 1000) / 1000
+          : null;
+        return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier };
+      };
+      const obsByLeague = {};
+      for (const o of labStore.observations || []) {
+        if (league !== 'all' && (o.league || '?') !== league) continue;
+        const lgName = o.league || '?';
+        if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
+        obsByLeague[lgName].push(o);
+      }
+      const perMarket = {};
+      for (const key of new Set(filtered.map((r) => r.market))) {
+        const rows = filtered.filter((r) => r.market === key);
+        perMarket[key] = {
+          ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
+          roi_indicatif: simulatedRoi(rows, labOptions),
+          recent: recentOf(rows),
+        };
+      }
+      const perLeague = {};
+      for (const name of new Set(filtered.map((r) => r.league))) {
+        const rows = filtered.filter((r) => r.league === name);
+        perLeague[name] = {
+          ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
+          roi_indicatif: simulatedRoi(rows, labOptions),
+          recent: recentOf(rows),
+          compte1x2: compteOf(obsByLeague[name] || []),
+        };
+      }
+      const perZone = {};
+      for (const name of new Set(filtered.map((r) => zoneOfLeague(r.league)))) {
+        const rows = filtered.filter((r) => zoneOfLeague(r.league) === name);
+        perZone[name] = {
+          ...marketMetrics(rows, { ...labOptions, minLeagueN: minN, priorRate }),
+          roi_indicatif: simulatedRoi(rows, labOptions),
+          recent: recentOf(rows),
+        };
+      }
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        n_observations: filtered.length,
+        par_marche: perMarket,
+        par_ligue: perLeague,
+        par_zone: perZone,
+        par_ligue_et_marche: performanceByMarketAndLeague(filtered, { ...labOptions, minLeagueN: minN }),
+        roi_indicatif: simulatedRoi(filtered, labOptions),
+        avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
+      };
+    });
+  }
+
+  function handleMatches(q, auth) {
+    const payload = cachedLab(`matches:${q.get('tri') || ''}:${q.get('date') || 'all'}:${q.get('league') || 'all'}:${q.get('source') || 'flashscore'}:${q.get('limit') || ''}:${q.get('offset') || ''}:${q.get('signature') || ''}:${q.get('fixtureId') || ''}:${q.get('market') || ''}:${q.get('when') || ''}:${q.get('zone') || ''}`, () => {
+      const tri = String(q.get('tri')) === 'date-asc' ? 'date-asc' : 'date-desc';
+      const dateFilter = String(q.get('date') || 'all');
+      const leagueFilter = String(q.get('league') || 'all');
+      const requestedSource = String(q.get('source') || 'observatoire');
+      const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+      const parsedLimit = Number.parseInt(String(q.get('limit')), 10);
+      const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
+      const parsedOffset = Number.parseInt(String(q.get('offset')), 10);
+      const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+      const signatureFilter = String(q.get('signature') || '');
+      const fixtureFilter = String(q.get('fixtureId') || '');
+      const marketFilter = String(q.get('market') || '');
+      const whenFilter = ['up', 'past'].includes(String(q.get('when') || '')) ? String(q.get('when')) : 'all';
+      const zoneFilter = String(q.get('zone') || '').trim().toUpperCase();
+      const hasScore = (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore);
+      const baseFiltered = (labStore.observations || []).filter((o) => {
+        if (dateFilter !== 'all' && String(o.date || '').slice(0, 10) !== dateFilter) return false;
+        if (leagueFilter !== 'all' && (o.league || '?') !== leagueFilter) return false;
+        if (sourceFilter !== 'all' && (o.source || 'flashscore') !== sourceFilter) return false;
+        if (signatureFilter) {
+          const want = signatureFilter.split('|').map((part) => part.trim());
+          const have = String(o.signature?.code || '').split('|').map((part) => part.trim());
+          if (!want.every((part, idx) => !part || part === '*' || part === '?' || have[idx] === part)) return false;
+        }
+        if (fixtureFilter && String(o.fixtureId ?? '') !== fixtureFilter) return false;
+        if (marketFilter && !(o.markets?.[marketFilter] || []).some((side) => Number.isFinite(side?.probPct))) return false;
+        if (zoneFilter && zoneOfLeague(o.league).toUpperCase() !== zoneFilter) return false;
+        return true;
+      });
+      const evaluableBase = baseFiltered.filter((o) => hasScore(o) && favoriteOf(o.markets?.['1x2'] || []));
+      const countsHits = evaluableBase.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+      const counts = {
+        total: baseFiltered.length,
+        up: baseFiltered.filter((o) => !hasScore(o)).length,
+        past: baseFiltered.filter(hasScore).length,
+        evaluable: evaluableBase.length,
+        hits: countsHits,
+        brier: evaluableBase.length
+          ? Math.round((evaluableBase.reduce((sum, o) => {
+              const fav = favoriteOf(o.markets?.['1x2'] || []);
+              const hit = labOutcomeFor('1x2', o.results) === fav?.label ? 1 : 0;
+              return sum + (fav.probPct / 100 - hit) ** 2;
+            }, 0) / evaluableBase.length) * 1000) / 1000
+          : null,
+      };
+      const filtered = whenFilter === 'all' ? baseFiltered
+        : baseFiltered.filter((o) => (whenFilter === 'up') !== hasScore(o));
+      const sign = tri === 'date-asc' ? 1 : -1;
+      const compare = (a, b) => (a < b ? -sign : a > b ? sign : 0);
+      const sorted = [...filtered].sort((a, b) => {
+        const byDate = compare(String(a.date || '').slice(0, 10), String(b.date || '').slice(0, 10));
+        if (byDate !== 0) return byDate;
+        return compare(String(a.fixtureId ?? ''), String(b.fixtureId ?? ''));
+      });
+      const dates = [...new Set(filtered.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().reverse();
+      const leagues = [...new Set(filtered.map((o) => o.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr'));
+      const sourceNames = [...new Set((labStore.observations || []).map((o) => o.source || 'flashscore'))].sort();
+      const matchs = sorted.slice(offset, offset + limit).map((o) => {
+        const r = o.results || {};
+        return {
+          fixtureId: String(o.fixtureId ?? ''),
+          date: String(o.date || '').slice(0, 10),
+          league: o.league || '?',
+          home: o.home || null,
+          away: o.away || null,
+          score: Number.isFinite(r.homeScore) && Number.isFinite(r.awayScore) ? `${r.homeScore}-${r.awayScore}` : null,
+          miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
+          verified: r.resultVerified ?? null,
+          favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
+          signature: o.signature?.code || null,
+          complet: Boolean(o.signature?.complet),
+          coherent: o.signature?.coherent !== false,
+          concordance: {
+            convergences: o.concordance?.convergences || 0,
+            neutrals: o.concordance?.neutrals || 0,
+            contradictions: o.concordance?.contradictions || 0,
+          },
+          intensity: o.intensity || null,
+          marches: LAB_MARKETS.filter((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s?.probPct))).length,
+          source: o.source || 'flashscore',
+          capturedAt: o.capturedAt || null,
+        };
+      });
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        total: filtered.length,
+        counts,
+        dates,
+        leagues,
+        sources: sourceNames,
+        source: sourceFilter,
+        matchs,
+      };
+    });
+    if (auth?.isAdmin) return payload;
+    return {
+      ...payload,
+      source: 'observatoire',
+      sources: [...new Set((payload.sources || []).map(() => 'observatoire'))],
+      matchs: (payload.matchs || []).map((m) => ({ ...m, source: 'observatoire' })),
+    };
+  }
+
+  function handlePatterns() {
+    return cachedLab('patterns', () => {
+      const records = labRecords();
+      const base = records.filter((r) => r.market === '1x2');
+      const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
+      const byCode = new Map();
+      for (const o of labStore.observations || []) {
+        if (!o.signature?.code) continue;
+        if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
+        byCode.get(o.signature.code).push(o);
+      }
+      const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
+      const evaluableOf = (items) => items.filter(
+        (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false && favoriteOf(o.markets?.['1x2'] || [])
+      );
+      const candidates = [...byCode.entries()]
+        .filter(([, items]) => evaluableOf(items).length >= labOptions.minSignatureN)
+        .map(([code, items]) => {
+          const played = evaluableOf(items);
+          const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+          const p = twoProportionPValue(hits, played.length, baseHits - hits, base.length - played.length);
+          return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
+        });
+      const fdr = fdrAdjust(candidates.map((c) => c.p));
+      candidates.forEach((c, i) => {
+        c.qValue = fdr.qValues[i];
+        c.significant = Number.isFinite(c.qValue) && c.qValue < 0.05;
+      });
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        testsExplored: fdr.testsExplored,
+        referenceTauxPct: globalRate,
+        avertissement: 'Comparaisons multiples : correction FDR appliquée. Aucun motif n’est déclaré gagnant sans validation hors échantillon.',
+        motifs: candidates.sort((a, b) => (a.qValue == null) - (b.qValue == null) || a.qValue - b.qValue).slice(0, 50),
+      };
+    });
+  }
+
+  function handleMovements(q) {
+    return cachedLab(`movements:${q.get('code') || ''}:${q.get('fixtureId') || ''}:${q.get('limit') || ''}`, () => {
+      const items = [];
+      for (const o of labStore.observations || []) {
+        const bySide = new Map();
+        for (const s of o.snapshots || []) {
+          const key = `${s.market}|${s.side}`;
+          if (!bySide.has(key)) bySide.set(key, []);
+          bySide.get(key).push(s);
+        }
+        for (const [key, snapshots] of bySide) {
+          const variation = variationFromSnapshots(snapshots);
+          if (!variation) continue;
+          const [market, side] = key.split('|');
+          items.push({
+            fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+            code: o.signature?.code || null, market, side, ...variation,
+          });
+        }
+      }
+      const byPair = new Map();
+      for (const it of items) {
+        const k = `${it.fixtureId}|${it.market}`;
+        const cur = byPair.get(k);
+        if (!cur || Math.abs(it.deltaPp || 0) > Math.abs(cur.deltaPp || 0)) byPair.set(k, it);
+      }
+      const deduped = [...byPair.values()];
+      const codeFilter = String(q.get('code') || '');
+      const fixtureFilter = String(q.get('fixtureId') || '');
+      const filtered = deduped.filter((it) => (!codeFilter || it.code === codeFilter) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
+      filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
+      const parsedLimit = Number.parseInt(String(q.get('limit')), 10);
+      const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+      return { ok: true, total: filtered.length, items: filtered.slice(0, limit) };
+    });
+  }
+
+  function handleConvergences() {
+    return cachedLab('convergences', () => {
+      const items = (labStore.observations || []).filter((o) => (o.concordance?.convergences || 0) > 0);
+      return {
+        ok: true,
+        total: items.length,
+        items: items.slice(0, 100).map((o) => ({
+          fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+          code: o.signature?.code || null, ...o.concordance,
+        })),
+      };
+    });
+  }
+
+  function handleContradictions() {
+    return cachedLab('contradictions', () => {
+      const items = (labStore.observations || []).filter((o) => (o.concordance?.contradictions || 0) > 0 || o.signature?.coherent === false);
+      return {
+        ok: true,
+        total: items.length,
+        items: items.slice(0, 100).map((o) => ({
+          fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
+          code: o.signature?.code || null,
+          contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
+        })),
+      };
+    });
+  }
+
+  function handleCompare(q) {
+    return cachedLab(`compare:${q.get('codes') || ''}`, () => {
+      const codes = String(q.get('codes') || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+      const byCode = new Map();
+      for (const o of labStore.observations || []) {
+        if (!codes.includes(o.signature?.code)) continue;
+        if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
+        byCode.get(o.signature.code).push(o);
+      }
+      const result = codes.map((code) => {
+        const items = (byCode.get(code) || []).sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+        const latest = items.at(-1);
+        const fav = latest ? favoriteOf(latest.markets?.['1x2'] || []) : null;
+        return {
+          code,
+          n: items.length,
+          favori: fav?.label ?? null,
+          taux_confirmation: marketMetrics(labRecords(items).filter((r) => r.market === '1x2'), labOptions).taux,
+          signature: latest?.signature || null,
+        };
+      });
+      return { ok: true, version: configurationVersion(labOptions), comparaison: result };
+    });
+  }
+
+  const goneEcarts = (successor) => (_req, _resLike) => {
+    const headers = { Link: `<${successor}>; rel="successor-version"` };
+    return jsonRes({ ok: false, error: 'Fonctionnalité Écarts abandonnée : Truevalue est désormais l’Observatoire seul (source Flashscore).' }, 410, headers);
+  };
+
+  async function handleCollectTickInternal(_ctx) {
+    await ensureObservationsLoaded();
+    const client = getClient();
+    let tick = null;
+    let tickError = null;
+    try {
+      tick = await runCollectTick({
+        client,
+        store: blobStore,
+        labStore,
+        labOptions,
+        batchSize: cfg.workerBatchSize,
+        windowDays: cfg.labBackfillDays,
+        retentionDays: cfg.labRetentionDays,
+      });
+      dataVersion += 1;
+    } catch (err) {
+      tickError = err;
+      console.error('[worker] tick de collecte impossible:', err?.message || err);
+    }
+    // Santé de la collecte : mêmes déclencheurs que le serveur historique.
+    try {
+      const status = client.status?.() || null;
+      const success = tick?.kind === 'odds'
+        ? (tick.observations > 0 || tick.resultsUpdated > 0 || (tick.evenements > 0 && (tick.cotes_echouees || 0) < tick.evenements))
+        : tick?.kind === 'results' ? (tick.updated > 0) : false;
+      let healthState = {};
+      try { healthState = JSON.parse(settings.getSetting('collection_health_state') || '{}'); } catch { healthState = {}; }
+      const health = evaluateCollectionHealth({
+        status,
+        run: { attempted: Boolean(tick) || tickError !== null, success, disabled: Boolean(tick?.skipped) },
+        state: healthState,
+      });
+      settings.setSetting('collection_health_state', JSON.stringify(health.state));
+      for (const a of health.alerts) {
+        const sent = await alerts.notifyAdmin(a.text);
+        console.log(`[collecte] alerte admin ${a.kind} : ${sent.sent ? 'envoyée' : `non envoyée (${sent.reason || 'échec d’envoi'})`}`);
+      }
+    } catch (err) {
+      console.error('[collecte] évaluation de santé impossible:', err?.message || err);
+    }
+    let alertes = null;
+    try {
+      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      alertes = { envoyees: labResult.envoyees || 0, observatoire: labResult };
+    } catch (err) {
+      alertes = { envoyees: 0, erreur: err?.message || String(err) };
+    }
+    const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
+    return { tick, tickError: tickError?.message || null, alertes, stockage };
+  }
+
+  async function fetchHandler(request, ctx) {
+    try { if (env.SESSION_SECRET) process.env.SESSION_SECRET = String(env.SESSION_SECRET).trim(); } catch { /* process absent */ }
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method || 'GET';
+    const clientIp = request.headers.get('cf-connecting-ip')?.split(',')[0]?.trim() || request.headers.get('x-forwarded-for')?.split(',').pop()?.trim() || 'unknown';
+
+    const isApi = path.startsWith('/api/');
+    if (isApi) {
+      const lim = apiLimiter(clientIp);
+      if (lim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(lim.retryAfter), 'X-RateLimit-Limit': '120', 'X-RateLimit-Remaining': String(lim.remaining) });
+      const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
+      if (sensitivePaths.some((p) => path.startsWith(p))) {
+        const slim = sensitiveLimiter(clientIp);
+        if (slim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(slim.retryAfter), 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': String(slim.remaining) });
+      }
+    }
+
+    const body = method === 'POST' ? await request.json().catch(() => null) : null;
+    const q = url.searchParams;
+    let routePath = path;
+    if (routePath.startsWith('/api/observatoire/')) routePath = routePath.replace('/api/observatoire/', '/api/lab/v2/');
+
+    // Pages documentaires et fichiers de découverte.
+    if (method === 'GET' && ['/about', '/contact', '/privacy', '/terms'].includes(path)) {
+      return htmlRes(renderLegalPage(path.slice(1), cfg.publicBaseUrl));
+    }
+    if (method === 'GET' && path === '/.well-known/security.txt') {
+      return new Response([
+        'Contact: https://t.me/truvaluebot',
+        'Expires: 2027-11-30T00:00:00.000Z',
+        'Preferred-Languages: fr',
+        `Canonical: ${cfg.publicBaseUrl}/.well-known/security.txt`,
+        '',
+      ].join('\n'), { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' } });
+    }
+    if (method === 'GET' && path === '/llms.txt') {
+      return new Response([
+        '# Truevalue',
+        '',
+        '> Outil d’analyse statistique des probabilités de marchés football, sous forme de Mini App Telegram. Site privé, non indexé, 18+, aucun gain garanti.',
+        '',
+        '## Pages publiques',
+        `- [À propos](${cfg.publicBaseUrl}/about) : fonctionnement et sources de l’outil.`,
+        `- [Contact](${cfg.publicBaseUrl}/contact) : contact via le bot Telegram.`,
+        `- [Confidentialité](${cfg.publicBaseUrl}/privacy) : données stockées localement et traitement des sessions.`,
+        `- [CGU](${cfg.publicBaseUrl}/terms) : conditions d’utilisation et avertissements.`,
+        '',
+      ].join('\n'), { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' } });
+    }
+    if (method === 'GET' && path === '/AGENTS.md') {
+      return new Response('# Truevalue\n\nMini App Telegram privée, non indexée. Pour comprendre l’outil et les règles d’audit, voir /llms.txt et /about.\n', {
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
+      });
+    }
+
+    // Assets statiques (SPA) servis par le binding ASSETS hors API.
+    if (!isApi && method === 'GET' && env.ASSETS?.fetch) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status !== 404) {
+        const headers = new Headers(assetRes.headers);
+        if (!headers.has('content-security-policy')) headers.set('Content-Security-Policy', CSP_HTML);
+        headers.set('X-Robots-Tag', 'noindex, nofollow');
+        return new Response(assetRes.body, { status: assetRes.status, headers });
+      }
+    }
+
+    if (!isApi) return errRes(404, 'Route inconnue.');
+
+    // Liveness : répond même si le stockage est momentanément inaccessible.
+    if (method === 'GET' && routePath === '/api/health') {
+      return jsonRes({ ok: true, sources: ['observatoire'], enabled: { observatoire: cfg.flashscoreEnabled !== false } });
+    }
+
+    try {
+      await ensureLoaded();
+    } catch (err) {
+      console.error('[worker] hydratation impossible:', err?.message || err);
+      return errRes(503, 'Stockage temporairement indisponible.');
+    }
+
+    // Auth après chargement : rôle/isPro/abonnements lisent le magasin.
+    const auth = authFrom(request);
+
+    // --- Santé ---
+    if (method === 'GET' && routePath === '/api/ready') {
+      const problems = [];
+      if (!blobStore.enabled) problems.push('stockage Supabase inactif (configuration manquante)');
+      const persistence = settings.getPersistenceStatus?.();
+      if (persistence && persistence.etat !== 'ok') problems.push('persistance en erreur');
+      const inGrace = Date.now() - startedAt < 120_000;
+      if (!inGrace) {
+        const collectedAt = Date.parse(labStore.meta?.collectedAt || '');
+        if (!(Number.isFinite(collectedAt) && Date.now() - collectedAt < 24 * 3600_000)) problems.push('aucune donnée Observatoire fraîche');
+      }
+      return jsonRes({
+        ok: problems.length === 0,
+        ...(problems.length ? { problems } : {}),
+        storage: blobStore.enabled ? 'supabase' : 'local',
+        persistence: persistence?.etat || 'unknown',
+      }, problems.length ? 503 : 200);
+    }
+
+    // --- Anciennes routes Écarts : 410 ---
+    const goneMap = {
+      '/api/compare': '/api/observatoire/performance',
+      '/api/configurations': '/api/observatoire/configurations',
+      '/api/signals': '/api/observatoire/performance',
+      '/api/signals/results': '/api/observatoire/performance',
+      '/api/calibration': '/api/observatoire/performance',
+      '/api/v2/ecarts': '/api/observatoire/performance',
+      '/api/v2/matchs': '/api/observatoire/matches',
+      '/api/v2/bilan': '/api/observatoire/performance',
+      '/api/v2/resultats': '/api/observatoire/matches',
+      '/api/v2/sources/status': '/api/observatoire/overview',
+      '/api/sources': '/api/observatoire/overview',
+      '/api/sources/arbworld': '/api/observatoire/overview',
+      '/api/sources/polymarket': '/api/observatoire/overview',
+      '/api/sources/espn': '/api/observatoire/overview',
+      '/api/sources/sportscore': '/api/observatoire/overview',
+    };
+    if (goneMap[routePath] || routePath.startsWith('/api/v2/ecarts/')) {
+      return goneEcarts(goneMap[routePath] || '/api/observatoire/performance')(request, null);
+    }
+    if ((method === 'POST') && routePath === '/api/calibration/sync') {
+      return goneEcarts('/api/observatoire/performance')(request, null);
+    }
+
+    // --- Observatoire (lecture) ---
+    // Les routes du Lab sont les seules à payer le parsing du fichier
+    // d'observations sur un isolate froid.
+    if (routePath.startsWith('/api/lab/v2/')) {
+      await ensureObservationsLoaded();
+    }
+    if (method === 'GET' && routePath === '/api/lab/v2/overview') {
+      const payload = handleOverview();
+      if (!auth.isAdmin) payload.source = { active: Boolean(payload.source?.active), blocked: Boolean(payload.source?.blocked) };
+      return jsonRes(payload);
+    }
+    if (method === 'GET' && routePath === '/api/lab/v2/configurations') return jsonRes(handleConfigurations(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/performance') return jsonRes(handlePerformance(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(handleMatches(q, auth));
+    if (method === 'GET' && routePath === '/api/lab/v2/patterns') return jsonRes(handlePatterns());
+    if (method === 'GET' && routePath === '/api/lab/v2/movements') return jsonRes(handleMovements(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/convergences') return jsonRes(handleConvergences());
+    if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return jsonRes(handleContradictions());
+    if (method === 'GET' && routePath === '/api/lab/v2/compare') return jsonRes(handleCompare(q));
+
+    // --- Collecte admin manuelle (un micro-lot) ---
+    if (method === 'POST' && routePath === '/api/lab/v2/collect') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      const date = String(body?.date || q.get('date') || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return errRes(400, 'Date invalide (YYYY-MM-DD).');
+      const client = getClient();
+      if (!client?.enabled) return errRes(503, 'Flashscore désactivé (FLASHSCORE_ENABLED=0).');
+      try {
+        const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date });
+        const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
+        dataVersion += 1;
+        return jsonRes({ ok: true, source: 'flashscore', stockage, ...summary });
+      } catch (err) {
+        return errRes(502, err?.message || 'Collecte impossible.');
+      }
+    }
+
+    // --- Cron externe (compat) : un micro-lot + santé + alertes + flush ---
+    if (method === 'POST' && routePath === '/api/cron/sync') {
+      if (!cfg.cronSecret) return errRes(503, 'CRON_SECRET non configuré sur ce serveur.');
+      const provided = String(request.headers.get('x-cron-secret') || '');
+      const a = Buffer.from(provided); const b = Buffer.from(cfg.cronSecret);
+      const equal = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!provided || !equal) return errRes(401, 'Secret cron invalide.');
+      const result = await handleCollectTickInternal(ctx);
+      return jsonRes({ ok: true, lab: result.tick, alertes: result.alertes, stockage: result.stockage });
+    }
+
+    // --- Auth ---
+    if (method === 'GET' && routePath === '/api/auth/status') {
+      const paymentsEnabled = Boolean(cfg.paymentsEnabled);
+      const sub = paymentsEnabled && auth.telegramUserId ? settings.getSubscription(auth.telegramUserId) : null;
+      return jsonRes({
+        ok: true,
+        authenticated: auth.authenticated,
+        role: auth.role,
+        is_admin: auth.isAdmin,
+        is_pro: paymentsEnabled ? auth.isPro : true,
+        payments_enabled: paymentsEnabled,
+        telegram_user_id: auth.telegramUserId,
+        username: auth.username,
+        first_name: auth.firstName,
+        subscription_expires_at: sub?.expires_at || null,
+        admin_configured: isAdminConfigured(),
+        admin_claimed: isAdminClaimed(),
+        billing_configured: paymentsEnabled ? Boolean(cfg.telegramBotToken) : false,
+        pro_price_stars: cfg.telegramProStarsPrice ?? 1500,
+      });
+    }
+    if (method === 'POST' && routePath === '/api/auth/telegram') {
+      const verified = verifyTelegramInitData(body?.initData, cfg.telegramBotToken);
+      if (!verified.ok) return errRes(401, verified.error);
+      const paymentsEnabled = Boolean(cfg.paymentsEnabled);
+      const sub = paymentsEnabled ? settings.getSubscription(verified.user.id) : null;
+      const isPro = paymentsEnabled ? Boolean(sub?.active) : true;
+      const token = signSessionToken({
+        role: 'user', isPro,
+        telegramUserId: verified.user.id,
+        username: verified.user.username,
+        firstName: verified.user.first_name,
+        lang: verified.user.language_code || null,
+      });
+      return jsonRes({
+        ok: true, token,
+        auth: {
+          authenticated: true, role: 'user', is_admin: false, is_pro: isPro,
+          payments_enabled: paymentsEnabled,
+          telegram_user_id: verified.user.id,
+          username: verified.user.username,
+          first_name: verified.user.first_name,
+          subscription_expires_at: sub?.expires_at || null,
+        },
+      });
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/claim') {
+      if (isAdminConfigured()) return errRes(409, 'Un accès administrateur est déjà configuré. Utilisez la connexion admin.');
+      const passcode = typeof body?.passcode === 'string' ? body.passcode : '';
+      if (passcode.length < 8) return errRes(400, 'Le code administrateur doit contenir au moins 8 caractères.');
+      const claimed = settings.claimSettingOnce('admin_passcode_hash', hashPasscode(passcode));
+      if (!claimed) return errRes(409, 'L’accès administrateur vient déjà d’être initialisé.');
+      await flushState(ctx);
+      const token = signSessionToken({ role: 'admin', isPro: true });
+      return jsonRes({
+        ok: true, token,
+        auth: { authenticated: true, role: 'admin', is_admin: true, is_pro: true, admin_configured: true, admin_claimed: true },
+      }, 201);
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/login') {
+      if (!isAdminConfigured()) return errRes(403, 'Aucun accès administrateur configuré. Initialisez-le d’abord.');
+      const passcode = typeof body?.passcode === 'string' ? body.passcode : '';
+      if (!passcode) return errRes(400, 'Code administrateur requis.');
+      const envValid = cfg.adminPasscode ? verifyEnvPasscode(passcode, cfg.adminPasscode) : false;
+      const storedHash = settings.getSetting('admin_passcode_hash');
+      const hashValid = envValid || (storedHash ? verifyPasscodeHash(passcode, storedHash) : false);
+      if (!envValid && !hashValid) return errRes(401, 'Code administrateur invalide.');
+      const token = signSessionToken({ role: 'admin', isPro: true });
+      return jsonRes({
+        ok: true, token,
+        auth: { authenticated: true, role: 'admin', is_admin: true, is_pro: true, admin_configured: true, admin_claimed: isAdminClaimed() },
+      });
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/pro-preview') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      if (!cfg.paymentsEnabled) return errRes(410, 'Le paiement est actuellement désactivé.');
+      const enabled = body?.enabled !== false;
+      const token = signSessionToken({ role: 'admin', isPro: enabled, proPreviewOff: !enabled });
+      return jsonRes({ ok: true, token, is_pro: enabled, is_admin: true });
+    }
+
+    // --- Billing ---
+    if (method === 'POST' && routePath === '/api/billing/checkout') {
+      if (!cfg.paymentsEnabled) return errRes(410, 'Le paiement est actuellement désactivé.');
+      if (!cfg.telegramBotToken) return errRes(503, 'Paiement Telegram Stars non configuré sur ce serveur (TELEGRAM_BOT_TOKEN requis).');
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session avant de souscrire.');
+      const amountStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
+      const invoicePayload = JSON.stringify({ telegramUserId: auth.telegramUserId, plan: 'pro_monthly', nonce: crypto.randomUUID() });
+      try {
+        const tgResp = await fetchImpl(`https://api.telegram.org/bot${cfg.telegramBotToken}/createInvoiceLink`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Truevalue Pro · 30 jours',
+            description: 'Accès complet à l’Observatoire, seuils ajustables et signatures sans limite.',
+            payload: invoicePayload,
+            currency: 'XTR',
+            prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
+          }),
+          signal: AbortSignal.timeout(8_000),
+        });
+        const tgBody = await tgResp.json().catch(() => null);
+        if (!tgResp.ok || !tgBody?.ok || !tgBody?.result) return errRes(502, 'Impossible de générer la facture Telegram Stars.');
+        return jsonRes({ ok: true, invoice_url: tgBody.result, currency: 'XTR', amount_stars: amountStars });
+      } catch {
+        return errRes(502, 'Service de paiement Telegram temporairement indisponible.');
+      }
+    }
+    if (method === 'POST' && routePath === '/api/billing/telegram-webhook') {
+      if (!cfg.telegramWebhookSecret) return errRes(503, 'Webhook Telegram non configuré sur ce serveur.');
+      const headerSecret = request.headers.get('x-telegram-bot-api-secret-token') || '';
+      const a = Buffer.from(headerSecret); const b = Buffer.from(cfg.telegramWebhookSecret);
+      const equal = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!headerSecret || !equal) return errRes(401, 'Signature webhook invalide.');
+      const update = body || {};
+      const command = await alerts.handleUpdate(update);
+      if (command.handled) {
+        await flushState(ctx);
+        return jsonRes({ ok: true, command: command.command || null, error: command.error || null });
+      }
+      if (!cfg.paymentsEnabled) return jsonRes({ ok: true, ignored: true, reason: 'paiements désactivés' });
+      if (update.pre_checkout_query && cfg.telegramBotToken) {
+        try {
+          await fetchImpl(`https://api.telegram.org/bot${cfg.telegramBotToken}/answerPreCheckoutQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pre_checkout_query_id: update.pre_checkout_query.id, ok: true }),
+            signal: AbortSignal.timeout(5_000),
+          });
+        } catch (err) {
+          console.error('Erreur answerPreCheckoutQuery:', err);
+        }
+      }
+      const sp = update.message?.successful_payment;
+      if (sp) {
+        let parsedPayload = {};
+        try { parsedPayload = JSON.parse(sp.invoice_payload || '{}'); } catch { parsedPayload = {}; }
+        const userId = parsedPayload.telegramUserId || update.message?.from?.id;
+        const minStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
+        if (userId && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= minStars) {
+          const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+          settings.upsertSubscription({
+            telegramUserId: String(userId),
+            status: 'active',
+            plan: parsedPayload.plan || 'pro_monthly',
+            expiresAt,
+            chargeId: sp.telegram_payment_charge_id || null,
+          });
+        }
+      }
+      await flushState(ctx);
+      return jsonRes({ ok: true });
+    }
+
+    // --- Alertes ---
+    if (method === 'GET' && routePath === '/api/v2/alertes') {
+      const userId = auth.telegramUserId;
+      if (!userId) return errRes(401, 'Authentification Telegram requise.');
+      const sub = alerts.getSubscription(userId);
+      return jsonRes({
+        ok: true,
+        bot_url: alerts._botLink ? alerts._botLink() : null,
+        actif: Boolean(sub?.actif),
+        chat_id_connu: Boolean(sub?.chat_id),
+        regles: alerts.rulesFor(sub),
+        abonnement_souscrit: Boolean(settings.getSubscription?.(userId)?.active),
+      });
+    }
+    if (method === 'POST' && routePath === '/api/v2/alertes') {
+      const userId = auth.telegramUserId;
+      if (!userId) return errRes(401, 'Authentification Telegram requise.');
+      if (body?.actif === undefined && body?.regles && typeof body.regles === 'object') {
+        const sub = alerts.updateRules(userId, body.regles, auth.lang);
+        await flushState(ctx);
+        return jsonRes({
+          ok: true,
+          actif: Boolean(sub?.actif),
+          chat_id_connu: Boolean(sub?.chat_id),
+          regles: alerts.rulesFor(sub),
+        });
+      }
+      const actif = body?.actif === true || body?.actif === '1';
+      if (actif) {
+        const existing = alerts.getSubscription(userId);
+        if (!existing?.chat_id) return errRes(409, 'Ouvrez le bot Telegram et envoyez /alertes pour activer vos alertes.');
+        const sub = alerts.subscribe(userId, null, body?.regles || {}, auth.lang);
+        await flushState(ctx);
+        return jsonRes({
+          ok: true, actif: true,
+          chat_id_connu: Boolean(sub?.chat_id),
+          regles: alerts.rulesFor(sub),
+        });
+      }
+      const removed = alerts.unsubscribe(userId);
+      await flushState(ctx);
+      return jsonRes({ ok: true, actif: false, desabonne: removed });
+    }
+
+    return errRes(404, 'Route inconnue.');
+  }
+
+  async function scheduledHandler(event, ctx) {
+    try {
+      await ensureLoaded();
+    } catch (err) {
+      console.error('[worker] hydratation cron impossible:', err?.message || err);
+      return { error: err?.message || String(err) };
+    }
+    const result = await handleCollectTickInternal(ctx);
+    console.log('[worker] tick terminé:', JSON.stringify({ kind: result.tick?.kind, date: result.tick?.date, alertes: result.alertes?.envoyees, stockage: result.stockage?.saved }));
+    return result;
+  }
+
+  return { fetch: fetchHandler, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg } };
+}
+
+let defaultApp = null;
+function getDefaultApp(env) {
+  if (!defaultApp) defaultApp = createWorkerApp({ env });
+  return defaultApp;
+}
+
+export default {
+  fetch(request, env, ctx) {
+    return getDefaultApp(env).fetch(request, ctx);
+  },
+  scheduled(event, env, ctx) {
+    return getDefaultApp(env).scheduled(event, ctx);
+  },
+};

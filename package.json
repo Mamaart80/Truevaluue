@@ -8,15 +8,18 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done && npm run build:assets",
+    "build": "node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js worker/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done && npm run build:assets",
     "build:assets": "node scripts/minify-assets.mjs",
-    "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
+    "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js worker/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "test": "node --test",
     "verify:ui": "node scripts/verify-ui.mjs",
     "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
     "backup:supabase": "node scripts/supabase-export.mjs",
-    "probe:flashscore": "node scripts/flashscore-probe.mjs"
+    "probe:flashscore": "node scripts/flashscore-probe.mjs",
+    "worker:dev": "wrangler dev -c worker/wrangler.toml",
+    "worker:deploy": "wrangler deploy -c worker/wrangler.toml",
+    "worker:tail": "wrangler tail -c worker/wrangler.toml"
   },
   "engines": {
     "node": ">=22.13.0"

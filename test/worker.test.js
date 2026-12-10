@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { cfgFromEnv, createWorkerApp } from '../worker/index.js';
+import { runCollectTick } from '../worker/collect.js';
+import { MemoryBlobStore, MiniSettings, SupabaseBlobStore } from '../worker/store.js';
+import { signSessionToken } from '../src/auth.js';
+
+const ENV = {
+  ADMIN_PASSCODE: 'admin-pass-test',
+  SESSION_SECRET: 'test-session-secret-0123456789',
+  CRON_SECRET: 'cron-secret-test',
+  TELEGRAM_BOT_TOKEN: 'token-test',
+  TELEGRAM_WEBHOOK_SECRET: 'wh-secret-test',
+  PUBLIC_BASE_URL: 'https://worker.example.test',
+};
+process.env.SESSION_SECRET = ENV.SESSION_SECRET;
+
+const dayStr = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+
+function seedSide(label, probPct, odds) {
+  return { label, probPct, odds: [odds], consensusOdds: odds, openingOdds: odds, recordedOdds: odds, rawPct: probPct, oddsByBookmaker: { Book: odds } };
+}
+
+function seedObservation(index, overrides = {}) {
+  const played = index === 0;
+  return {
+    fixtureId: `SEED${index}`,
+    date: played ? dayStr(-1) : dayStr(0),
+    league: 'ENGLAND: Premier League',
+    home: 'Alpha',
+    away: 'Beta',
+    results: played
+      ? { homeScore: 2, awayScore: 1, homeHt: 1, awayHt: 0, resultVerified: true }
+      : { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: null },
+    markets: {
+      '1x2': [seedSide('1', 55, 1.8), seedSide('X', 25, 3.9), seedSide('2', 20, 4.8)],
+      btts: [seedSide('Oui', 60, 1.7), seedSide('Non', 40, 2.1)],
+      'half-time': [seedSide('1', 40, 2.4), seedSide('X', 35, 2.2), seedSide('2', 25, 3.4)],
+      'over-under-1-5': [seedSide('Over', 70, 1.4), seedSide('Under', 30, 2.9)],
+      'over-under-2-5': [seedSide('Under', 55, 1.85), seedSide('Over', 45, 1.95)],
+      'over-under-3-5': [seedSide('Under', 75, 1.5), seedSide('Over', 25, 2.6)],
+    },
+    signature: {
+      code: '1 | Oui | 1 | G2',
+      complet: true,
+      coherent: true,
+      flags: { ft: false, btts: false, ht: false, goals: false },
+      version: 'lab-v2:test',
+    },
+    intensity: 'forte',
+    concordance: { convergences: 3, neutrals: 1, contradictions: 0, unavailable: 2 },
+    snapshots: [],
+    source: 'flashscore',
+    capturedAt: new Date().toISOString(),
+    firstCapturedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function defaultSeed(extraMeta = {}) {
+  return {
+    'lab-observations.json': [seedObservation(0), seedObservation(1)],
+    'lab-meta.json': { collectedAt: new Date().toISOString(), collectedDays: [dayStr(-1)], workerTick: 0, ...extraMeta },
+    'store-meta.json': { settings: {}, subscriptions: {}, source_heartbeats: {} },
+  };
+}
+
+function dailyReport(date) {
+  const side = (label, odds) => ({
+    label, odds: [odds], consensusOdds: odds, openingOdds: odds, bookmaker: 'Book', oddsByBookmaker: { Book: odds },
+  });
+  return {
+    date,
+    calls: 4,
+    total: 1,
+    offset: 0,
+    nextOffset: 1,
+    complete: true,
+    events: 1,
+    noOdds: 0,
+    skipped: 0,
+    warnings: [],
+    blocked: false,
+    fixtureData: [{ id: 'FX1', date: `${date}T20:00:00.000Z`, league: 'ENGLAND: Premier League', home: 'Gamma', away: 'Delta' }],
+    resultData: [{ id: 'FX1', date: `${date}T20:00:00.000Z`, homeScore: 3, awayScore: 1, homeHt: 2, awayHt: 0, scoreVerified: true }],
+    oddsData: [{
+      fixtureId: 'FX1',
+      league: 'ENGLAND: Premier League',
+      updatedAt: `${date}T12:00:00.000Z`,
+      markets: {
+        '1x2': [side('1', 1.8), side('X', 3.8), side('2', 4.5)],
+        btts: [side('Oui', 1.9), side('Non', 1.95)],
+        'half-time': [side('1', 2.4), side('X', 2.2), side('2', 3.4)],
+        'over-under-1-5': [side('Over', 1.35), side('Under', 3.1)],
+        'over-under-2-5': [side('Under', 1.85), side('Over', 1.95)],
+        'over-under-3-5': [side('Under', 1.5), side('Over', 2.6)],
+      },
+    }],
+  };
+}
+
+function fakeClient() {
+  const calls = { collectDaily: [], collectResults: [] };
+  return {
+    enabled: true,
+    calls,
+    status: () => ({ nom: 'flashscore', active: true, blocked: false, blockedUntil: null, lastStatus: 200, calls: 3 }),
+    blocked: () => false,
+    async collectDaily(date, opts) {
+      calls.collectDaily.push({ date, opts });
+      return dailyReport(date);
+    },
+    async collectResults(date) {
+      calls.collectResults.push(date);
+      return {
+        resultData: [{ id: 'FX9', date: `${date}T20:00:00.000Z`, homeScore: 3, awayScore: 1, homeHt: 2, awayHt: 0, scoreVerified: true }],
+        calls: 1,
+        blocked: false,
+      };
+    },
+  };
+}
+
+function makeApp({ seed, client, env } = {}) {
+  const store = new MemoryBlobStore(seed ?? defaultSeed());
+  const fake = client ?? fakeClient();
+  const app = createWorkerApp({
+    env: { ...ENV, ...env },
+    store,
+    fetchImpl: async () => { throw new Error('réseau interdit en test'); },
+    createFlashscoreClientImpl: () => fake,
+  });
+  return { app, store, client: fake };
+}
+
+async function call(app, path, { method = 'GET', token, body, headers = {} } = {}) {
+  const req = new Request(`https://worker.example.test${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const ctx = { waits: [], waitUntil(p) { this.waits.push(p); } };
+  const res = await app.fetch(req, ctx);
+  await Promise.allSettled(ctx.waits);
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* réponse non-JSON */ }
+  return { status: res.status, headers: res.headers, json, text };
+}
+
+async function adminToken(app) {
+  const res = await call(app, '/api/auth/admin/login', { method: 'POST', body: { passcode: ENV.ADMIN_PASSCODE } });
+  assert.equal(res.status, 200);
+  return res.json.token;
+}
+
+test('worker cfgFromEnv : défauts et bornes du tier gratuit', () => {
+  const cfg = cfgFromEnv({ WORKER_BATCH_SIZE: '999', FLASHSCORE_DELAY_MS: '50' });
+  assert.equal(cfg.workerBatchSize, 20);
+  assert.equal(cfg.flashscoreDelayMs, 200);
+  assert.equal(cfg.paymentsEnabled, false);
+  assert.equal(cfg.adminPasscode, null);
+  assert.equal(cfg.historiqueEnabled, false);
+});
+
+test('worker santé : health répond sans magasin, ready signale le stockage inactif', async () => {
+  const { app } = makeApp();
+  const health = await call(app, '/api/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(health.json.sources, ['observatoire']);
+
+  const ready = await call(app, '/api/ready');
+  assert.equal(ready.status, 503);
+  assert.ok(ready.json.problems.some((p) => p.includes('stockage Supabase inactif')));
+});
+
+test('worker lecture : overview masque la source au public, détail pour admin', async () => {
+  const { app } = makeApp();
+  const pub = await call(app, '/api/observatoire/overview');
+  assert.equal(pub.status, 200);
+  assert.equal(pub.json.observations, 2);
+  assert.equal(pub.json.signatures_completes, 2);
+  assert.deepEqual(pub.json.source, { active: true, blocked: false });
+
+  const token = await adminToken(app);
+  const adm = await call(app, '/api/observatoire/overview', { token });
+  assert.equal(adm.json.source.nom, 'flashscore');
+});
+
+test('worker lecture : matchs paginés avec source masquée', async () => {
+  const { app } = makeApp();
+  const first = await call(app, '/api/observatoire/matches?limit=1&offset=0');
+  assert.equal(first.status, 200);
+  assert.equal(first.json.total, 2);
+  assert.equal(first.json.matchs.length, 1);
+  assert.equal(first.json.matchs[0].source, 'observatoire');
+  assert.equal(first.json.source, 'observatoire');
+
+  const second = await call(app, '/api/observatoire/matches?limit=1&offset=1');
+  assert.equal(second.json.matchs.length, 1);
+  assert.notEqual(second.json.matchs[0].fixtureId, first.json.matchs[0].fixtureId);
+});
+
+test('worker lecture : configurations, performance et patterns exposent les agrégats', async () => {
+  const { app } = makeApp();
+  const conf = await call(app, '/api/observatoire/configurations');
+  assert.equal(conf.status, 200);
+  assert.ok(conf.json.configurations.length >= 1);
+  assert.ok(Array.isArray(conf.json.marges));
+  assert.ok(Array.isArray(conf.json.catalogue) && conf.json.catalogue.length >= 1);
+
+  const perf = await call(app, '/api/observatoire/performance');
+  assert.equal(perf.status, 200);
+  assert.ok(perf.json.par_marche['1x2']);
+
+  const patterns = await call(app, '/api/observatoire/patterns');
+  assert.equal(patterns.status, 200);
+  assert.equal(typeof patterns.json.testsExplored, 'number');
+});
+
+test('worker anciennes routes Écarts : 410 avec en-tête successor-version', async () => {
+  const { app } = makeApp();
+  const res = await call(app, '/api/v2/ecarts');
+  assert.equal(res.status, 410);
+  assert.match(res.json.error, /abandonnée/);
+  assert.match(res.headers.get('link') || '', /successor-version/);
+});
+
+test('worker auth : mauvais code refusé, claim fermé quand le code env existe', async () => {
+  const { app } = makeApp();
+  const bad = await call(app, '/api/auth/admin/login', { method: 'POST', body: { passcode: 'mauvais-code' } });
+  assert.equal(bad.status, 401);
+
+  const claim = await call(app, '/api/auth/admin/claim', { method: 'POST', body: { passcode: 'nouveau-code-test' } });
+  assert.equal(claim.status, 409);
+});
+
+test('worker auth : claim unique sans code env, puis login par le hash créé', async () => {
+  const { app } = makeApp({ env: { ADMIN_PASSCODE: undefined } });
+  const claim = await call(app, '/api/auth/admin/claim', { method: 'POST', body: { passcode: 'claim-pass-123' } });
+  assert.equal(claim.status, 201);
+  assert.ok(claim.json.token);
+
+  const again = await call(app, '/api/auth/admin/claim', { method: 'POST', body: { passcode: 'autre-code-456' } });
+  assert.equal(again.status, 409);
+
+  const login = await call(app, '/api/auth/admin/login', { method: 'POST', body: { passcode: 'claim-pass-123' } });
+  assert.equal(login.status, 200);
+  assert.equal(login.json.auth.is_admin, true);
+});
+
+test('worker cron : secret invalide refusé, secret valide exécute un micro-lot persistant', async () => {
+  const { app, store, client } = makeApp();
+  const denied = await call(app, '/api/cron/sync', {
+    method: 'POST', body: {}, headers: { 'x-cron-secret': 'mauvais' },
+  });
+  assert.equal(denied.status, 401);
+
+  const ok = await call(app, '/api/cron/sync', {
+    method: 'POST', body: {}, headers: { 'x-cron-secret': ENV.CRON_SECRET },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.lab.kind, 'odds');
+  assert.equal(client.calls.collectDaily.length, 1);
+
+  const persisted = store.getJson('lab-observations.json', []);
+  assert.equal(persisted.length, 3);
+  assert.ok(persisted.some((o) => o.fixtureId === 'FX1'));
+  assert.equal(store.getJson('lab-meta.json', {}).workerTick >= 1, true);
+});
+
+test('worker collecte manuelle : admin seul, date forcée honorée', async () => {
+  const { app, client } = makeApp();
+  const date = dayStr(-2);
+  const anon = await call(app, '/api/lab/v2/collect', { method: 'POST', body: { date } });
+  assert.equal(anon.status, 401);
+
+  const token = await adminToken(app);
+  const res = await call(app, '/api/lab/v2/collect', { method: 'POST', token, body: { date } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.date, date);
+  assert.equal(client.calls.collectDaily.at(-1).date, date);
+});
+
+test('collect tick : lot de cotes persistant, puis branche résultats au 5e tick', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const labStore = { observations: [], meta: { workerTick: 0 } };
+  const client = fakeClient();
+  const date = dayStr(0);
+
+  const tick1 = await runCollectTick({ client, store, labStore, labOptions, forcedDate: date });
+  assert.equal(tick1.kind, 'odds');
+  assert.equal(tick1.observations, 1);
+  assert.equal(labStore.observations.length, 1);
+  assert.equal(labStore.observations[0].results.homeScore, 3);
+  assert.equal(store.getJson('lab-observations.json', []).length, 1);
+
+  // État sans score, compteur au bord du tick résultats (4 -> 5).
+  labStore.observations = [{
+    ...seedObservation(0, { fixtureId: 'FX9', results: { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: null } }),
+  }];
+  labStore.meta = { ...labStore.meta, workerTick: 4 };
+  const tick5 = await runCollectTick({ client, store, labStore, labOptions });
+  assert.equal(tick5.kind, 'results');
+  assert.equal(tick5.updated, 1);
+  assert.equal(labStore.observations[0].results.homeScore, 3);
+});
+
+test('worker alertes : activation Mini App seulement avec un chat connu (état seedé)', async () => {
+  const alertsState = {
+    subs: {
+      42: {
+        actif: false, chat_id: '999', lang: 'fr',
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        rules: { dailyCap: 10, quietHours: false, observatoire: true, onlyFollowedObservatoire: false, followedObservatoire: [] },
+      },
+    },
+    sent: {}, daily: {},
+  };
+  const seed = defaultSeed();
+  seed['store-meta.json'] = {
+    settings: { telegram_alerts_state: JSON.stringify(alertsState) },
+    subscriptions: {}, source_heartbeats: {},
+  };
+  const { app, store } = makeApp({ seed });
+
+  const token42 = signSessionToken({ role: 'user', telegramUserId: '42', isPro: true });
+  const token7 = signSessionToken({ role: 'user', telegramUserId: '7', isPro: true });
+
+  const get = await call(app, '/api/v2/alertes', { token: token42 });
+  assert.equal(get.status, 200);
+  assert.equal(get.json.actif, false);
+  assert.equal(get.json.chat_id_connu, true);
+
+  const noChat = await call(app, '/api/v2/alertes', { method: 'POST', token: token7, body: { actif: true } });
+  assert.equal(noChat.status, 409);
+
+  const on = await call(app, '/api/v2/alertes', { method: 'POST', token: token42, body: { actif: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.json.actif, true);
+
+  const persisted = JSON.parse(new MiniSettings(store).getSetting('telegram_alerts_state'));
+  assert.equal(persisted.subs['42'].actif, true);
+});
+
+test('worker webhook : secret invalide refusé, message ordinaire ignoré sans paiement', async () => {
+  const { app } = makeApp();
+  const bad = await call(app, '/api/billing/telegram-webhook', {
+    method: 'POST', body: { message: { text: 'bonjour' } }, headers: { 'x-telegram-bot-api-secret-token': 'mauvais' },
+  });
+  assert.equal(bad.status, 401);
+
+  const ok = await call(app, '/api/billing/telegram-webhook', {
+    method: 'POST',
+    body: { message: { from: { id: 42 }, chat: { id: 999 }, text: 'bonjour' } },
+    headers: { 'x-telegram-bot-api-secret-token': ENV.TELEGRAM_WEBHOOK_SECRET },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.ignored, true);
+});
+
+test('SupabaseBlobStore : charge les seules clés du magasin, ne réenvoie que le modifié', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (options.method === 'POST') return { ok: true, status: 201, json: async () => null };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [
+        { key: 'lab-meta.json', raw: '{"a":1}' },
+        { key: 'historique-meta.json', raw: '{}' },
+        { key: 'lab-observations.json', raw: '[]' },
+      ],
+    };
+  };
+  const store = new SupabaseBlobStore(
+    { SUPABASE_URL: 'https://proj.supabase.co/', SUPABASE_SECRET_KEY: 'eyJtest' },
+    fetchImpl,
+  );
+  const loaded = await store.load();
+  assert.deepEqual(loaded.loaded.sort(), ['lab-meta.json', 'lab-observations.json']);
+  assert.deepEqual(store.getJson('lab-meta.json', null), { a: 1 });
+  assert.equal(calls[0].options.headers.apikey, 'eyJtest');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer eyJtest');
+
+  store.setJson('lab-meta.json', { a: 1 });
+  const clean = await store.flush();
+  assert.deepEqual(clean.saved, []);
+
+  store.setJson('lab-meta.json', { a: 2 });
+  const dirty = await store.flush();
+  assert.deepEqual(dirty.saved, ['lab-meta.json']);
+  const post = calls.at(-1);
+  assert.equal(post.options.method, 'POST');
+  const body = JSON.parse(post.options.body);
+  assert.equal(body.key, 'lab-meta.json');
+  assert.deepEqual(body.value, { a: 2 });
+  assert.equal(body.raw, '{"a":2}');
+});
+
+test('MiniSettings : claim unique et abonnement actif/expiré', () => {
+  const store = new MemoryBlobStore({});
+  const settings = new MiniSettings(store);
+  assert.equal(settings.claimSettingOnce('k', 'v1'), true);
+  assert.equal(settings.claimSettingOnce('k', 'v2'), false);
+  assert.equal(settings.getSetting('k'), 'v1');
+
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const past = new Date(Date.now() - 86_400_000).toISOString();
+  assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: future }).active, true);
+  assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: past }).active, false);
+  assert.equal(settings.getSubscription('inconnu'), null);
+});
+
+test('worker pages légales, fichiers de découverte et 404 API', async () => {
+  const { app } = makeApp();
+  const about = await call(app, '/about');
+  assert.equal(about.status, 200);
+  assert.match(about.text, /Truevalue/);
+  assert.match(about.headers.get('content-type') || '', /text\/html/);
+
+  const llms = await call(app, '/llms.txt');
+  assert.equal(llms.status, 200);
+  assert.match(llms.text, /Truevalue/);
+
+  const unknownApi = await call(app, '/api/introuvable');
+  assert.equal(unknownApi.status, 404);
+  assert.equal(unknownApi.json.ok, false);
+
+  const unknownPage = await call(app, '/page-introuvable');
+  assert.equal(unknownPage.status, 404);
+});
+
+test('worker chargement paresseux : les routes auth ne parsent pas les observations, le Lab oui', async () => {
+  const { app, store } = makeApp();
+  assert.equal(store.parsed.has('lab-observations.json'), false);
+
+  const status = await call(app, '/api/auth/status');
+  assert.equal(status.status, 200);
+  assert.equal(store.parsed.has('lab-observations.json'), false);
+
+  const overview = await call(app, '/api/observatoire/overview');
+  assert.equal(overview.status, 200);
+  assert.equal(store.parsed.has('lab-observations.json'), true);
+});
