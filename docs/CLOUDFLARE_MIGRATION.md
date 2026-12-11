@@ -79,22 +79,31 @@ travail de la Phase 2 ci-dessous ; ne pas relever la rétention avant
 mesure en production (`wrangler tail`, erreurs « CPU time limit
 exceeded »).
 
-### Phase 2 (à déclencher dès les premiers dépassements CPU en tail)
+### Phase 2 (implémentée : Supabase reste le magasin, pas de KV)
 
-1. **Fichiers par jour** `lab-day-<date>.json` : chaque tick ne
-   sérialise que le jour touché (~0,8 Mio, ~4 ms) ; index des jours dans
-   `lab-meta.json`. Lecture de l'ancien fichier unique en repli, puis
-   migration unique.
-2. **Compteurs en méta** (`labCounts` : total, complets, vérifiés, par
-   marché…) maintenus par les ticks → `/overview` sans parser les
-   observations.
-3. **Agrégats précalculés** : accumulateurs par groupe (codes × masques,
-   marché × ligue, zones, intensités) alimentés par chaque tick ;
-   payloads `configurations`/`performance` stockés et servis en texte
-   brut (zéro calcul à la lecture), recalcul par curseur sur plusieurs
-   ticks si besoin. `patterns`/`movements` traités de même.
-4. **Matches paginés par jour** : charger les seuls jours utiles
-   (filtre date = 1 jour ; défaut récent = jours récents + compteurs).
+Le « JSON » historique est la ligne `lab-observations.json` de la table
+Supabase `app_state` (tout le dataset dans une seule valeur). La Phase 2
+le remplace progressivement, toujours dans Supabase :
+
+1. **Fichiers par jour** `lab-day-<date>.json` (même table `app_state`) :
+   chaque tick ne sérialise que le jour touché ; migration automatique
+   depuis le fichier unique au premier tick (l'ancien fichier reste en
+   place comme secours, la méta écrite en dernier fait foi).
+2. **Compteurs par jour** dans `lab-meta.json` (`dayIndex` : total,
+   complets, vérifiés/conflits, par marché, à venir/joués, évaluables,
+   ligues…) → `/overview` et les comptes de `/matches` sans parser les
+   observations. Rétention : éviction d'un jour entier par tick au plus.
+3. **Matches paresseux** : seuls les jours nécessaires à la page sont
+   chargés (défaut récent et filtres date/à-venir/passés) ; tout autre
+   filtre retombe sur le parcours complet, inchangé.
+4. **Pas encore précalculés** : `configurations`/`performance`/
+   `patterns`/`movements` assemblent toujours le dataset complet (cache
+   d'isolate, textes bruts libérés après parsing pour tenir la mémoire).
+
+Pourquoi pas Cloudflare KV : limite de 25 Mio/valeur (le blob historique
+l'aurait atteint vers ~1 600 observations), quota d'écritures gratuit
+(1 000/jour) incompatible avec un flush par tick, cohérence éventuelle
+entre l'écriture du cron et les lectures immédiates.
 
 ## Secrets et variables
 
@@ -167,13 +176,12 @@ Vérifications après bascule :
 
 ## Retour arrière
 
-Tant que la Phase 2 n'est pas déployée, le Worker écrit les **mêmes
-clés** que le serveur Render : résilier la suspension Render (paiement),
-redéployer, repointer le webhook Telegram et le bouton Mini App vers
-Render suffit — les données collectées entre-temps sont déjà là. Après
-Phase 2 (fichiers par jour), fusionner les fichiers-jours dans
-`lab-observations.json` avant le retour (script ponctuel, à écrire à ce
-moment-là).
+Le Worker écrit toujours dans la même table Supabase `app_state`.
+Retour vers le serveur Render (pré-Phase 2) : le code historique ne lit
+que `lab-observations.json`, figé depuis la migration. Avant de revenir
+en arrière, fusionner les fichiers-jours dans ce fichier unique avec
+`npm run merge:lab-days -- --apply`, puis résilier la suspension Render,
+redéployer, et repointer webhook Telegram et bouton Mini App.
 
 ## Coût
 

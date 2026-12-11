@@ -10,10 +10,70 @@ import {
   normalizeOdds,
   rankSides,
 } from '../src/observatoire.js';
+import { dayKeyOf } from './store.js';
 
 export const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
 const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
 const MAX_SNAPSHOTS_PER_SIDE = 50;
+
+export function labOutcomeFor(market, result = {}) {
+  const hs = result.homeScore;
+  const as = result.awayScore;
+  if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
+  if (market === '1x2') return hs > as ? '1' : hs < as ? '2' : 'X';
+  if (market === 'btts') return hs > 0 && as > 0 ? 'Oui' : 'Non';
+  if (market === 'half-time') {
+    const h = result.homeHt;
+    const a = result.awayHt;
+    if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
+    return h > a ? '1' : h < a ? '2' : 'X';
+  }
+  const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
+  if (line === undefined) return null;
+  return hs + as > line ? 'Over' : 'Under';
+}
+
+// Compteurs d'un jour : servent l'overview et les comptes de /matches sans
+// avoir a parser les observations. Definitions alignees sur index.js :
+// verified/conflicts/nonVerified sur toutes les observations du jour,
+// evaluable = score fini + favori 1x2 (meme si resultat en conflit).
+export function computeDayCounters(list = []) {
+  const counters = {
+    n: 0, complet: 0, incoherent: 0, verified: 0, conflicts: 0, nonVerified: 0,
+    up: 0, past: 0, evaluable: 0, hits: 0, brierSum: 0, coverage: {}, leagues: [], sources: {},
+  };
+  const leagues = new Set();
+  for (const o of list || []) {
+    counters.n += 1;
+    leagues.add(o?.league || '?');
+    const srcName = o?.source || 'flashscore';
+    counters.sources[srcName] = (counters.sources[srcName] || 0) + 1;
+    if (o?.signature?.complet) counters.complet += 1;
+    if (o?.signature?.coherent === false) counters.incoherent += 1;
+    const verdict = o?.results?.resultVerified;
+    if (verdict === true) counters.verified += 1;
+    else if (verdict === false) counters.conflicts += 1;
+    else counters.nonVerified += 1;
+    const played = Number.isFinite(o?.results?.homeScore) && Number.isFinite(o?.results?.awayScore);
+    if (played) counters.past += 1; else counters.up += 1;
+    for (const market of LAB_MARKETS) {
+      if ((o?.markets?.[market] || []).some((side) => Number.isFinite(side?.probPct))) {
+        counters.coverage[market] = (counters.coverage[market] || 0) + 1;
+      }
+    }
+    if (played) {
+      const fav = favoriteOf(o.markets?.['1x2'] || []);
+      if (fav) {
+        counters.evaluable += 1;
+        const hit = labOutcomeFor('1x2', o.results) === fav.label;
+        if (hit) counters.hits += 1;
+        counters.brierSum += (fav.probPct / 100 - (hit ? 1 : 0)) ** 2;
+      }
+    }
+  }
+  counters.leagues = [...leagues].sort((a, b) => a.localeCompare(b, 'fr'));
+  return counters;
+}
 
 export function buildLabObservation(odds, fixturesById, resultsById, options, source = 'flashscore') {
   const fixture = fixturesById.get(odds.fixtureId) || {};
@@ -162,7 +222,31 @@ function capSnapshots(snapshots) {
   return out;
 }
 
-export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365 } = {}) {
+export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365, daysMode = false, changedDay = null, dayObservations = null, dayIndexMutations = null } = {}) {
+  if (daysMode) {
+    // Mode jours : seul le jour touche est reecrit ; l'index des compteurs
+    // en meta fait foi pour l'overview et les comptes de /matches. La meta
+    // est ecrite en dernier par le flush (voir store.js).
+    const meta = { ...(labStore.meta || {}), ...metaUpdates };
+    const dayIndex = { ...(meta.dayIndex || {}) };
+    if (dayIndexMutations) {
+      for (const d of dayIndexMutations.delete || []) delete dayIndex[d];
+      for (const [d, counters] of Object.entries(dayIndexMutations.set || {})) dayIndex[d] = counters;
+    }
+    if (changedDay && dayObservations) {
+      if (dayObservations.length) {
+        dayIndex[changedDay] = computeDayCounters(dayObservations);
+        store.setJson(dayKeyOf(changedDay), dayObservations);
+      } else {
+        delete dayIndex[changedDay];
+      }
+    }
+    meta.dayIndex = dayIndex;
+    delete meta.quota;
+    store.setJson('lab-meta.json', meta);
+    labStore.meta = meta;
+    return { retained: dayObservations || [], meta };
+  }
   let retained = labStore.observations || [];
   if (Number.isFinite(retentionDays) && retentionDays > 0) {
     const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString().slice(0, 10);
@@ -196,24 +280,19 @@ function progressOf(meta) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
-async function collectOneDate({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365 }) {
-  const report = await client.collectDaily(date, { offset, limit });
-  const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
-  const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
-  const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
-  const verification = { verified: 0, conflicts: 0, unchecked: 0 };
-  const merged = [...(labStore.observations || [])];
+function mergeBuiltInto(list, built, resultData, date) {
+  const merged = [...(list || [])];
   const mergedIndex = new Map(merged.map((obs, i) => [`${obs.fixtureId}|${obs.date}`, i]));
   for (const obs of built) {
     const key = `${obs.fixtureId}|${obs.date}`;
     const idx = mergedIndex.get(key);
     if (idx !== undefined) {
-      const snapshotKey = (s) => `${s.at}|${s.phase || 'close'}|${s.market}|${s.side}`;
+      const snapshotKey = (snap) => `${snap.at}|${snap.phase || 'close'}|${snap.market}|${snap.side}`;
       const seen = new Set((merged[idx].snapshots || []).map(snapshotKey));
-      obs.snapshots = capSnapshots([...(merged[idx].snapshots || []), ...obs.snapshots.filter((s) => !seen.has(snapshotKey(s)))]);
+      obs.snapshots = capSnapshots([...(merged[idx].snapshots || []), ...obs.snapshots.filter((snap) => !seen.has(snapshotKey(snap)))]);
       for (const [market, sides] of Object.entries(obs.markets || {})) {
         for (const side of sides) {
-          const previous = (merged[idx].markets?.[market] || []).find((s) => s.label === side.label);
+          const previous = (merged[idx].markets?.[market] || []).find((sd) => sd.label === side.label);
           if (previous && Number.isFinite(previous.recordedOdds)) side.recordedOdds = previous.recordedOdds;
         }
       }
@@ -225,7 +304,12 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
       merged.push(obs);
     }
   }
-  const withResults = applyLabResultData(merged, report.resultData, date);
+  return applyLabResultData(merged, resultData, date);
+}
+
+// Progression, jours collectes et metadonnees de fin de lot : logique
+// partagee entre le mode fichier unique et le mode jours.
+function finalizeCollectMeta(labStore, report, date, labOptions) {
   const today = new Date().toISOString().slice(0, 10);
   const complete = report.complete !== false;
   const total = Number.isFinite(Number(report.total)) ? Number(report.total) : null;
@@ -240,27 +324,57 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
   const collectedDays = [...collectedDaysSet(labStore.meta)].filter((d) => !(d === date && (report.blocked || cotesIndisponibles)));
   const markedCollected = !report.blocked && complete && !cotesIndisponibles && date < today && !collectedDays.includes(date);
   if (markedCollected) { collectedDays.push(date); collectedDays.sort(); }
-  labStore.observations = withResults.observations;
-  persistLab(store, labStore, {
-    version: labOptions?.version || labStore.meta?.version,
-    lastCollect: report.blocked || cotesIndisponibles ? labStore.meta?.lastCollect || null : collectedDays.at(-1) || labStore.meta?.lastCollect || null,
-    collectedDays,
-    labProgress: progress,
-    collectedFrom: 'flashscore',
-    collectedAt: new Date().toISOString(),
-    calls: report.calls,
-    blocked: report.blocked,
-    resultVerification: verification,
-    workerTick: (Number(labStore.meta?.workerTick) || 0) + 1,
-  }, { observationsChanged: built.length > 0 || withResults.updated > 0, retentionDays });
   return {
-    date,
+    noOdds,
+    metaUpdates: {
+      version: labOptions?.version || labStore.meta?.version,
+      lastCollect: report.blocked || cotesIndisponibles ? labStore.meta?.lastCollect || null : collectedDays.at(-1) || labStore.meta?.lastCollect || null,
+      collectedDays,
+      labProgress: progress,
+      collectedFrom: 'flashscore',
+      collectedAt: new Date().toISOString(),
+      calls: report.calls,
+      blocked: report.blocked,
+      resultVerification: { verified: 0, conflicts: 0, unchecked: 0 },
+      workerTick: (Number(labStore.meta?.workerTick) || 0) + 1,
+    },
+  };
+}
+
+function applyRetentionToSlice(list, retentionDays) {
+  if (!(Number.isFinite(retentionDays) && retentionDays > 0)) return list;
+  const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString().slice(0, 10);
+  return (list || []).filter((o) => {
+    const day = String(o?.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= cutoff) return true;
+    return !Number.isFinite(o?.results?.homeScore) || !Number.isFinite(o?.results?.awayScore);
+  });
+}
+
+// Jour entier eligible a l'eviction (tous resultats connus, hors fenetre de
+// retention) : un seul par tick, amorti sur les passages.
+function pruneCandidateOf(meta, retentionDays, excludeDay) {
+  if (!(Number.isFinite(retentionDays) && retentionDays > 0)) return null;
+  const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString().slice(0, 10);
+  const idx = meta?.dayIndex || {};
+  let best = null;
+  for (const [day, counters] of Object.entries(idx)) {
+    if (day === 'unknown' || day === excludeDay) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day >= cutoff) continue;
+    if (!counters || (counters.past || 0) < (counters.n || 0)) continue;
+    if (!best || day < best) best = day;
+  }
+  return best;
+}
+
+function collectSummary(report, built, withResults, total, noOdds) {
+  return {
     evenements: report.events,
     observations: built.length,
     ignores: report.skipped,
     cotes_echouees: noOdds,
-    resultVerification: verification,
-    total: withResults.observations.length,
+    resultVerification: { verified: 0, conflicts: 0, unchecked: 0 },
+    total,
     appels: report.calls,
     matchs: report.total ?? null,
     suite: report.complete === false ? report.nextOffset : null,
@@ -271,24 +385,95 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
   };
 }
 
+async function collectOneDate({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365 }) {
+  const report = await client.collectDaily(date, { offset, limit });
+  const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
+  const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
+  const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
+  const withResults = mergeBuiltInto(labStore.observations || [], built, report.resultData, date);
+  const { metaUpdates, noOdds } = finalizeCollectMeta(labStore, report, date, labOptions);
+  labStore.observations = withResults.observations;
+  persistLab(store, labStore, metaUpdates, { observationsChanged: built.length > 0 || withResults.updated > 0, retentionDays });
+  return { date, ...collectSummary(report, built, withResults, withResults.observations.length, noOdds) };
+}
+
+// Variante jours : ne charge et ne reecrit que le fichier du jour collecte.
+async function collectOneDateDays({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365, loadDay, pruneDay = null }) {
+  const report = await client.collectDaily(date, { offset, limit });
+  const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
+  const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
+  const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
+  const dayObs = (await loadDay(date)) || [];
+  const withResults = mergeBuiltInto(dayObs, built, report.resultData, date);
+  const retained = applyRetentionToSlice(withResults.observations, retentionDays);
+  const mutations = { set: {}, delete: [] };
+  const pruneCandidate = pruneCandidateOf(labStore.meta, retentionDays, date);
+  if (pruneCandidate) {
+    if (pruneDay) await pruneDay(pruneCandidate);
+    mutations.delete.push(pruneCandidate);
+  }
+  if (retained.length === 0 && dayObs.length > 0 && pruneDay) await pruneDay(date);
+  const idxBefore = labStore.meta?.dayIndex || {};
+  let totalAll = 0;
+  for (const counters of Object.values(idxBefore)) totalAll += counters?.n || 0;
+  totalAll -= idxBefore[date]?.n || 0;
+  if (pruneCandidate) totalAll -= idxBefore[pruneCandidate]?.n || 0;
+  totalAll += retained.length;
+  const { metaUpdates, noOdds } = finalizeCollectMeta(labStore, report, date, labOptions);
+  labStore.observations = retained;
+  persistLab(store, labStore, metaUpdates, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays });
+  return { date, ...collectSummary(report, built, withResults, totalAll, noOdds) };
+}
+
 // Un passage cron = un micro-lot : soit un lot de cotes (date la plus
 // ancienne manquante, sinon aujourd'hui), soit — un tick sur cinq — le
 // rafraîchissement des scores d'une date. Budget visé (tier gratuit) :
 // ~15 subrequests externes, aucun calcul global dans l'invocation.
-export async function runCollectTick({ client, store, labStore, labOptions, batchSize = 6, windowDays = 3, retentionDays = 365, forcedDate = null }) {
+export async function runCollectTick({ client, store, labStore, labOptions, batchSize = 6, windowDays = 3, retentionDays = 365, forcedDate = null, daysMode = false, loadDay = null, pruneDay = null }) {
+  if (daysMode && typeof loadDay !== 'function') throw new Error('Mode jours sans chargeur de jour (loadDay).');
   const meta = labStore.meta || {};
   const tick = (Number(meta.workerTick) || 0) + 1;
   const nowMs = Date.now();
   const today = new Date(nowMs).toISOString().slice(0, 10);
   const window = Math.max(0, Math.min(30, Number.isFinite(Number(windowDays)) ? Math.trunc(Number(windowDays)) : 3));
+  const windowDaysSet = new Set();
+  for (let i = 0; i <= window; i++) windowDaysSet.add(new Date(nowMs - i * 86_400_000).toISOString().slice(0, 10));
 
   if (!forcedDate && tick % 5 === 0 && typeof client.collectResults === 'function') {
-    const days = new Set();
-    for (let i = 0; i <= window; i++) days.add(new Date(nowMs - i * 86_400_000).toISOString().slice(0, 10));
+    if (daysMode) {
+      const idx = meta.dayIndex || {};
+      const candidates = Object.keys(idx)
+        .filter((d) => windowDaysSet.has(d) && (idx[d]?.up || 0) > 0)
+        .sort();
+      const date = candidates[0] || today;
+      try {
+        const report = await client.collectResults(date);
+        const dayObs = (await loadDay(date)) || [];
+        const applied = applyLabResultData(dayObs, report.resultData, date);
+        const retained = applyRetentionToSlice(applied.observations, retentionDays);
+        const mutations = { set: {}, delete: [] };
+        const pruneCandidate = pruneCandidateOf(labStore.meta, retentionDays, date);
+        if (pruneCandidate) {
+          if (pruneDay) await pruneDay(pruneCandidate);
+          mutations.delete.push(pruneCandidate);
+        }
+        if (retained.length === 0 && dayObs.length > 0 && pruneDay) await pruneDay(date);
+        labStore.observations = retained;
+        persistLab(store, labStore, {
+          workerTick: tick,
+          resultUpdatedAt: new Date().toISOString(),
+          resultCalls: report.calls,
+        }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays });
+        return { kind: 'results', date, updated: applied.updated, calls: report.calls };
+      } catch (err) {
+        persistLab(store, labStore, { workerTick: tick }, { daysMode: true, retentionDays });
+        return { kind: 'results', date, error: err?.message || String(err) };
+      }
+    }
     const missing = [...new Set((labStore.observations || [])
       .filter((o) => !Number.isFinite(o.results?.homeScore) || !Number.isFinite(o.results?.awayScore))
       .map((o) => String(o.date || '').slice(0, 10))
-      .filter((d) => days.has(d)))].sort();
+      .filter((d) => windowDaysSet.has(d)))].sort();
     const date = missing.sort()[0] || today;
     try {
       const report = await client.collectResults(date);
@@ -316,8 +501,14 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
   const entry = progressOf(meta)[date];
   const offset = Number.isFinite(Number(entry?.offset)) && Number(entry.offset) > 0 ? Math.trunc(Number(entry.offset)) : 0;
   if (typeof client.blocked === 'function' && client.blocked()) {
-    persistLab(store, labStore, { workerTick: tick }, { observationsChanged: false, retentionDays });
+    persistLab(store, labStore, { workerTick: tick }, daysMode
+      ? { daysMode: true, retentionDays }
+      : { observationsChanged: false, retentionDays });
     return { kind: 'odds', date, blocked: true, observations: 0 };
+  }
+  if (daysMode) {
+    const summary = await collectOneDateDays({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays, loadDay, pruneDay });
+    return { kind: 'odds', ...summary };
   }
   const summary = await collectOneDate({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays });
   return { kind: 'odds', ...summary };

@@ -35,8 +35,8 @@ import {
 import { TelegramAlerts } from '../src/telegramAlerts.js';
 import { evaluateCollectionHealth } from '../src/collectionHealth.js';
 import { renderLegalPage } from '../site/legal.js';
-import { SupabaseBlobStore, MiniSettings } from './store.js';
-import { runCollectTick } from './collect.js';
+import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
+import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
 
 const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
 // Budget d'envois d'alertes par tick cron : avec l'hydratation (<=1), la
@@ -92,23 +92,6 @@ const zoneOfLeague = (lg) => {
   const name = String(lg || '?').trim();
   const idx = name.indexOf(':');
   return idx > 0 ? name.slice(0, idx).trim() : name;
-};
-
-const labOutcomeFor = (market, result = {}) => {
-  const hs = result.homeScore;
-  const as = result.awayScore;
-  if (!Number.isFinite(hs) || !Number.isFinite(as)) return null;
-  if (market === '1x2') return hs > as ? '1' : hs < as ? '2' : 'X';
-  if (market === 'btts') return hs > 0 && as > 0 ? 'Oui' : 'Non';
-  if (market === 'half-time') {
-    const h = result.homeHt;
-    const a = result.awayHt;
-    if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
-    return h > a ? '1' : h < a ? '2' : 'X';
-  }
-  const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
-  if (line === undefined) return null;
-  return hs + as > line ? 'Over' : 'Under';
 };
 
 const consensusFromBookmakers = (side) => {
@@ -242,10 +225,84 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
 
   async function ensureObservationsLoaded() {
     await ensureLoaded();
-    if (!obsLoaded) {
+    if (obsLoaded) return;
+    const dayIndex = labStore.meta?.dayIndex;
+    if (dayIndex && Object.keys(dayIndex).length) {
+      const days = Object.keys(dayIndex).sort();
+      await blobStore.loadDays(days);
+      const all = [];
+      for (const day of days) {
+        const arr = blobStore.getJson(dayKeyOf(day), []);
+        if (Array.isArray(arr)) all.push(...arr);
+        blobStore.dropText(dayKeyOf(day));
+      }
+      all.sort((a, b) => {
+        const da = String(a?.date || '');
+        const db = String(b?.date || '');
+        return da < db ? -1 : da > db ? 1 : 0;
+      });
+      labStore.observations = all;
+    } else {
       labStore.observations = blobStore.getJson('lab-observations.json', []);
-      obsLoaded = true;
+      blobStore.dropText('lab-observations.json');
     }
+    obsLoaded = true;
+  }
+
+  async function loadDayObs(day) {
+    const key = dayKeyOf(day);
+    if (!blobStore.parsed.has(key) && !blobStore.texts.has(key)) await blobStore.loadDays([day]);
+    return blobStore.getJson(key, []);
+  }
+
+  const dayCallbacks = () => ({
+    loadDay: (day) => loadDayObs(day),
+    pruneDay: (day) => blobStore.deleteKey(dayKeyOf(day)),
+  });
+
+  const bucketOfDay = (obs) => {
+    const d = String(obs?.date || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : 'unknown';
+  };
+
+  // Migration fichier unique -> fichiers-jours, une seule fois, declenchee
+  // par un tick (jamais par une lecture). Idempotente : la meta (ecrite en
+  // dernier par le flush) porte l'index des jours ; sans elle, on recommence.
+  async function ensureMigrated() {
+    if (labStore.meta?.dayIndex) return false;
+    const obs = labStore.observations || [];
+    if (!obs.length) return false;
+    const buckets = new Map();
+    for (const o of obs) {
+      const d = bucketOfDay(o);
+      if (!buckets.has(d)) buckets.set(d, []);
+      buckets.get(d).push(o);
+    }
+    const dayIndex = {};
+    for (const [day, list] of buckets) {
+      dayIndex[day] = computeDayCounters(list);
+      blobStore.setJson(dayKeyOf(day), list);
+    }
+    labStore.meta = { ...labStore.meta, dayIndex };
+    blobStore.setJson('lab-meta.json', labStore.meta);
+    const flushed = await blobStore.flush();
+    if (flushed.errors?.length) throw new Error(`migration jours: ${flushed.errors.map((e) => e.key).join(', ')}`);
+    console.log(`[worker] migration jours terminee : ${buckets.size} fichier(s)-jour`);
+    return true;
+  }
+
+  // Point d'entree des ticks (cron natif, /api/cron/sync, collecte manuelle).
+  async function prepareTick() {
+    await ensureLoaded();
+    if (!labStore.meta?.dayIndex) {
+      await ensureObservationsLoaded();
+      try {
+        await ensureMigrated();
+      } catch (err) {
+        console.error('[worker] migration jours impossible, mode legacy conserve :', err?.message || err);
+      }
+    }
+    return { daysMode: Boolean(labStore.meta?.dayIndex) };
   }
 
   function fingerprint() {
@@ -326,6 +383,43 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   // ---- Handlers de lecture (mêmes calculs que server.js) ----
 
   function handleOverview() {
+    const dayIndex = labStore.meta?.dayIndex;
+    if (dayIndex && Object.keys(dayIndex).length) {
+      const couverture = {};
+      for (const m of LAB_MARKETS) couverture[m] = 0;
+      const agg = {
+        observations: 0, signatures_completes: 0, profils_incoherents: 0,
+        resultats_verifies: 0, resultats_conflicts: 0, resultats_non_verifies: 0,
+        min: null, max: null,
+      };
+      for (const [day, c] of Object.entries(dayIndex)) {
+        agg.observations += c?.n || 0;
+        agg.signatures_completes += c?.complet || 0;
+        agg.profils_incoherents += c?.incoherent || 0;
+        agg.resultats_verifies += c?.verified || 0;
+        agg.resultats_conflicts += c?.conflicts || 0;
+        agg.resultats_non_verifies += c?.nonVerified || 0;
+        for (const m of LAB_MARKETS) couverture[m] += c?.coverage?.[m] || 0;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          if (!agg.min || day < agg.min) agg.min = day;
+          if (!agg.max || day > agg.max) agg.max = day;
+        }
+      }
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        source: getClient()?.status?.() || { nom: 'flashscore', active: false },
+        observations: agg.observations,
+        couverture,
+        signatures_completes: agg.signatures_completes,
+        profils_incoherents: agg.profils_incoherents,
+        resultats_verifies: agg.resultats_verifies,
+        resultats_conflicts: agg.resultats_conflicts,
+        resultats_non_verifies: agg.resultats_non_verifies,
+        periode: agg.min ? { min: agg.min, max: agg.max } : null,
+        seuils: labOptions,
+      };
+    }
     const observations = labStore.observations || [];
     const coverage = {};
     for (const key of LAB_MARKETS) coverage[key] = observations.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
@@ -586,8 +680,123 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
-  function handleMatches(q, auth) {
-    const payload = cachedLab(`matches:${q.get('tri') || ''}:${q.get('date') || 'all'}:${q.get('league') || 'all'}:${q.get('source') || 'flashscore'}:${q.get('limit') || ''}:${q.get('offset') || ''}:${q.get('signature') || ''}:${q.get('fixtureId') || ''}:${q.get('market') || ''}:${q.get('when') || ''}:${q.get('zone') || ''}`, () => {
+  function toMatchSummary(o) {
+    const r = o.results || {};
+    return {
+      fixtureId: String(o.fixtureId ?? ''),
+      date: String(o.date || '').slice(0, 10),
+      league: o.league || '?',
+      home: o.home || null,
+      away: o.away || null,
+      score: Number.isFinite(r.homeScore) && Number.isFinite(r.awayScore) ? `${r.homeScore}-${r.awayScore}` : null,
+      miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
+      verified: r.resultVerified ?? null,
+      favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
+      signature: o.signature?.code || null,
+      complet: Boolean(o.signature?.complet),
+      coherent: o.signature?.coherent !== false,
+      concordance: {
+        convergences: o.concordance?.convergences || 0,
+        neutrals: o.concordance?.neutrals || 0,
+        contradictions: o.concordance?.contradictions || 0,
+      },
+      intensity: o.intensity || null,
+      marches: LAB_MARKETS.filter((key) => (o.markets?.[key] || []).some((sd) => Number.isFinite(sd?.probPct))).length,
+      source: o.source || 'flashscore',
+      capturedAt: o.capturedAt || null,
+    };
+  }
+
+  // Chemin paresseux de /matches en mode jours : comptes depuis l'index
+  // des compteurs, page lue dans les seuls jours necessaires. Retourne
+  // null des qu'un filtre exige le parcours complet (repli automatique).
+  async function slicedMatches(q) {
+    const dayIndex = labStore.meta?.dayIndex;
+    if (!dayIndex || !Object.keys(dayIndex).length) return null;
+    if ((dayIndex.unknown?.n || 0) > 0) return null;
+    const tri = String(q.get('tri')) === 'date-asc' ? 'date-asc' : 'date-desc';
+    const dateFilter = String(q.get('date') || 'all');
+    const leagueFilter = String(q.get('league') || 'all');
+    const requestedSource = String(q.get('source') || 'observatoire');
+    const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+    const signatureFilter = String(q.get('signature') || '');
+    const fixtureFilter = String(q.get('fixtureId') || '');
+    const marketFilter = String(q.get('market') || '');
+    const whenFilter = ['up', 'past'].includes(String(q.get('when') || '')) ? String(q.get('when')) : 'all';
+    const zoneFilter = String(q.get('zone') || '').trim().toUpperCase();
+    if (leagueFilter !== 'all' || signatureFilter || fixtureFilter || marketFilter || zoneFilter) return null;
+    if (dateFilter !== 'all' && !/^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) return null;
+    const onlyFlashscore = Object.values(dayIndex).every((c) => Object.keys(c?.sources || {}).every((src) => src === 'flashscore'));
+    if (sourceFilter !== 'all' && !onlyFlashscore) return null;
+    const parsedLimit = Number.parseInt(String(q.get('limit')), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
+    const parsedOffset = Number.parseInt(String(q.get('offset')), 10);
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+    const days = (dateFilter === 'all' ? Object.keys(dayIndex) : (dayIndex[dateFilter] ? [dateFilter] : []))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    const counts = { total: 0, up: 0, past: 0, evaluable: 0, hits: 0, brierSum: 0 };
+    const leagueSet = new Set();
+    for (const d of days) {
+      const c = dayIndex[d];
+      counts.total += c?.n || 0;
+      counts.up += c?.up || 0;
+      counts.past += c?.past || 0;
+      counts.evaluable += c?.evaluable || 0;
+      counts.hits += c?.hits || 0;
+      counts.brierSum += c?.brierSum || 0;
+      for (const lg of c?.leagues || []) leagueSet.add(lg);
+    }
+    const hasScore = (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore);
+    const orderedDays = [...days].sort((a, b) => (tri === 'date-asc' ? (a < b ? -1 : 1) : (a < b ? 1 : -1)));
+    const page = [];
+    let skipped = 0;
+    for (const day of orderedDays) {
+      if (page.length >= limit) break;
+      const list = (await loadDayObs(day)) || [];
+      const inWhen = list.filter((o) => (whenFilter === 'all' ? true : (whenFilter === 'up') !== hasScore(o)));
+      inWhen.sort((a, b) => {
+        const fa = String(a.fixtureId ?? '');
+        const fb = String(b.fixtureId ?? '');
+        const cmp = fa < fb ? -1 : fa > fb ? 1 : 0;
+        return tri === 'date-asc' ? cmp : -cmp;
+      });
+      for (const o of inWhen) {
+        if (skipped < offset) { skipped += 1; continue; }
+        page.push(toMatchSummary(o));
+        if (page.length >= limit) break;
+      }
+    }
+    const dates = days
+      .filter((d) => {
+        const c = dayIndex[d];
+        return whenFilter === 'up' ? (c?.up || 0) > 0 : whenFilter === 'past' ? (c?.past || 0) > 0 : (c?.n || 0) > 0;
+      })
+      .sort()
+      .reverse();
+    return {
+      ok: true,
+      version: configurationVersion(labOptions),
+      total: whenFilter === 'up' ? counts.up : whenFilter === 'past' ? counts.past : counts.total,
+      counts: {
+        total: counts.total,
+        up: counts.up,
+        past: counts.past,
+        evaluable: counts.evaluable,
+        hits: counts.hits,
+        brier: counts.evaluable ? Math.round((counts.brierSum / counts.evaluable) * 1000) / 1000 : null,
+      },
+      dates,
+      leagues: [...leagueSet].sort((a, b) => a.localeCompare(b, 'fr')),
+      sources: ['flashscore'],
+      source: sourceFilter,
+      matchs: page,
+    };
+  }
+
+  async function handleMatches(q, auth) {
+    const sliced = await slicedMatches(q);
+    if (!sliced) await ensureObservationsLoaded();
+    const payload = sliced || cachedLab(`matches:${q.get('tri') || ''}:${q.get('date') || 'all'}:${q.get('league') || 'all'}:${q.get('source') || 'flashscore'}:${q.get('limit') || ''}:${q.get('offset') || ''}:${q.get('signature') || ''}:${q.get('fixtureId') || ''}:${q.get('market') || ''}:${q.get('when') || ''}:${q.get('zone') || ''}`, () => {
       const tri = String(q.get('tri')) === 'date-asc' ? 'date-asc' : 'date-desc';
       const dateFilter = String(q.get('date') || 'all');
       const leagueFilter = String(q.get('league') || 'all');
@@ -645,32 +854,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const dates = [...new Set(filtered.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().reverse();
       const leagues = [...new Set(filtered.map((o) => o.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr'));
       const sourceNames = [...new Set((labStore.observations || []).map((o) => o.source || 'flashscore'))].sort();
-      const matchs = sorted.slice(offset, offset + limit).map((o) => {
-        const r = o.results || {};
-        return {
-          fixtureId: String(o.fixtureId ?? ''),
-          date: String(o.date || '').slice(0, 10),
-          league: o.league || '?',
-          home: o.home || null,
-          away: o.away || null,
-          score: Number.isFinite(r.homeScore) && Number.isFinite(r.awayScore) ? `${r.homeScore}-${r.awayScore}` : null,
-          miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
-          verified: r.resultVerified ?? null,
-          favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
-          signature: o.signature?.code || null,
-          complet: Boolean(o.signature?.complet),
-          coherent: o.signature?.coherent !== false,
-          concordance: {
-            convergences: o.concordance?.convergences || 0,
-            neutrals: o.concordance?.neutrals || 0,
-            contradictions: o.concordance?.contradictions || 0,
-          },
-          intensity: o.intensity || null,
-          marches: LAB_MARKETS.filter((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s?.probPct))).length,
-          source: o.source || 'flashscore',
-          capturedAt: o.capturedAt || null,
-        };
-      });
+      const matchs = sorted.slice(offset, offset + limit).map(toMatchSummary);
       return {
         ok: true,
         version: configurationVersion(labOptions),
@@ -828,7 +1012,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   };
 
   async function handleCollectTickInternal(_ctx) {
-    await ensureObservationsLoaded();
+    const { daysMode } = await prepareTick();
     const client = getClient();
     let tick = null;
     let tickError = null;
@@ -841,11 +1025,21 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         batchSize: cfg.workerBatchSize,
         windowDays: cfg.labBackfillDays,
         retentionDays: cfg.labRetentionDays,
+        daysMode,
+        ...(daysMode ? dayCallbacks() : {}),
       });
       dataVersion += 1;
     } catch (err) {
       tickError = err;
       console.error('[worker] tick de collecte impossible:', err?.message || err);
+    }
+    // En mode jours, labStore.observations ne contient que la tranche du
+    // jour traite (suffisante pour les alertes : seules les nouveautes du
+    // jour sont eligibles). On invalide le cache plein pour les lectures.
+    const alertObservations = labStore.observations;
+    if (daysMode) {
+      obsLoaded = false;
+      labStore.observations = [];
     }
     // Santé de la collecte : mêmes déclencheurs que le serveur historique.
     try {
@@ -870,7 +1064,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     let alertes = null;
     try {
-      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
+      const labResult = await alerts.evaluateLabAndSend({ observations: alertObservations, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
       alertes = { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
       alertes = { envoyees: 0, erreur: err?.message || String(err) };
@@ -1011,7 +1205,16 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     // Les routes du Lab sont les seules à payer le parsing du fichier
     // d'observations sur un isolate froid.
     if (routePath.startsWith('/api/lab/v2/')) {
-      await ensureObservationsLoaded();
+      // En mode jours, overview (compteurs), matches (tranches par jour,
+      // repli complet gere dans le handler) et collecte manuelle (prepareTick
+      // charge le seul jour vise) ne paient pas le chargement integral.
+      const hasDayIndex = Boolean(labStore.meta?.dayIndex);
+      const skipFullLoad = hasDayIndex && (
+        routePath === '/api/lab/v2/overview'
+        || (routePath === '/api/lab/v2/matches' && method === 'GET')
+        || routePath === '/api/lab/v2/collect'
+      );
+      if (!skipFullLoad) await ensureObservationsLoaded();
     }
     if (method === 'GET' && routePath === '/api/lab/v2/overview') {
       const payload = handleOverview();
@@ -1020,7 +1223,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     if (method === 'GET' && routePath === '/api/lab/v2/configurations') return jsonRes(handleConfigurations(q));
     if (method === 'GET' && routePath === '/api/lab/v2/performance') return jsonRes(handlePerformance(q));
-    if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(handleMatches(q, auth));
+    if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth));
     if (method === 'GET' && routePath === '/api/lab/v2/patterns') return jsonRes(handlePatterns());
     if (method === 'GET' && routePath === '/api/lab/v2/movements') return jsonRes(handleMovements(q));
     if (method === 'GET' && routePath === '/api/lab/v2/convergences') return jsonRes(handleConvergences());
@@ -1036,7 +1239,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const client = getClient();
       if (!client?.enabled) return errRes(503, 'Flashscore désactivé (FLASHSCORE_ENABLED=0).');
       try {
-        const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date });
+        const { daysMode } = await prepareTick();
+        const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date, daysMode, ...(daysMode ? dayCallbacks() : {}) });
+        if (daysMode) {
+          obsLoaded = false;
+          labStore.observations = [];
+        }
         const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
         dataVersion += 1;
         return jsonRes({ ok: true, source: 'flashscore', stockage, ...summary });

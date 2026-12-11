@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { cfgFromEnv, createWorkerApp } from '../worker/index.js';
-import { runCollectTick } from '../worker/collect.js';
-import { MemoryBlobStore, MiniSettings, SupabaseBlobStore } from '../worker/store.js';
+import { computeDayCounters, runCollectTick } from '../worker/collect.js';
+import { MemoryBlobStore, MiniSettings, SupabaseBlobStore, dayKeyOf } from '../worker/store.js';
 import { signSessionToken } from '../src/auth.js';
 
 const ENV = {
@@ -268,10 +268,12 @@ test('worker cron : secret invalide refusé, secret valide exécute un micro-lot
   assert.equal(ok.json.lab.kind, 'odds');
   assert.equal(client.calls.collectDaily.length, 1);
 
-  const persisted = store.getJson('lab-observations.json', []);
-  assert.equal(persisted.length, 3);
-  assert.ok(persisted.some((o) => o.fixtureId === 'FX1'));
-  assert.equal(store.getJson('lab-meta.json', {}).workerTick >= 1, true);
+  const metaAfter = store.getJson('lab-meta.json', {});
+  assert.ok(metaAfter.dayIndex, 'index des jours cree par la migration au premier tick');
+  const allPersisted = Object.keys(metaAfter.dayIndex).flatMap((d) => store.getJson(`lab-day-${d}.json`, []));
+  assert.equal(allPersisted.length, 3);
+  assert.ok(allPersisted.some((o) => o.fixtureId === 'FX1'));
+  assert.equal(metaAfter.workerTick >= 1, true);
 });
 
 test('worker collecte manuelle : admin seul, date forcée honorée', async () => {
@@ -473,4 +475,127 @@ test('SupabaseBlobStore : le fetch global par defaut passe par le wrapper (conte
   } finally {
     globalThis.fetch = original;
   }
+});
+
+function migratedSeed() {
+  const obs = [seedObservation(0), seedObservation(1)];
+  const buckets = {};
+  for (const o of obs) {
+    const d = o.date.slice(0, 10);
+    if (!buckets[d]) buckets[d] = [];
+    buckets[d].push(o);
+  }
+  const seed = {
+    'lab-meta.json': {
+      collectedAt: new Date().toISOString(),
+      collectedDays: [dayStr(-1)],
+      workerTick: 0,
+      dayIndex: {},
+    },
+    'store-meta.json': { settings: {}, subscriptions: {}, source_heartbeats: {} },
+  };
+  for (const [d, list] of Object.entries(buckets)) {
+    seed[dayKeyOf(d)] = list;
+    seed['lab-meta.json'].dayIndex[d] = computeDayCounters(list);
+  }
+  return seed;
+}
+
+test('mode jours : overview servi par les compteurs sans parser les observations', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  const res = await call(app, '/api/observatoire/overview');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.observations, 2);
+  assert.equal(res.json.signatures_completes, 2);
+  assert.deepEqual(res.json.periode, { min: dayStr(-1), max: dayStr(0) });
+  assert.deepEqual(res.json.source, { active: true, blocked: false });
+  assert.equal(store.parsed.has(dayKeyOf(dayStr(0))), false);
+  assert.equal(store.parsed.has(dayKeyOf(dayStr(-1))), false);
+});
+
+test('mode jours : matches paresseux (compteurs + seul jour utile charge)', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  const first = await call(app, '/api/observatoire/matches?limit=1');
+  assert.equal(first.status, 200);
+  assert.equal(first.json.total, 2);
+  assert.equal(first.json.counts.total, 2);
+  assert.equal(first.json.counts.past, 1);
+  assert.equal(first.json.counts.up, 1);
+  assert.equal(first.json.matchs.length, 1);
+  assert.equal(first.json.matchs[0].date, dayStr(0));
+  assert.equal(store.parsed.has(dayKeyOf(dayStr(0))), true);
+  assert.equal(store.parsed.has(dayKeyOf(dayStr(-1))), false);
+
+  const past = await call(app, '/api/observatoire/matches?when=past&limit=10');
+  assert.equal(past.status, 200);
+  assert.equal(past.json.total, 1);
+  assert.equal(past.json.matchs[0].date, dayStr(-1));
+
+  const byLeague = await call(app, '/api/observatoire/matches?league=' + encodeURIComponent('ENGLAND: Premier League'));
+  assert.equal(byLeague.status, 200);
+  assert.equal(byLeague.json.total, 2);
+});
+
+test('mode jours : parite configurations avec le mode legacy', async () => {
+  const legacy = makeApp();
+  const migrated = makeApp({ seed: migratedSeed() });
+  const a = await call(legacy.app, '/api/observatoire/configurations?minN=1');
+  const b = await call(migrated.app, '/api/observatoire/configurations?minN=1');
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(JSON.stringify(b.json.configurations), JSON.stringify(a.json.configurations));
+  assert.equal(JSON.stringify(b.json.marges), JSON.stringify(a.json.marges));
+});
+
+test('mode jours : un tick manuel n\'ecrit que le jour touche', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  const yesterdayKey = dayKeyOf(dayStr(-1));
+  const before = store.texts.get(yesterdayKey);
+  const token = await adminToken(app);
+  const date = dayStr(-2);
+  const res = await call(app, '/api/lab/v2/collect', { method: 'POST', token, body: { date } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.date, date);
+  assert.equal(store.texts.get(yesterdayKey), before);
+  const newDay = store.getJson(dayKeyOf(date), []);
+  assert.equal(newDay.length, 1);
+  assert.equal(newDay[0].fixtureId, 'FX1');
+  const meta = store.getJson('lab-meta.json', {});
+  assert.equal(meta.dayIndex[date].n, 1);
+  const overview = await call(app, '/api/observatoire/overview');
+  assert.equal(overview.json.observations, 3);
+});
+
+test('SupabaseBlobStore jours : loadDays charge les cles, deleteKey supprime, flush met la meta en dernier', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (options.method === 'POST') return { ok: true, status: 201, json: async () => null };
+    if (options.method === 'DELETE') return { ok: true, status: 204, json: async () => null };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [{ key: 'lab-day-2026-12-09.json', raw: '[]' }],
+    };
+  };
+  const store = new SupabaseBlobStore(
+    { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'eyJtest' },
+    fetchImpl,
+  );
+  const loaded = await store.loadDays(['2026-12-09']);
+  assert.deepEqual(loaded.loaded, ['lab-day-2026-12-09.json']);
+  assert.equal(calls[0].url.includes('lab-day-2026-12-09.json'), true);
+
+  store.setJson('lab-observations.json', []);
+  store.setJson('lab-day-2026-12-10.json', []);
+  store.setJson('lab-meta.json', { workerTick: 1 });
+  const flushed = await store.flush();
+  assert.equal(flushed.saved.at(-1), 'lab-meta.json');
+  assert.deepEqual(new Set(flushed.saved), new Set(['lab-observations.json', 'lab-day-2026-12-10.json', 'lab-meta.json']));
+
+  const del = await store.deleteKey('lab-day-2026-12-09.json');
+  assert.equal(del.deleted, true);
+  assert.equal(store.texts.has('lab-day-2026-12-09.json'), false);
+  const deleteCall = calls.find((c) => c.options.method === 'DELETE');
+  assert.ok(deleteCall.url.includes('key=eq.lab-day-2026-12-09.json'));
 });

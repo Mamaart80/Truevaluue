@@ -7,6 +7,11 @@ import { createHash } from 'node:crypto';
 
 export const STORE_FILES = ['lab-observations.json', 'lab-meta.json', 'store-meta.json'];
 
+// Cles par jour (Phase 2) : meme table app_state, un fichier par date de
+// match. L'ecriture d'un tick ne touche que le jour collecte, au lieu de
+// reecrire le dataset complet a chaque passage.
+export const dayKeyOf = (day) => `lab-day-${day}.json`;
+
 // Empreinte native (SHA-256) : beaucoup plus rapide qu'une boucle JS sur
 // des megabiets de JSON — le CPU est la ressource rare du tier gratuit.
 const digestOf = (text) =>
@@ -73,6 +78,57 @@ export class SupabaseBlobStore {
     return this.loaded;
   }
 
+  // Charge les textes des fichiers-jours manquants (une requete par lot de
+  // 50 cles). Aucun parsing ici : getJson parse a la demande, par jour.
+  async loadDays(days) {
+    if (!this.enabled) return { loaded: [] };
+    const wanted = [...new Set((days || []).map((d) => dayKeyOf(d)))].filter((k) => !this.texts.has(k));
+    const loaded = [];
+    for (let i = 0; i < wanted.length; i += 50) {
+      const batch = wanted.slice(i, i + 50);
+      const keys = batch.map((k) => encodeURIComponent(k)).join(',');
+      const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${keys})`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`Supabase hydrate jours: HTTP ${res.status}`);
+      const rows = await res.json();
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (typeof row.raw !== 'string' || this.texts.has(row.key)) continue;
+        this.texts.set(row.key, row.raw);
+        this.synced.set(row.key, digestOf(row.raw));
+        loaded.push(row.key);
+      }
+    }
+    return { loaded };
+  }
+
+  // Libere le texte brut d'un fichier deja parse (memoire d'isolate) : la
+  // valeur parsee reste en cache et setJson recreera le texte au flush.
+  dropText(file) {
+    this.texts.delete(file);
+  }
+
+  async deleteKey(file) {
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    this.synced.delete(file);
+    this.dirty.delete(file);
+    if (!this.enabled) return { deleted: true };
+    try {
+      const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?key=eq.${encodeURIComponent(file)}`, {
+        method: 'DELETE',
+        headers: this.headers(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`Supabase delete ${file}: HTTP ${res.status}`);
+      return { deleted: true };
+    } catch (err) {
+      this.lastError = err;
+      return { deleted: false, error: err?.message || String(err) };
+    }
+  }
+
   getJson(file, fallback) {
     if (this.parsed.has(file)) return this.parsed.get(file);
     const text = this.texts.get(file);
@@ -99,8 +155,16 @@ export class SupabaseBlobStore {
     const skipped = [];
     const errors = [];
     if (!this.enabled) return { saved, skipped, reason: 'supabase non configuré' };
-    for (const file of STORE_FILES) {
-      if (!this.dirty.has(file)) { skipped.push(file); continue; }
+    for (const file of STORE_FILES) if (!this.dirty.has(file)) skipped.push(file);
+    // Ordre d'ecriture : les donnees d'abord, la meta en dernier (elle
+    // pointe sur les fichiers-jours : un crash avant elle laisse un etat
+    // coherent, la migration/le tick suivant reecriront les memes cles).
+    const ordered = [
+      ...STORE_FILES.filter((f) => this.dirty.has(f) && f !== 'lab-meta.json'),
+      ...[...this.dirty].filter((f) => !STORE_FILES.includes(f)),
+      ...(this.dirty.has('lab-meta.json') ? ['lab-meta.json'] : []),
+    ];
+    for (const file of ordered) {
       const text = this.texts.get(file);
       // Corps construit par concatenation : `text` est deja la forme
       // serialisee de la valeur, inutile de re-parser puis re-serialiser
@@ -136,6 +200,16 @@ export class MemoryBlobStore {
   }
 
   async load() { return { loaded: [...this.texts.keys()] }; }
+  async loadDays(days) {
+    return { loaded: (days || []).map((d) => dayKeyOf(d)).filter((k) => this.texts.has(k)) };
+  }
+  dropText(file) { this.texts.delete(file); }
+  async deleteKey(file) {
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    this.dirty.delete(file);
+    return { deleted: true };
+  }
   getJson(file, fallback) {
     if (this.parsed.has(file)) return this.parsed.get(file);
     const text = this.texts.get(file);
