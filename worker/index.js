@@ -1135,7 +1135,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const hit = await cacheApi.match(key);
       if (hit) return hit;
     } catch { /* cache indisponible : calcul direct */ }
-    const res = jsonRes(build(), 200, { 'Cache-Control': 'private, no-store, s-maxage=60' });
+    const res = jsonRes(build(), 200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
     const storing = cacheApi.put(key, res.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(storing);
     else await storing;
