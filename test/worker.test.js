@@ -626,3 +626,26 @@ test('SupabaseBlobStore : avec dayIndex, le legacy n\'est jamais telecharge', as
   assert.equal(store.getJson('lab-observations.json', null), null);
   assert.deepEqual(store.getJson('lab-meta.json', null).dayIndex, { '2026-12-09': { n: 3 } });
 });
+
+test('robustesse : un premier chargement en echec est retente avec succes', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  let attempts = 0;
+  const originalLoadDays = store.loadDays.bind(store);
+  store.loadDays = async (days) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('stall reseau simule');
+    return originalLoadDays(days);
+  };
+  const res = await call(app, '/api/observatoire/configurations?minN=1');
+  assert.equal(res.status, 200);
+  assert.equal(attempts, 2);
+});
+
+test('robustesse : double echec de chargement -> 503 propre, pas d\'exception', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  store.loadDays = async () => { throw new Error('Supabase injoignable simule'); };
+  const res = await call(app, '/api/observatoire/configurations?minN=1');
+  assert.equal(res.status, 503);
+  assert.equal(res.json.ok, false);
+  assert.match(res.json.error, /Stockage/);
+});

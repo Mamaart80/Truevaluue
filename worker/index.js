@@ -249,6 +249,18 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     obsLoaded = true;
   }
 
+  // Un stall reseau Supabase (fetch abort a 15 s) ne doit pas tuer la
+  // requete : un second essai, les cles deja chargees etant conservees.
+  async function ensureObservationsWithRetry() {
+    try {
+      await ensureObservationsLoaded();
+    } catch (err) {
+      console.warn('[worker] chargement observations en echec, nouvel essai :', err?.message || err);
+      obsLoaded = false;
+      await ensureObservationsLoaded();
+    }
+  }
+
   async function loadDayObs(day) {
     const key = dayKeyOf(day);
     if (!blobStore.parsed.has(key) && !blobStore.texts.has(key)) await blobStore.loadDays([day]);
@@ -295,7 +307,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   async function prepareTick() {
     await ensureLoaded();
     if (!labStore.meta?.dayIndex) {
-      await ensureObservationsLoaded();
+      await ensureObservationsWithRetry();
       try {
         await ensureMigrated();
       } catch (err) {
@@ -1214,7 +1226,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         || (routePath === '/api/lab/v2/matches' && method === 'GET')
         || routePath === '/api/lab/v2/collect'
       );
-      if (!skipFullLoad) await ensureObservationsLoaded();
+      if (!skipFullLoad) {
+        try {
+          await ensureObservationsWithRetry();
+        } catch (err) {
+          console.error('[worker] chargement observations impossible apres essai :', err?.message || err);
+          return errRes(503, 'Stockage temporairement indisponible.');
+        }
+      }
     }
     if (method === 'GET' && routePath === '/api/lab/v2/overview') {
       const payload = handleOverview();
@@ -1473,12 +1492,23 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       console.error('[worker] hydratation cron impossible:', err?.message || err);
       return { error: err?.message || String(err) };
     }
-    const result = await handleCollectTickInternal(ctx);
-    console.log('[worker] tick terminé:', JSON.stringify({ kind: result.tick?.kind, date: result.tick?.date, alertes: result.alertes?.envoyees, stockage: result.stockage?.saved }));
-    return result;
+    try {
+      const result = await handleCollectTickInternal(ctx);
+      console.log('[worker] tick terminé:', JSON.stringify({ kind: result.tick?.kind, date: result.tick?.date, alertes: result.alertes?.envoyees, stockage: result.stockage?.saved }));
+      return result;
+    } catch (err) {
+      console.error('[worker] tick cron impossible:', err?.message || err);
+      return { error: err?.message || String(err) };
+    }
   }
 
-  return { fetch: fetchHandler, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg } };
+  // Filet global : toute exception non geree devient un JSON propre
+  // (l'UI peut l'afficher/reessayer) plutot qu'une page d'erreur edge.
+  const safeFetch = (request, ctx) => fetchHandler(request, ctx).catch((err) => {
+    console.error('[worker] erreur non geree:', err?.message || err);
+    return errRes(500, 'Erreur interne du serveur.');
+  });
+  return { fetch: safeFetch, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg } };
 }
 
 let defaultApp = null;

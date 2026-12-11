@@ -29,6 +29,17 @@ function setAdminToken(token) {
   }
 }
 
+// Un GET sur erreur reseau ou 5xx est retente une fois : sur isolate
+// froid, un incident transitoire ne doit pas vider l'ecran.
+async function fetchRetryGet(url, init) {
+  const isGet = !init?.method || init.method === 'GET';
+  let res = await fetch(url, init);
+  if (isGet && res.status >= 500) {
+    res = await fetch(url, init);
+  }
+  return res;
+}
+
 // Appels authentifiés avec le token admin (séparé du token Telegram,
 // qui porte l'identité utilisateur pour les alertes).
 async function fetchAdminJson(path, options = {}) {
@@ -37,7 +48,7 @@ async function fetchAdminJson(path, options = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
-    res = await fetch(path, { ...options, headers });
+    res = await fetchRetryGet(path, { ...options, headers });
   } catch {
     throw new Error('Erreur réseau : vérifiez votre connexion puis réessayez.');
   }
@@ -68,7 +79,7 @@ async function fetchJson(base, path, options = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
-    res = await fetch(`${base}${path}`, { ...options, headers });
+    res = await fetchRetryGet(`${base}${path}`, { ...options, headers });
   } catch {
     throw new Error('Erreur réseau : vérifiez votre connexion puis réessayez.');
   }

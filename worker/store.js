@@ -49,7 +49,7 @@ export class SupabaseBlobStore {
         const encoded = keys.map((k) => encodeURIComponent(k)).join(',');
         const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${encoded})`, {
           headers: this.headers(),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(15_000),
         });
         if (!res.ok) throw new Error(`Supabase hydrate: HTTP ${res.status}`);
         return res.json();
@@ -102,7 +102,7 @@ export class SupabaseBlobStore {
       const keys = batch.map((k) => encodeURIComponent(k)).join(',');
       const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${keys})`, {
         headers: this.headers(),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) throw new Error(`Supabase hydrate jours: HTTP ${res.status}`);
       const rows = await res.json();
