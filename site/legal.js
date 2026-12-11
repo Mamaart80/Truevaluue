@@ -3,7 +3,7 @@
 // balises méta, Open Graph, Twitter et favicon que la page d'accueil.
 export const LEGAL_PAGES = ['about', 'contact', 'privacy', 'terms'];
 
-const DEFAULT_BASE_URL = 'https://truevalue-zsw1.onrender.com';
+const DEFAULT_BASE_URL = 'https://truevalue.ratdepromo80.workers.dev';
 
 // Seule la base d'URL est dynamique : elle est échappée avant interpolation.
 function escapeHtml(value) {

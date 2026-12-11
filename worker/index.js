@@ -43,7 +43,7 @@ const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2
 // collecte (<=~16) et le flush (<=3), 25 tentatives gardent le tick sous
 // la limite de 50 subrequests/invocation du tier gratuit.
 const ALERT_MAX_ATTEMPTS_PER_TICK = 25;
-const PUBLIC_BASE_URL = 'https://truevalue-zsw1.onrender.com';
+const PUBLIC_BASE_URL = 'https://truevalue.ratdepromo80.workers.dev';
 const CSP_HTML = "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
 
 export function cfgFromEnv(env = {}) {
@@ -510,14 +510,30 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
         }, 0) / recentEvaluable.length) * 1000) / 1000
       : null;
+    // par_ligue_marche est le poste le plus lourd (ligues x marches par
+    // groupe) : pour les 97 marges, son calcul a froid depassait les
+    // limites de ressources du Worker (Error 1102) et gonflait le payload
+    // (~7,8 Mo sur ~10,4 Mo). Les marges ne le servent pas : le client
+    // degrade deja en « detail indisponible » (views cfglg). Les
+    // configurations completes gardent le detail, ROI allege aux champs
+    // lus par le client (staked/profitUnits/roiPct) : l'avertissement
+    // complet est repete une seule fois au niveau performance.
     const parLigueMarche = {};
-    for (const lg of new Set(items.map((o) => o.league || '?'))) {
-      parLigueMarche[lg] = {};
-      for (const key of LAB_MARKETS) {
-        const rows = records.filter((r) => r.league === lg && r.market === key);
-        if (!rows.length) continue;
-        const mm = marketMetrics(rows, { ...labOptions, priorRate });
-        parLigueMarche[lg][key] = { n: mm.n, taux: mm.taux, brier: mm.brier, roi_indicatif: simulatedRoi(rows, labOptions) };
+    if (!extra.marginal) {
+      for (const lg of new Set(items.map((o) => o.league || '?'))) {
+        parLigueMarche[lg] = {};
+        for (const key of LAB_MARKETS) {
+          const rows = records.filter((r) => r.league === lg && r.market === key);
+          if (!rows.length) continue;
+          const mm = marketMetrics(rows, { ...labOptions, priorRate });
+          const roi = simulatedRoi(rows, labOptions);
+          parLigueMarche[lg][key] = {
+            n: mm.n,
+            taux: mm.taux,
+            brier: mm.brier,
+            roi_indicatif: { staked: roi.staked, profitUnits: roi.profitUnits, roiPct: roi.roiPct },
+          };
+        }
       }
     }
     const intensites = {};
@@ -536,8 +552,11 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const lgBrier = lgFav.length
         ? Math.round((lgFav.reduce((sum, x) => sum + (x.fav.probPct / 100 - (labOutcomeFor('1x2', x.o.results) === x.fav.label ? 1 : 0)) ** 2, 0) / lgFav.length) * 1000) / 1000
         : null;
+      const roiLg = simulatedRoi(labRecords(leagueItems), labOptions);
       roiParLigue[lg] = {
-        ...simulatedRoi(labRecords(leagueItems), labOptions),
+        staked: roiLg.staked,
+        profitUnits: roiLg.profitUnits,
+        roiPct: roiLg.roiPct,
         n: leagueItems.length,
         evaluable: lgFav.length,
         hits: lgHits,
@@ -1170,7 +1189,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     } catch { /* cache indisponible : calcul direct */ }
     const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance');
     const payload = heavy ? await serializedAnalytics(build) : build();
-    const res = jsonRes(payload, 200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
+    // Lectures lourdes : 300 s en edge pour ne recalculer a froid qu'une
+    // fois par colo toutes les 5 minutes (60 s multipliait les 1102).
+    const ttl = heavy ? 300 : 60;
+    const res = jsonRes(payload, 200, { 'Cache-Control': `public, max-age=${ttl}, s-maxage=${ttl}` });
     const storing = cacheApi.put(key, res.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(storing);
     else await storing;

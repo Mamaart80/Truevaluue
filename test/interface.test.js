@@ -103,7 +103,7 @@ test('Mini App : en-têtes privés, pages légales et fichiers de découverte', 
     assert.match(csp, /script-src 'self' https:\/\/telegram\.org/, 'SDK Telegram doit rester chargeable');
     assert.match(html, /<link rel="stylesheet" href="\/style\.css\?v=[^"]*">/, 'CSS synchrone : pas d’attribut onload bloqué par la CSP');
     assert.ok(!html.includes('onload='), 'aucun gestionnaire inline (bloqué par script-src)');
-    assert.match(html, /<link rel="canonical" href="https:\/\/truevalue-zsw1\.onrender\.com\/"/);
+    assert.match(html, /<link rel="canonical" href="https:\/\/truevalue\.ratdepromo80\.workers\.dev\/"/);
     assert.match(html, /rel="icon"/);
     assert.match(html, /href="\/about"/);
     assert.match(html, /href="\/contact"/);
@@ -116,7 +116,7 @@ test('Mini App : en-têtes privés, pages légales et fichiers de découverte', 
       assert.ok(body.includes('<!doctype html>'));
       assert.ok(body.includes('18+'));
       assert.ok(!/Betfair|Polymarket/.test(body), `${slug} mentionne encore les anciennes sources`);
-      assert.match(body, /<link rel="canonical" href="https:\/\/truevalue-zsw1\.onrender\.com\//);
+      assert.match(body, /<link rel="canonical" href="https:\/\/truevalue\.ratdepromo80\.workers\.dev\//);
     }
 
     const contact = await fetch(`${base}/contact`).then((r) => r.text());

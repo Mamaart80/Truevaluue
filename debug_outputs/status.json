@@ -1,0 +1,29 @@
+{
+  "symptom": "Données de production qui ne s'affichent pas",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md",
+  "likely_cause_category": "Worker resource limits (Error 1102) on cold isolate for /api/observatoire/configurations (10.4 MB payload, par_ligue_marche computed for 97 marges); secondary: stale Render canonical URL (service suspended by billing)",
+  "evidence": [
+    "GET https://truevalue-zsw1.onrender.com/api/health -> 503 Service Suspended (Render API: suspended=billing)",
+    "GET https://truevalue.ratdepromo80.workers.dev/api/ready -> 200 {storage: supabase, persistence: ok}",
+    "GET /api/observatoire/overview -> 200, 689 observations, period to 2026-12-11",
+    "Cache-busted GET /api/observatoire/configurations x3 cold -> 503 Error 1102 x2 then 200 (10,602,595 bytes transferred with gzip); then edge HIT",
+    "Payload breakdown: marges.par_ligue_marche = 7,808,041 of 10,445,917 decoded bytes",
+    "Playwright prod homepage (warm) renders data; frontend catch->null empties sections when configurations fails twice (single retry)"
+  ],
+  "approval": "User explicitly asked to fix ('regle le probleme') with secrets in .env; user confirmed production is on Cloudflare",
+  "status": "fixed-and-deployed",
+  "fix": [
+    "buildStats (worker/index.js + server.js): no par_ligue_marche for marges; nested roi_indicatif lightened {staked, profitUnits, roiPct}",
+    "Edge cache TTL for heavy analytics reads: s-maxage 60 -> 300 (worker edgeCachedJson)",
+    "Client fetchRetryGet: up to 3 attempts on GET 5xx with backoff (site/modules/api.js)",
+    "Canonical/public URL default: onrender (suspended) -> workers.dev (site/index.html, worker/index.js, src/config.js, server.js, site/legal.js)"
+  ],
+  "verification": {
+    "tests": "npm run build OK, npm run lint OK, npm test 159/159 pass",
+    "deploy": "wrangler deploy -> Version ad399ad6-43e7-4121-839b-819ab876744c",
+    "prod_configurations": "decoded 10,445,917 -> 1,505,783 bytes; first cold attempt HTTP 200 (1.62 s), s-maxage=300, no 1102 in 6 attempts",
+    "browser": "Playwright prod homepage: content in 3.7 s, 689 observations + meilleure configuration + motifs displayed, no 5xx/pageerror",
+    "not_done": "No git commit/push (per AGENTS.md without explicit request); code changes are local in working tree"
+  }
+}

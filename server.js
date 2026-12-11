@@ -53,7 +53,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // Mini App Telegram : pas d'indexation, et URL publique stable pour les
 // balises canoniques/OG et les fichiers de découverte. Surchargeable via
 // PUBLIC_BASE_URL (dashboard Render) si le domaine change.
-const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || 'https://truevalue-zsw1.onrender.com').replace(/\/+$/, '');
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || 'https://truevalue.ratdepromo80.workers.dev').replace(/\/+$/, '');
 
 function readJsonFile(file, fallback) {
   let raw;
@@ -1603,14 +1603,25 @@ export function createApp(sourcesOrCfg = null) {
         const sixMarches = items.filter((o) =>
           LAB_MARKETS.every((key) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct)))
         ).length;
+        // Meme allege que le Worker (voir worker/index.js) : pas de
+        // par_ligue_marche pour les marges, ROI imbrique limite aux
+        // champs lus par le client.
         const parLigueMarche = {};
-        for (const lg of new Set(items.map((o) => o.league || '?'))) {
-          parLigueMarche[lg] = {};
-          for (const key of LAB_MARKETS) {
-            const rows = records.filter((r) => r.league === lg && r.market === key);
-            if (!rows.length) continue;
-            const mm = marketMetrics(rows, { ...labOptions, priorRate });
-            parLigueMarche[lg][key] = { n: mm.n, taux: mm.taux, brier: mm.brier, roi_indicatif: simulatedRoi(rows, labOptions) };
+        if (!extra.marginal) {
+          for (const lg of new Set(items.map((o) => o.league || '?'))) {
+            parLigueMarche[lg] = {};
+            for (const key of LAB_MARKETS) {
+              const rows = records.filter((r) => r.league === lg && r.market === key);
+              if (!rows.length) continue;
+              const mm = marketMetrics(rows, { ...labOptions, priorRate });
+              const roi = simulatedRoi(rows, labOptions);
+              parLigueMarche[lg][key] = {
+                n: mm.n,
+                taux: mm.taux,
+                brier: mm.brier,
+                roi_indicatif: { staked: roi.staked, profitUnits: roi.profitUnits, roiPct: roi.roiPct },
+              };
+            }
           }
         }
         const intensites = {};
@@ -1633,8 +1644,11 @@ export function createApp(sourcesOrCfg = null) {
           const lgBrier = lgFav.length
             ? Math.round((lgFav.reduce((sum, x) => sum + (x.fav.probPct / 100 - (labOutcomeFor('1x2', x.o.results) === x.fav.label ? 1 : 0)) ** 2, 0) / lgFav.length) * 1000) / 1000
             : null;
+          const roiLg = simulatedRoi(labRecords(leagueItems), labOptions);
           roiParLigue[lg] = {
-            ...simulatedRoi(labRecords(leagueItems), labOptions),
+            staked: roiLg.staked,
+            profitUnits: roiLg.profitUnits,
+            roiPct: roiLg.roiPct,
             n: leagueItems.length,
             evaluable: lgFav.length,
             hits: lgHits,

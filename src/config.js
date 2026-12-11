@@ -112,8 +112,9 @@ export function loadConfig() {
   // du fichier. 0 = aucune purge. Les observations sans score sont toujours
   // conservées (leur clôture reste à récupérer).
   labRetentionDays: envInt('LAB_RETENTION_DAYS', 365),
-  // URL publique stable (canoniques, OG, security.txt). Surchargeable si le
-  // domaine Render change.
-  publicBaseUrl: (env('PUBLIC_BASE_URL') || 'https://truevalue-zsw1.onrender.com').replace(/\/+$/, ''),
+  // URL publique stable (canoniques, OG, security.txt). Production =
+  // Worker Cloudflare ; l'URL Render historique est suspendue (billing).
+  // Surchargeable via PUBLIC_BASE_URL.
+  publicBaseUrl: (env('PUBLIC_BASE_URL') || 'https://truevalue.ratdepromo80.workers.dev').replace(/\/+$/, ''),
   };
 }

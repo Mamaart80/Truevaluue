@@ -912,6 +912,16 @@ test('Lab v2 : marges de configurations (1/2/3 blocs), source par défaut et mot
     });
     assert.ok(cfg.body.configurations[0].par_ligue_marche['Ligue A']['1x2'].roi_indicatif);
     assert.equal(cfg.body.configurations[0].par_ligue_marche['Ligue A']['1x2'].taux, 100);
+    // ROI imbriques alleages : seuls les champs lus par le client
+    // (staked/profitUnits/roiPct), pas l'avertissement repete partout.
+    const roiLigueMarche = cfg.body.configurations[0].par_ligue_marche['Ligue A']['1x2'].roi_indicatif;
+    assert.equal(roiLigueMarche.avertissement, undefined);
+    assert.ok('roiPct' in roiLigueMarche && 'staked' in roiLigueMarche);
+    const roiLigue = cfg.body.configurations[0].roi_par_ligue['Ligue A'];
+    assert.equal(roiLigue.avertissement, undefined);
+    assert.ok('roiPct' in roiLigue && 'staked' in roiLigue);
+    // Marges : detail ligue x marche non calcule (payload Worker a froid).
+    assert.ok(cfg.body.marges.every((m) => Object.keys(m.par_ligue_marche).length === 0));
     assert.deepEqual(cfg.body.configurations[0].intensites, { forte: { n: 2, hits: 2, taux: 100 } });
     assert.ok(Array.isArray(cfg.body.marges));
     const byMask = (mask) => cfg.body.marges.filter((m) => m.mask === mask);

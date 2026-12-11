@@ -29,12 +29,15 @@ function setAdminToken(token) {
   }
 }
 
-// Un GET sur erreur reseau ou 5xx est retente une fois : sur isolate
-// froid, un incident transitoire ne doit pas vider l'ecran.
+// Un GET en 5xx est retente jusqu'a 3 fois avec un court delai : sur
+// isolate froid, le 1er calcul peut depasser les limites du Worker
+// (1102) le temps que l'isolate charge les observations ; la retentative
+// suivante sert alors le resultat chaud au lieu de vider l'ecran.
 async function fetchRetryGet(url, init) {
   const isGet = !init?.method || init.method === 'GET';
   let res = await fetch(url, init);
-  if (isGet && res.status >= 500) {
+  for (let attempt = 1; isGet && res.status >= 500 && attempt <= 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
     res = await fetch(url, init);
   }
   return res;
