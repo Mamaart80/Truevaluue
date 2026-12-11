@@ -225,14 +225,17 @@ export async function loadMatchesPage(params = {}, fetcher = api.matches) {
 export async function loadObservatoire(force = false) {
   if (!force && state.data) return state.data;
   if (force) clearMatchesPages();
+  // Chaque source est independante : une defaillance transitoire (isolate
+  // froid, 5xx) degrade son bloc au lieu de vider tout l'ecran.
+  const emptyPage = { matchs: [], total: 0, counts: null, leagues: [], dates: [], params: {} };
   const [cfgRes, perfRes, matchRes, overview, patterns, upPage, pastPage] = await Promise.all([
-    api.configurations({ minN: 1 }),
-    api.performance({}),
-    api.matches({ limit: 500, source: 'observatoire' }),
+    api.configurations({ minN: 1 }).catch(() => null),
+    api.performance({}).catch(() => null),
+    api.matches({ limit: 500, source: 'observatoire' }).catch(() => null),
     api.overview().catch(() => null),
     api.patterns().catch(() => null),
-    loadMatchesPage({ when: 'up', tri: 'date-asc', limit: 5 }),
-    loadMatchesPage({ when: 'past', tri: 'date-desc', limit: 5 }),
+    loadMatchesPage({ when: 'up', tri: 'date-asc', limit: 5 }).catch(() => emptyPage),
+    loadMatchesPage({ when: 'past', tri: 'date-desc', limit: 5 }).catch(() => emptyPage),
   ]);
 
   const matches = (Array.isArray(matchRes?.matchs) ? matchRes.matchs : []).map(normalizeMatch);

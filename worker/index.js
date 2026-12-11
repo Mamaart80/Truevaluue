@@ -338,6 +338,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     return `${labStore.observations.length}:${labStore.meta?.collectedAt || ''}:${dataVersion}`;
   }
   function cachedLab(key, build) {
+    // Les gros payloads (configurations : ~10 Mo de corps, graphe bien plus
+    // lourd en heap) ne sont pas retenus dans l'isolate : plusieurs variantes
+    // consommaient tout le heap (28 Mio pour la premiere) et provoquaient
+    // des depassements de ressources intermittents. Le cache edge de 60 s
+    // couvre ces lectures ; les petits payloads gardent le cache isolate.
+    if (key.startsWith('configurations:') || key.startsWith('performance:')) return build();
     const ck = `${fingerprint()}:${key}`;
     if (responseCache.has(ck)) return responseCache.get(ck);
     const value = build();
