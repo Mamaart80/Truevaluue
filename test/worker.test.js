@@ -661,3 +661,50 @@ test('cache : les orthographes equivalentes de configurations servent le meme pa
   assert.equal(JSON.stringify(b.json), JSON.stringify(a.json));
   assert.equal(JSON.stringify(c.json), JSON.stringify(a.json));
 });
+
+test('concurrence : assemblage unique partage entre requetes simultanees', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  let calls = 0;
+  const original = store.loadDays.bind(store);
+  store.loadDays = async (days) => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 30));
+    return original(days);
+  };
+  const results = await Promise.all([
+    call(app, '/api/observatoire/configurations?minN=1'),
+    call(app, '/api/observatoire/configurations?source=flashscore'),
+    call(app, '/api/observatoire/configurations'),
+    call(app, '/api/observatoire/performance'),
+    call(app, '/api/observatoire/patterns'),
+  ]);
+  assert.ok(results.every((r) => r.status === 200), results.map((r) => r.status).join(','));
+  assert.equal(calls, 1);
+});
+
+test('concurrence : meme jour charge une seule fois pour des matches simultanes', async () => {
+  const { app, store } = makeApp({ seed: migratedSeed() });
+  // Force le chemin loadDays : sans les textes, chaque requete doit charger le jour.
+  const savedTexts = new Map(store.texts);
+  store.dropText(dayKeyOf(dayStr(0)));
+  store.dropText(dayKeyOf(dayStr(-1)));
+  const seen = [];
+  store.loadDays = async (days) => {
+    seen.push([...days]);
+    await new Promise((r) => setTimeout(r, 20));
+    // Simule le retour des lignes Supabase : les textes reviennent.
+    for (const d of days) {
+      const k = dayKeyOf(d);
+      if (savedTexts.has(k)) store.texts.set(k, savedTexts.get(k));
+    }
+    return { loaded: days.map((d) => dayKeyOf(d)) };
+  };
+  const results = await Promise.all([
+    call(app, '/api/observatoire/matches?when=up&limit=5'),
+    call(app, '/api/observatoire/matches?when=up&limit=5&tri=date-asc'),
+    call(app, '/api/observatoire/matches?when=up&limit=2&offset=1'),
+  ]);
+  assert.ok(results.every((r) => r.status === 200), results.map((r) => r.status).join(','));
+  const todayCalls = seen.filter((days) => days.includes(dayStr(0)));
+  assert.equal(todayCalls.length, 1);
+});

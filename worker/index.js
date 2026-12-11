@@ -200,6 +200,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   const labStore = { observations: [], meta: {} };
   let loaded = false;
   let obsLoaded = false;
+  let obsLoadPromise = null;
+  const dayLoadPromises = new Map();
   let loadPromise = null;
   let dataVersion = 0;
   const responseCache = new Map();
@@ -226,27 +228,35 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   async function ensureObservationsLoaded() {
     await ensureLoaded();
     if (obsLoaded) return;
-    const dayIndex = labStore.meta?.dayIndex;
-    if (dayIndex && Object.keys(dayIndex).length) {
-      const days = Object.keys(dayIndex).sort();
-      await blobStore.loadDays(days);
-      const all = [];
-      for (const day of days) {
-        const arr = blobStore.getJson(dayKeyOf(day), []);
-        if (Array.isArray(arr)) all.push(...arr);
-        blobStore.dropText(dayKeyOf(day));
-      }
-      all.sort((a, b) => {
-        const da = String(a?.date || '');
-        const db = String(b?.date || '');
-        return da < db ? -1 : da > db ? 1 : 0;
-      });
-      labStore.observations = all;
-    } else {
-      labStore.observations = blobStore.getJson('lab-observations.json', []);
-      blobStore.dropText('lab-observations.json');
+    // Deduplication des assemblages concurrents : les requetes simultanees
+    // de l'UI partagent la meme promesse au lieu de parser les fichiers-
+    // jours en parallele dans le meme isolate (pic memoire/CPU -> 500).
+    if (!obsLoadPromise) {
+      obsLoadPromise = (async () => {
+        const dayIndex = labStore.meta?.dayIndex;
+        if (dayIndex && Object.keys(dayIndex).length) {
+          const days = Object.keys(dayIndex).sort();
+          await blobStore.loadDays(days);
+          const all = [];
+          for (const day of days) {
+            const arr = blobStore.getJson(dayKeyOf(day), []);
+            if (Array.isArray(arr)) all.push(...arr);
+            blobStore.dropText(dayKeyOf(day));
+          }
+          all.sort((a, b) => {
+            const da = String(a?.date || '');
+            const db = String(b?.date || '');
+            return da < db ? -1 : da > db ? 1 : 0;
+          });
+          labStore.observations = all;
+        } else {
+          labStore.observations = blobStore.getJson('lab-observations.json', []);
+          blobStore.dropText('lab-observations.json');
+        }
+        obsLoaded = true;
+      })().catch((err) => { obsLoadPromise = null; throw err; });
     }
-    obsLoaded = true;
+    return obsLoadPromise;
   }
 
   // Un stall reseau Supabase (fetch abort a 15 s) ne doit pas tuer la
@@ -256,14 +266,21 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       await ensureObservationsLoaded();
     } catch (err) {
       console.warn('[worker] chargement observations en echec, nouvel essai :', err?.message || err);
-      obsLoaded = false;
+      obsLoaded = false; obsLoadPromise = null;
       await ensureObservationsLoaded();
     }
   }
 
   async function loadDayObs(day) {
     const key = dayKeyOf(day);
-    if (!blobStore.parsed.has(key) && !blobStore.texts.has(key)) await blobStore.loadDays([day]);
+    if (blobStore.parsed.has(key) || blobStore.texts.has(key)) return blobStore.getJson(key, []);
+    if (!dayLoadPromises.has(key)) {
+      dayLoadPromises.set(key, (async () => {
+        try { await blobStore.loadDays([day]); }
+        finally { dayLoadPromises.delete(key); }
+      })());
+    }
+    await dayLoadPromises.get(key);
     return blobStore.getJson(key, []);
   }
 
@@ -1058,7 +1075,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     // jour sont eligibles). On invalide le cache plein pour les lectures.
     const alertObservations = labStore.observations;
     if (daysMode) {
-      obsLoaded = false;
+      obsLoaded = false; obsLoadPromise = null;
       labStore.observations = [];
     }
     // Santé de la collecte : mêmes déclencheurs que le serveur historique.
@@ -1318,7 +1335,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         const { daysMode } = await prepareTick();
         const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date, daysMode, ...(daysMode ? dayCallbacks() : {}) });
         if (daysMode) {
-          obsLoaded = false;
+          obsLoaded = false; obsLoadPromise = null;
           labStore.observations = [];
         }
         const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
@@ -1562,7 +1579,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   // Filet global : toute exception non geree devient un JSON propre
   // (l'UI peut l'afficher/reessayer) plutot qu'une page d'erreur edge.
   const safeFetch = (request, ctx) => fetchHandler(request, ctx).catch((err) => {
-    console.error('[worker] erreur non geree:', err?.message || err);
+    console.error('[worker] erreur non geree:', err?.message || err, err?.stack || '');
     return errRes(500, 'Erreur interne du serveur.');
   });
   return { fetch: safeFetch, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg } };
