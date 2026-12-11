@@ -649,3 +649,15 @@ test('robustesse : double echec de chargement -> 503 propre, pas d\'exception', 
   assert.equal(res.json.ok, false);
   assert.match(res.json.error, /Stockage/);
 });
+
+test('cache : les orthographes equivalentes de configurations servent le meme payload', async () => {
+  const { app } = makeApp();
+  const a = await call(app, '/api/observatoire/configurations');
+  const b = await call(app, '/api/observatoire/configurations?source=flashscore&minN=1');
+  const c = await call(app, '/api/observatoire/configurations?source=observatoire&minN=1&intensity=all&market=all');
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(c.status, 200);
+  assert.equal(JSON.stringify(b.json), JSON.stringify(a.json));
+  assert.equal(JSON.stringify(c.json), JSON.stringify(a.json));
+});

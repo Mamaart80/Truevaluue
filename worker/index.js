@@ -558,13 +558,16 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   }
 
   function handleConfigurations(q) {
-    return cachedLab(`configurations:${q.get('minN') || ''}:${q.get('balanced') || ''}:${q.get('intensity') || 'all'}:${q.get('market') || 'all'}:${q.get('source') || 'observatoire'}`, () => {
-      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '1'), 10) || 1);
-      const balanced = ['0', '1', 'true', 'false'].includes(String(q.get('balanced'))) ? String(q.get('balanced')) : null;
-      const intensity = String(q.get('intensity') || 'all');
-      const market = String(q.get('market') || 'all');
-      const requestedSource = String(q.get('source') || 'observatoire');
-      const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+    // Parametres effectifs avant la cle de cache : les orthographes
+    // equivalentes (source absente/observatoire/flashscore, minN absent/1)
+    // partagent le meme calcul au lieu de le refaire a froid.
+    const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '1'), 10) || 1);
+    const balanced = ['0', '1', 'true', 'false'].includes(String(q.get('balanced'))) ? String(q.get('balanced')) : null;
+    const intensity = String(q.get('intensity') || 'all');
+    const market = String(q.get('market') || 'all');
+    const requestedSource = String(q.get('source') || 'observatoire');
+    const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+    return cachedLab(`configurations:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}`, () => {
       const byCode = new Map();
       const eligible = [];
       for (const obs of labStore.observations || []) {
@@ -617,11 +620,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   }
 
   function handlePerformance(q) {
-    return cachedLab(`performance:${q.get('market') || 'all'}:${q.get('league') || 'all'}:${q.get('minN') || ''}`, () => {
-      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
+    const perfMarket = String(q.get('market') || 'all');
+    const perfLeague = String(q.get('league') || 'all');
+    const perfMinN = Math.max(1, Number.parseInt(String(q.get('minN') || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
+    return cachedLab(`performance:${perfMarket}:${perfLeague}:${perfMinN}`, () => {
+      const minN = perfMinN;
       const records = labRecords();
-      const market = String(q.get('market') || 'all');
-      const league = String(q.get('league') || 'all');
+      const market = perfMarket;
+      const league = perfLeague;
       const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
       const priorRate = (marketMetrics(records, labOptions).taux ?? 50) / 100;
       const recentEnd = [...new Set(filtered.map((r) => String(r.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().at(-1) || null;
@@ -928,7 +934,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   }
 
   function handleMovements(q) {
-    return cachedLab(`movements:${q.get('code') || ''}:${q.get('fixtureId') || ''}:${q.get('limit') || ''}`, () => {
+    const parsedLimitKey = Number.parseInt(String(q.get('limit')), 10);
+    const limitKey = Number.isFinite(parsedLimitKey) ? Math.min(500, Math.max(1, parsedLimitKey)) : 100;
+    return cachedLab(`movements:${q.get('code') || ''}:${q.get('fixtureId') || ''}:${limitKey}`, () => {
       const items = [];
       for (const o of labStore.observations || []) {
         const bySide = new Map();
@@ -1083,6 +1091,55 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
     return { tick, tickError: tickError?.message || null, alertes, stockage };
+  }
+
+  // Cle de cache edge canonique : parametres effectifs seulement, pour
+  // qu'une seule orthographe soit calculee par colo et par minute.
+  function canonicalCacheKey(routePath, q) {
+    const u = new URL('https://cache.truevalue.internal' + routePath);
+    if (routePath.endsWith('/configurations')) {
+      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '1'), 10) || 1);
+      const balancedRaw = String(q.get('balanced') || '');
+      if (['0', '1', 'true', 'false'].includes(balancedRaw)) u.searchParams.set('balanced', balancedRaw);
+      const requestedSource = String(q.get('source') || 'observatoire');
+      u.searchParams.set('minN', String(minN));
+      u.searchParams.set('intensity', String(q.get('intensity') || 'all'));
+      u.searchParams.set('market', String(q.get('market') || 'all'));
+      u.searchParams.set('source', requestedSource === 'observatoire' ? 'flashscore' : requestedSource);
+    } else if (routePath.endsWith('/performance')) {
+      const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '', 10) || 0) || labOptions.minLeagueN);
+      u.searchParams.set('market', String(q.get('market') || 'all'));
+      u.searchParams.set('league', String(q.get('league') || 'all'));
+      u.searchParams.set('minN', String(minN));
+    } else if (routePath.endsWith('/movements')) {
+      const parsedLim = Number.parseInt(String(q.get('limit')), 10);
+      const lim = Number.isFinite(parsedLim) ? Math.min(500, Math.max(1, parsedLim)) : 100;
+      if (q.get('code')) u.searchParams.set('code', q.get('code'));
+      if (q.get('fixtureId')) u.searchParams.set('fixtureId', q.get('fixtureId'));
+      u.searchParams.set('limit', String(lim));
+    } else if (routePath.endsWith('/compare')) {
+      const codes = String(q.get('codes') || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+      u.searchParams.set('codes', codes.join(','));
+    }
+    return u.toString();
+  }
+
+  // Cache edge (60 s, s-maxage seulement : les navigateurs ne cachent pas)
+  // pour les lectures analytiques identiques pour tous les appelants.
+  // Evite de recalculer les agregats lourds sur chaque isolate froid.
+  async function edgeCachedJson(ctx, routePath, q, build) {
+    const cacheApi = typeof caches !== 'undefined' ? caches.default : null;
+    if (!cacheApi) return jsonRes(build());
+    const key = canonicalCacheKey(routePath, q);
+    try {
+      const hit = await cacheApi.match(key);
+      if (hit) return hit;
+    } catch { /* cache indisponible : calcul direct */ }
+    const res = jsonRes(build(), 200, { 'Cache-Control': 'private, no-store, s-maxage=60' });
+    const storing = cacheApi.put(key, res.clone()).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(storing);
+    else await storing;
+    return res;
   }
 
   async function fetchHandler(request, ctx) {
@@ -1240,14 +1297,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       if (!auth.isAdmin) payload.source = { active: Boolean(payload.source?.active), blocked: Boolean(payload.source?.blocked) };
       return jsonRes(payload);
     }
-    if (method === 'GET' && routePath === '/api/lab/v2/configurations') return jsonRes(handleConfigurations(q));
-    if (method === 'GET' && routePath === '/api/lab/v2/performance') return jsonRes(handlePerformance(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/configurations') return edgeCachedJson(ctx, routePath, q, () => handleConfigurations(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/performance') return edgeCachedJson(ctx, routePath, q, () => handlePerformance(q));
     if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth));
-    if (method === 'GET' && routePath === '/api/lab/v2/patterns') return jsonRes(handlePatterns());
-    if (method === 'GET' && routePath === '/api/lab/v2/movements') return jsonRes(handleMovements(q));
-    if (method === 'GET' && routePath === '/api/lab/v2/convergences') return jsonRes(handleConvergences());
-    if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return jsonRes(handleContradictions());
-    if (method === 'GET' && routePath === '/api/lab/v2/compare') return jsonRes(handleCompare(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/patterns') return edgeCachedJson(ctx, routePath, q, () => handlePatterns());
+    if (method === 'GET' && routePath === '/api/lab/v2/movements') return edgeCachedJson(ctx, routePath, q, () => handleMovements(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/convergences') return edgeCachedJson(ctx, routePath, q, () => handleConvergences());
+    if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return edgeCachedJson(ctx, routePath, q, () => handleContradictions());
+    if (method === 'GET' && routePath === '/api/lab/v2/compare') return edgeCachedJson(ctx, routePath, q, () => handleCompare(q));
 
     // --- Collecte admin manuelle (un micro-lot) ---
     if (method === 'POST' && routePath === '/api/lab/v2/collect') {
