@@ -1150,6 +1150,16 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   // Cache edge (60 s, s-maxage seulement : les navigateurs ne cachent pas)
   // pour les lectures analytiques identiques pour tous les appelants.
   // Evite de recalculer les agregats lourds sur chaque isolate froid.
+  // Serialisation des calculs analytiques lourds dans l'isolate : au boot,
+  // configurations+performance partent en parallele ; leurs graphes
+  // transitoires cumules depassaient le heap (503 intermittents).
+  let analyticsChain = Promise.resolve();
+  function serializedAnalytics(build) {
+    const run = analyticsChain.then(build, build);
+    analyticsChain = run.then(() => {}, () => {});
+    return run;
+  }
+
   async function edgeCachedJson(ctx, routePath, q, build) {
     const cacheApi = typeof caches !== 'undefined' ? caches.default : null;
     if (!cacheApi) return jsonRes(build());
@@ -1158,7 +1168,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const hit = await cacheApi.match(key);
       if (hit) return hit;
     } catch { /* cache indisponible : calcul direct */ }
-    const res = jsonRes(build(), 200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
+    const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance');
+    const payload = heavy ? await serializedAnalytics(build) : build();
+    const res = jsonRes(payload, 200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
     const storing = cacheApi.put(key, res.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(storing);
     else await storing;
