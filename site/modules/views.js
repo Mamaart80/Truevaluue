@@ -5,7 +5,7 @@
 import { state, isFollowing } from './state.js';
 import {
   esc, fmtPct, fmt1, fmtInt, fmtBrier, fmtRoi, roiFrom, precisionLabel, precisionColor,
-  precisionBar, signatureLabel, marketLabel, goalMarketLabel,
+  precisionBar, signatureLabel, marketLabel, goalMarketLabel, plur, favoriteLabel,
   evaluableStats, dayLabel, timeLabel, followMatches, followRoi, followTitle, leagueStyle,
   buildExplorerRows, decodeSignature,
 } from './core.js';
@@ -24,9 +24,15 @@ const zoneOfLeague = (name) => {
 };
 export const matchHref = (id) => `#/match/${enc(id)}`;
 
-function pageHead(title, sub = '', backHref = null, backLabel = 'Retour') {
+// Retour contextuel : l'app mémorise la route précédente (data-action="back") ;
+// href/data-href = page parente logique, utilisée en accès direct.
+const backLink = (fallback) => `<a class="back-link" href="${fallback}" data-action="back" data-href="${fallback}">← Retour</a>`;
+// Les dates du payload sont des jours sans heure : ne jamais afficher 00:00.
+const hasClock = (m) => { const d = new Date(m?.at); return Boolean(m?.at) && (d.getUTCHours() !== 0 || d.getUTCMinutes() !== 0); };
+
+function pageHead(title, sub = '', backHref = null) {
   return `<div class="page-head">
-    ${backHref ? `<a class="back-link" href="${backHref}">← ${esc(backLabel)}</a>` : ''}
+    ${backHref ? backLink(backHref) : ''}
     <h1 tabindex="-1">${esc(title)}</h1>
     ${sub ? `<p class="page-sub">${esc(sub)}</p>` : ''}
   </div>`;
@@ -41,7 +47,7 @@ const isNumSafe = (v) => v !== null && v !== undefined && v !== '' && Number.isF
 function sampleBadge(joues) {
   if (!isNumSafe(joues)) return '';
   if (joues === 0) return '<span class="badge muted">Aucun match joué</span>';
-  if (joues < 30) return `<span class="badge warn">Petit échantillon (${joues} joués)</span>`;
+  if (joues < 30) return `<span class="badge warn">Petit échantillon (${plur(joues, 'joué', 'joués')})</span>`;
   return '';
 }
 
@@ -76,7 +82,7 @@ export function errorHtml(message) {
 
 export function notFoundHtml(what = 'Cet élément') {
   return `${pageHead('Introuvable', `${what} n’existe plus dans les données chargées ou n’a jamais été observé.`)}
-    <p><a class="btn" href="#/">Retour à l’accueil</a></p><p class="foot">${FOOT}</p>`;
+    <p><a class="btn" href="#/" data-action="back" data-href="#/">← Retour</a></p><p class="foot">${FOOT}</p>`;
 }
 
 /* ---------- Lignes de matchs ---------- */
@@ -91,11 +97,11 @@ function matchRow(m) {
         : '<span class="badge muted">Non évaluable</span>'
       }</span>`;
   return `<a class="mrow" href="${matchHref(m.id)}">
-    <span class="mrow-time">${esc(timeLabel(m.at))}</span>
+    <span class="mrow-time">${hasClock(m) ? esc(timeLabel(m.at)) : ''}</span>
     <span class="mrow-main">
       <b>${esc(m.home)} – ${esc(m.away)}</b>
-      <span class="muted"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}${m.ht ? ` · MT ${esc(m.ht)}` : ''}</span>
-      <span class="muted">${m.signature ? esc(m.signature) : 'Signature —'} · ${m.marketsCount ?? '—'} marchés</span>
+      <span class="muted"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}${m.ht ? ` · Mi-temps ${esc(m.ht)}` : ''}</span>
+      <span class="muted">${m.signature ? esc(m.signature) : 'Signature —'} · ${plur(m.marketsCount ?? '—', 'marché', 'marchés')}</span>
     </span>${right}
   </a>`;
 }
@@ -191,24 +197,24 @@ export function renderHome(data) {
     : '';
   let listHtml = '';
   if (seg === 'mk') {
-    listHtml = oldListHtml(data.markets, (m) => `<button type="button" class="old-row" data-action="old-open" data-kind="mk" data-value="${esc(m.key)}">
+    listHtml = oldListHtml(data.markets, (m) => `<a class="old-row" href="${marketHref(m.key)}">
       <span class="old-av">${esc(m.short[0] || 'M')}</span>
-      <span class="old-grow"><b>${esc(m.label)}</b><span class="old-mu">${m.n} signaux · Précision ${precisionLabel(m.brier)}</span>${meter(m.brier)}</span>
-      <span class="old-rt ${tauxClass(m.taux)}">${fmtPct(m.taux)}<br>${roiHtml(m.roi)}</span></button>`);
+      <span class="old-grow"><b>${esc(m.label)}</b><span class="old-mu">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Précision ${precisionLabel(m.brier)}</span>${meter(m.brier)}</span>
+      <span class="old-rt ${tauxClass(m.taux)}">${fmtPct(m.taux)}<br>${roiHtml(m.roi)}</span></a>`);
   } else if (seg === 'lg') {
     const leagues = [...data.leagues].filter((l) => l.stats?.evaluable > 0).sort((a, b) => (b.stats.taux ?? -1) - (a.stats.taux ?? -1));
-    listHtml = oldListHtml(leagues, (l) => `<button type="button" class="old-row" data-action="old-open" data-kind="lg" data-value="${esc(l.name)}">
+    listHtml = oldListHtml(leagues, (l) => `<a class="old-row" href="${leagueHref(l.name)}">
       <span class="old-av" style="background:${l.color}">${esc(l.short)}</span>
-      <span class="old-grow"><b>${esc(l.name)}</b><span class="old-mu">${l.stats.evaluable} joués · ${l.upcoming} à venir · Précision ${precisionLabel(l.stats.brier)}</span>${meter(l.stats.brier)}</span>
-      <span class="old-rt ${tauxClass(l.stats.taux)}">${fmtPct(l.stats.taux)}<br>${roiHtml(l.roi)}</span></button>`);
+      <span class="old-grow"><b>${esc(l.name)}</b><span class="old-mu">${plur(l.stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${l.upcoming} à venir · Précision ${precisionLabel(l.stats.brier)}</span>${meter(l.stats.brier)}</span>
+      <span class="old-rt ${tauxClass(l.stats.taux)}">${fmtPct(l.stats.taux)}<br>${roiHtml(l.roi)}</span></a>`);
   } else if (seg === 'ma') {
     const matches = [...data.matches].sort((a, b) => b.at - a.at).slice(0, 60);
     listHtml = matchGroups(matches);
   } else {
-    listHtml = oldListHtml(ranked, (c, i) => `<button type="button" class="old-row" data-action="old-open" data-kind="cfg" data-value="${esc(c.code)}">
+    listHtml = oldListHtml(ranked, (c, i) => `<a class="old-row" href="${configHref(c.code)}">
       <span class="old-rk">${i + 1}</span>
-      <span class="old-grow"><span class="sig-blocks-row">${signatureBlocksHtml(c.code)}<b class="mono">${esc(c.code)}</b></span><span class="old-mu">${c.joues} joués · Précision ${precisionLabel(c.brier)}${c.recent?.evaluable ? ` · récent 30 j : ${fmtPct(c.recent.taux)} (${c.recent.evaluable})` : ''}</span>${meter(c.brier)}</span>
-      <span class="old-rt ${tauxClass(c.taux)}">${fmtPct(c.taux)}<br>${roiHtml(c.roi)}</span></button>`);
+      <span class="old-grow"><span class="sig-blocks-row">${signatureBlocksHtml(c.code)}<b class="mono">${esc(c.code)}</b></span><span class="old-mu">${plur(c.joues, 'joué', 'joués')} · Précision ${precisionLabel(c.brier)}${c.recent?.evaluable ? ` · récent 30 j : ${fmtPct(c.recent.taux)} (${c.recent.evaluable})` : ''}</span>${meter(c.brier)}</span>
+      <span class="old-rt ${tauxClass(c.taux)}">${fmtPct(c.taux)}<br>${roiHtml(c.roi)}</span></a>`);
   }
   return `  ${pageHead('Observatoire des marchés', 'Ce qui a fonctionné, ce qui n’a pas fonctionné — sur des résultats réels et vérifiés. Aucun gain garanti.')}
   ${fresh.incident ? `<p class="alert alert-warn"><b>${esc(fresh.label)}.</b> Les chiffres ci-dessous peuvent être en retard — la collecte reprendra automatiquement.</p>` : `<p class="note">Données à jour · dernière observation ${esc(fresh.latest)}</p>`}
@@ -218,7 +224,7 @@ export function renderHome(data) {
       <span class="old-donut-wrap"><svg class="old-donut" viewBox="0 0 84 84" aria-hidden="true"><circle class="donut-bg" cx="42" cy="42" r="34"/><circle class="donut-val" cx="42" cy="42" r="34" stroke-dasharray="213.6" stroke-dashoffset="${(213.6 * (1 - (best.taux || 0) / 100)).toFixed(1)}"/></svg><span class="old-donut-pct">${fmtPct(best.taux)}</span></span>
       <div>
         <div class="old-eyebrow">01 · Meilleure configuration</div>
-        <p class="old-hero-sentence">Sur ${best.joues} matchs joués, le favori s’est imposé ${best.favori_confirmations ?? '—'} fois. ${esc(best.code)} · ${best.n} observés.</p>
+        <p class="old-hero-sentence">Sur ${plur(best.joues, 'match joué', 'matchs joués')}, le favori s’est imposé ${best.favori_confirmations ?? '—'} fois. ${esc(best.code)} · ${plur(best.n, 'match observé', 'matchs observés')}.</p>
       </div>
     </div>` : ''}
   ${renderMotifsSection(data)}
@@ -226,73 +232,11 @@ export function renderHome(data) {
   <div class="old-seg" role="tablist" aria-label="Sections de l'Observatoire">
     ${[['cfg', 'Configs'], ['mk', 'Marchés'], ['lg', 'Ligues'], ['ma', 'Matchs']].map(([v, l]) => `<button type="button" role="tab" aria-selected="${seg === v}" class="${seg === v ? 'on' : ''}" data-action="old-seg" data-value="${v}">${l}</button>`).join('')}
   </div>
-  <p class="old-mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes (Brier dans le détail). ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>
+  <p class="old-mu" style="padding:0 6px 8px">Précision : plus la jauge est pleine, plus les probabilités étaient justes. ROI : simulation à mise fixe sur le passé, instable sur petit échantillon.</p>
   ${ov.observations ? `<p class="old-mu" style="padding:0 6px 8px">${fmtInt(ov.observations)} matchs observés · ${fmtInt(data.totalEvaluable?.evaluable ?? 0)} joués évaluables.</p>` : ''}
   ${listHtml}
   </div>
   <p class="foot">${FOOT}</p>`;
-}
-
-export function oldSheetHtml(data, kind, value) {
-  const facts = (pairs) => `<dl class="facts">${pairs.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
-  if (kind === 'zone') {
-    const z = (data.zones || []).find((x) => x.name === value);
-    if (!z) return '<p class="empty">Zone introuvable.</p>';
-    return `<h2>${esc(z.name)}</h2><p class="old-mu">${z.n} signaux (tous marchés)</p>
-      ${facts([['Taux', fmtPct(z.taux)], ['Précision', `${precisionLabel(z.brier)} (Brier ${fmtBrier(z.brier)})`], ['ROI simulé', roiHtml(z.roi)]])}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(zoneHref(z.name))}">Ouvrir la fiche complète</button></p>`;
-  }
-  if (kind === 'cell') {
-    const [mk, lg] = String(value).split('||');
-    const cell = (data.cells || []).find((x) => x.market === mk && x.league === lg);
-    if (!cell) return '<p class="empty">Cellule marché × ligue introuvable.</p>';
-    return `<h2>${esc(marketLabel(mk))} · ${esc(lg)}</h2><p class="old-mu">${cell.n} signaux évaluables</p>
-      ${facts([['Taux', fmtPct(cell.taux)], ['Précision', `${precisionLabel(cell.brier)} (Brier ${fmtBrier(cell.brier)})`]])}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(marketHref(mk))}">Voir le marché</button>
-      <button type="button" class="btn" data-action="old-open-full" data-href="${esc(leagueHref(lg))}">Voir la ligue</button></p>`;
-  }
-  if (kind === 'mk') {
-    const m = data.markets.find((x) => x.key === value);
-    if (!m) return '<p class="empty">Marché introuvable.</p>';
-    return `<h2>${esc(m.label)}</h2><p class="old-mu">${m.n} signaux évaluables</p>
-      ${facts([['Taux', fmtPct(m.taux)], ['Précision', `${precisionLabel(m.brier)} (Brier ${fmtBrier(m.brier)})`], ['ROI simulé', roiHtml(m.roi)], ['Favori le plus fréquent', esc(m.favorite || '—')]])}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(marketHref(m.key))}">Ouvrir la fiche complète</button></p>`;
-  }
-  if (kind === 'lg') {
-    const l = data.leagues.find((x) => x.name === value);
-    if (!l) return '<p class="empty">Ligue introuvable.</p>';
-    return `<h2>${esc(l.name)}</h2><p class="old-mu">${l.stats.evaluable} joués évaluables · ${l.upcoming} à venir</p>
-      ${facts([['Taux', fmtPct(l.stats.taux)], ['Précision', `${precisionLabel(l.stats.brier)} (Brier ${fmtBrier(l.stats.brier)})`], ['ROI simulé', roiHtml(l.roi)]])}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(leagueHref(l.name))}">Ouvrir la fiche complète</button></p>`;
-  }
-  if (kind === 'cfglg') {
-    const [code, lg] = String(value).split('||');
-    const c = data.configurations.find((x) => x.code === code) || (data.marges || []).find((x) => x.code === code);
-    const per = c?.par_ligue_marche?.[lg];
-    if (!c || !per) return '<p class="empty">Détail par marché indisponible pour cette ligue.</p>';
-    const rows = Object.entries(per).map(([mk, m]) => `<div class="row-between"><span>${esc(marketLabel(mk))}</span><span><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b> · ${m.n} signaux · ${roiHtml(roiFrom(m.roi_indicatif))}</span></div>`).join('');
-    return `<h2>${esc(c.label)}</h2><p class="old-mu">${esc(lg)} — par marché</p>${rows}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(configHref(c.code))}">Voir la configuration</button>
-      <button type="button" class="btn" data-action="old-open-full" data-href="${esc(leagueHref(lg))}">Voir la ligue</button></p>`;
-  }
-  if (kind === 'zonemk') {
-    const [zone, mk] = String(value).split('||');
-    const cells = (data.cells || []).filter((x) => x.market === mk && zoneOfLeague(x.league) === zone);
-    const n = cells.reduce((a, x) => a + (x.n || 0), 0);
-    const hits = cells.reduce((a, x) => a + (x.hits || 0), 0);
-    const brier = n ? Math.round((cells.reduce((a, x) => a + (Number.isFinite(x.brier) ? x.brier * x.n : 0), 0) / n) * 1000) / 1000 : null;
-    if (!n) return '<p class="empty">Aucun signal pour ce couple zone × marché.</p>';
-    return `<h2>${esc(zone)} · ${esc(marketLabel(mk))}</h2><p class="old-mu">${n} signaux (tous marchés)</p>
-      ${facts([['Taux', fmtPct(Math.round((hits / n) * 1000) / 10)], ['Précision', `${precisionLabel(brier)} (Brier ${fmtBrier(brier)})`]])}
-      <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(zoneHref(zone))}">Voir la zone</button>
-      <button type="button" class="btn" data-action="old-open-full" data-href="${esc(marketHref(mk))}">Voir le marché</button></p>`;
-  }
-  const c = data.configurations.find((x) => x.code === value) || (data.marges || []).find((x) => x.code === value);
-  if (!c) return '<p class="empty">Configuration introuvable.</p>';
-  return `<h2>${esc(c.label)}</h2><p class="mono muted">${esc(c.code)}</p>
-    ${facts([['Taux de confirmation', fmtPct(c.taux)], ['Précision', `${precisionLabel(c.brier)} (Brier ${fmtBrier(c.brier)})`], ['ROI simulé', c.roi == null ? '—' : fmtRoi(c.roi)], ['Matchs joués évaluables', fmtInt(c.joues)], ['Couverture 6 marchés', `${c.six_marches ?? 0}/${c.n}`]])}
-    ${recentPanelHtml(c)}
-    <p><button type="button" class="btn btn-primary" data-action="old-open-full" data-href="${esc(configHref(c.code))}">Ouvrir la fiche complète</button></p>`;
 }
 
 /* ---------- Configurations ---------- */
@@ -304,21 +248,27 @@ function statTiles(items) {
   return `<div class="kpis kpis-3">${items.map(([label, value, cls]) => `<div class="kpi"><span class="kpi-label">${esc(label)}</span><b class="${cls || ''}">${value}</b></div>`).join('')}</div>`;
 }
 
-function trendNoteHtml({ recent, tauxGlobal, unit = 'signaux' } = {}) {
+function trendNoteHtml({ recent, tauxGlobal, unit = 'matchs', fullPeriod = false } = {}) {
   if (!recent?.fin) return '';
   if (!recent.n) {
     return `<p class="note"><b>Tendance récente (30 j)</b> : aucun ${unit} sur la fenêtre (depuis le ${esc(recent.depuis || '—')}).</p>`;
   }
+  if (fullPeriod) {
+    return `<p class="note"><b>Depuis le ${esc(recent.depuis || '—')}</b> (toute la période observée) : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit}.</p>`;
+  }
   const delta = recent.taux != null && tauxGlobal != null ? Math.round((recent.taux - tauxGlobal) * 10) / 10 : null;
   const arrow = delta == null ? '' : delta >= 2 ? 'en progrès' : delta <= -2 ? 'en retrait' : 'stable';
-  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit} (depuis le ${esc(recent.depuis)}) vs ${fmtPct(tauxGlobal)} au global${arrow ? ` — ${arrow}` : ''}.</p>`;
+  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit} (depuis le ${esc(recent.depuis)}) contre ${fmtPct(tauxGlobal)} sur toute la période${arrow ? ` — ${arrow}` : ''}.</p>`;
 }
+// La fenêtre « récente » couvre tout l’historique quand le jeu de données
+// est plus jeune qu’elle : ne pas la présenter comme une tendance.
+const recentIsFullPeriod = (data, recent) => Boolean(recent?.depuis && data?.overview?.periode?.min && recent.depuis <= data.overview.periode.min);
 
 function intensitesHtml(c) {
   const labels = { equilibre: 'Équilibre', faible: 'Faible', moderee: 'Modérée', forte: 'Forte', extreme: 'Extrême' };
   const entries = Object.entries(c.intensites || {});
   if (!entries.length) return '';
-  return `<p class="note"><b>Par intensité du favori 1X2</b> : ${entries.map(([k, v]) => `${labels[k] || k} ${v.n} joués · taux ${fmtPct(v.taux)}`).join(' · ')}</p>`;
+  return `<p class="note"><b>Par intensité du favori Résultat (1X2)</b> : ${entries.map(([k, v]) => `${labels[k] || k} ${plur(v.n, 'joué', 'joués')} · taux ${fmtPct(v.taux)}`).join(' · ')}</p>`;
 }
 
 export function renderConfigurationDetail(data, code) {
@@ -331,14 +281,23 @@ export function renderConfigurationDetail(data, code) {
   else if (tab === 'mouvements') body = configMovementsHtml(data, c);
   else body = configMarketsHtml(c);
 
-  return `<a class="back-link" href="#/">← Observatoire</a>
+  // Un seul avertissement d'échantillon : petit (<30, cf. glossaire),
+  // insuffisant (<100), sinon exploitable.
+  const sampleWarn = (c.joues ?? 0) < 30
+    ? sampleBadge(c.joues)
+    : (c.joues ?? 0) < 100
+      ? '<span class="badge warn">Échantillon insuffisant</span>'
+      : '<span class="badge good">Échantillon exploitable</span>';
+  const datasetMin = data.overview?.periode?.min || null;
+  const recentFull = Boolean(c.recent?.depuis && datasetMin && c.recent.depuis <= datasetMin);
+  return `${backLink('#/')}
   <div class="detail-head">
     <div>
       <p class="eyebrow">Configuration</p>
       <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}<span>${esc(c.code)}</span></h1>
       <p class="page-sub">${esc(c.label)}</p>
-      <p>${c.statut === 'exploitable' ? '<span class="badge good">Échantillon exploitable</span>' : c.statut ? `<span class="badge warn">${esc(c.statut)}</span>` : ''}
-      ${c.complete ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'} ${sampleBadge(c.joues)}</p>
+      <p>${sampleWarn}
+      ${c.complete ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}</p>
     </div>
     ${followButton({ cfg: c.code })}
   </div>
@@ -350,8 +309,8 @@ export function renderConfigurationDetail(data, code) {
     ['Confirmations du favori', fmtInt(c.favori_confirmations ?? c.ownStatsHits ?? '—')],
     ['Résultats vérifiés', fmtInt(c.resultats_verifies ?? '—')],
   ])}
-  <p class="note">Couverture : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
-  ${recentPanelHtml(c)}
+  <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
+  ${recentPanelHtml(c, recentFull)}
   ${intensitesHtml(c)}
   <div class="seg" role="tablist" aria-label="Détail de la configuration">
     ${[['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']].map(([v, l]) => `<button type="button" role="tab" aria-selected="${tab === v}" class="${tab === v ? 'on' : ''}" data-action="tab" data-tab="${v}" data-value="${v}">${l}</button>`).join('')}
@@ -361,15 +320,18 @@ export function renderConfigurationDetail(data, code) {
   <p class="foot">${FOOT}</p>`;
 }
 
-function recentPanelHtml(c) {
+function recentPanelHtml(c, fullPeriod = false) {
   const r = c.recent;
   if (!r?.fin) return '';
   if (!r.evaluable) {
     return `<p class="note"><b>Tendance récente (30 j)</b> : aucun match joué évaluable depuis le ${esc(r.depuis || '—')}.</p>`;
   }
+  if (fullPeriod) {
+    return `<p class="note"><b>Depuis le ${esc(r.depuis || '—')}</b> (toute la période observée) : taux ${fmtPct(r.taux)} sur ${plur(r.evaluable, 'match joué', 'matchs joués')}.</p>`;
+  }
   const delta = r.taux != null && c.taux != null ? Math.round((r.taux - c.taux) * 10) / 10 : null;
   const arrow = delta == null ? '' : delta >= 2 ? 'en progrès' : delta <= -2 ? 'en retrait' : 'stable';
-  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(r.taux)} sur ${r.evaluable} joués (depuis le ${esc(r.depuis)}) vs ${fmtPct(c.taux)} au global${arrow ? ` — ${arrow}` : ''}.</p>`;
+  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(r.taux)} sur ${plur(r.evaluable, 'match joué', 'matchs joués')} (depuis le ${esc(r.depuis)}) contre ${fmtPct(c.taux)} sur toute la période${arrow ? ` — ${arrow}` : ''}.</p>`;
 }
 
 function configMarketsHtml(c) {
@@ -378,7 +340,7 @@ function configMarketsHtml(c) {
   return `<div class="card-list">${entries.map(([key, m]) => {
     const label = goalMarketLabel(key, m.favorite || null);
     return `<a class="grow-row" href="${marketHref(key)}">
-      <span class="grow"><b>${esc(label)}</b><span class="muted">${m.n} signaux · Favori le plus fréquent : ${esc(m.favorite || '—')}</span>${meter(m.brier)}<span class="muted">Précision ${precisionLabel(m.brier)} (Brier ${fmtBrier(m.brier)})</span></span>
+      <span class="grow"><b>${esc(label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(key, m.favorite) || '—')}</span>${meter(m.brier)}<span class="muted">Précision ${precisionLabel(m.brier)} (Brier ${fmtBrier(m.brier)})</span></span>
       <span class="mrow-metric"><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b>${roiHtml(roiFrom(m.roi_indicatif))}</span>
     </a>`;
   }).join('')}</div>`;
@@ -399,11 +361,11 @@ function configLeaguesHtml(data, c) {
   if (!rows.length) return '<p class="empty">Aucune ligue pour cette configuration.</p>';
   return `<div class="card-list">${rows.map((x) => {
     const st = leagueStyle(x.name);
-    return `<button type="button" class="grow-row" data-action="old-open" data-kind="cfglg" data-value="${esc(c.code)}||${esc(x.name)}">
+    return `<a class="grow-row" href="${leagueHref(x.name)}">
       <span class="dot-avatar" style="background:${st.color}">${esc(st.short)}</span>
-      <span class="grow"><b>${esc(x.name)}</b><span class="muted">${x.n} matchs dans la configuration</span></span>
-      <span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}<span class="muted">par marché →</span></span>
-    </button>`;
+      <span class="grow"><b>${esc(x.name)}</b><span class="muted">${plur(x.n, 'match dans la configuration', 'matchs dans la configuration')}</span></span>
+      <span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span>
+    </a>`;
   }).join('')}</div>`;
 }
 
@@ -418,14 +380,14 @@ function configMovementsHtml(data, c) {
   const items = st?.items || [];
   if (!items.length) return '<p class="empty">Aucun mouvement mesurable pour cette configuration : il faut au moins deux relevés de cotes sur un même match.</p>';
   return `<div class="card-list">${items.map((it) => `<a class="grow-row" href="${matchHref(it.fixtureId)}">
-    <span class="grow"><b>${esc(it.home)} – ${esc(it.away)}</b><span class="muted">${esc(it.league)} · ${esc(String(it.date || '').slice(0, 10))} · ${esc(marketLabel(it.market))} · ${esc(it.side)}</span></span>
+    <span class="grow"><b>${esc(it.home)} – ${esc(it.away)}</b><span class="muted">${esc(it.league)} · ${esc(String(it.date || '').slice(0, 10))} · ${esc(marketLabel(it.market))} · ${esc(favoriteLabel(it.market, it.side) || it.side)}</span></span>
     <span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span>
   </a>`).join('')}</div>
   ${st.total > items.length ? `<p class="note">${st.total - items.length} autres mouvements plus faibles existent pour cette configuration.</p>` : ''}`;
 }
 
 function configMatchesHtml(data, c) {
-  const when = state.detailWhen || 'up';
+  const when = state.detailWhen || 'past';
   const league = state.detailLeague || 'all';
   const key = `cfg:${c.code}|${when}|${league}`;
   const page = state.detailPage?.key === key ? state.detailPage : null;
@@ -451,7 +413,7 @@ function configMatchesHtml(data, c) {
 export function marketRow(m) {
   return `<a class="grow-row" href="${marketHref(m.key)}">
     <span class="dot-avatar avatar-taux" style="background:${m.taux != null && m.taux >= 60 ? 'var(--good-bg)' : 'var(--chip-bg)'}">${esc(m.short[0] || 'M')}</span>
-    <span class="grow"><b>${esc(m.label)}</b><span class="muted">${m.n} signaux · Précision ${precisionLabel(m.brier)}</span>${meter(m.brier)}</span>
+    <span class="grow"><b>${esc(m.label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Précision ${precisionLabel(m.brier)}</span>${meter(m.brier)}</span>
     <span class="mrow-metric"><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b>${roiHtml(m.roi)}</span>
   </a>`;
 }
@@ -466,12 +428,12 @@ export function renderMarketDetail(data, key) {
     })
     .filter(Boolean)
     .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
-  return `<a class="back-link" href="#/">← Observatoire</a>
-  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(m.label)}</h1><p class="page-sub">${m.n} signaux évaluables · Favori le plus fréquent : ${esc(m.favorite || '—')}</p></div>${followButton({ mk: m.key })}</div>
+  return `${backLink('#/explorer')}
+  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(m.label)}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followButton({ mk: m.key })}</div>
   ${statTiles([['Taux', fmtPct(m.taux), tauxClass(m.taux)], ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)], ['ROI simulé', m.roi == null ? '—' : fmtRoi(m.roi), m.roi == null ? '' : m.roi >= 0 ? 'good' : 'bad']])}
-  ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'signaux' })}
+  ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'matchs', fullPeriod: recentIsFullPeriod(data, m.recent) })}
   <section class="section"><h2>Configurations classées sur ce marché</h2>
-  ${ranked.length ? `<div class="card-list">${ranked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${x.n} signaux</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}
+  ${ranked.length ? `<div class="card-list">${ranked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}
   </section><p class="foot">${FOOT}</p>`;
 }
 
@@ -512,12 +474,12 @@ export function renderZoneDetail(data, name) {
   const sub = counts
     ? `${counts.evaluable} joués évaluables · ${counts.up} à venir`
     : 'Chargement des compteurs…';
-  return `<a class="back-link" href="#/explorer">← Explorer</a>
+  return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div></div>
   ${statTiles([['Taux', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], ['ROI simulé', z.roi == null ? '—' : fmtRoi(z.roi), z.roi == null ? '' : z.roi >= 0 ? 'good' : 'bad']])}
-  ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'signaux' })}
+  ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, z.recent) })}
   <section class="section"><h2>Meilleures configurations dans cette zone</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${x.evaluable} joués${x.evaluable < 10 ? ' · <span class="badge warn">Petit échantillon</span>' : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${x.evaluable < 30 ? ' · <span class="badge warn">Petit échantillon</span>' : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
   </section>
   <section class="section"><h2>Matchs de cette zone</h2>
   ${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : matchGroups(shown)}
@@ -554,12 +516,12 @@ export function renderLeagueDetail(data, name) {
   const best = (bestPool.length ? bestPool : bestAll).slice(0, 5);
   const shown = page ? page.matchs : [...l.matches].sort((a, b) => b.at - a.at).slice(0, 20);
   const total = page ? page.total : shown.length;
-  return `<a class="back-link" href="#/">← Observatoire</a>
-  <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${stats.evaluable} joués évaluables · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followButton({ lg: l.name })}</div>
+  return `${backLink('#/explorer')}
+  <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followButton({ lg: l.name })}</div>
   ${statTiles([['Taux', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], ['ROI simulé', l.roi == null ? '—' : fmtRoi(l.roi), l.roi == null ? '' : l.roi >= 0 ? 'good' : 'bad']])}
-  ${trendNoteHtml({ recent: l.recent, tauxGlobal: stats.taux, unit: 'signaux' })}
+  ${trendNoteHtml({ recent: l.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, l.recent) })}
   <section class="section"><h2>Meilleures configurations dans cette ligue</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${x.evaluable} joués${x.evaluable < 10 ? ' · <span class="badge warn">Petit échantillon</span>' : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${x.evaluable < 30 ? ' · <span class="badge warn">Petit échantillon</span>' : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
   </section>
   <section class="section"><h2>Matchs de cette ligue</h2>
   ${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : matchGroups(shown)}
@@ -575,7 +537,7 @@ function matchMovementsHtml(id) {
   if (mv?.loading && !mv.items?.length) return '<p class="empty">Chargement des mouvements…</p>';
   const items = mv?.items || [];
   if (!items.length) return '<p class="empty">Aucun mouvement mesurable pour ce match (un seul relevé de cotes).</p>';
-  return `<div class="card-list">${items.map((it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(marketLabel(it.market))} · ${esc(it.side)}</b><span class="muted">${esc(String(it.date || '').slice(0, 10))}</span></span><span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span></div>`).join('')}</div>`;
+  return `<div class="card-list">${items.map((it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(marketLabel(it.market))} · ${esc(favoriteLabel(it.market, it.side) || it.side)}</b><span class="muted">${esc(String(it.date || '').slice(0, 10))}</span></span><span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span></div>`).join('')}</div>`;
 }
 
 export function renderMatchDetail(data, id) {
@@ -583,8 +545,8 @@ export function renderMatchDetail(data, id) {
   if (!m) return state.matchMissing?.[id] ? notFoundHtml('Ce match') : '<p class="empty">Chargement du match…</p>';
   const cfg = m.signature ? data.configurations.find((c) => c.code === m.signature) : null;
   const st = leagueStyle(m.league);
-  return `<a class="back-link" href="#/">← Observatoire</a>
-  <p class="eyebrow">${esc(m.league)} · ${esc(dayLabel(m.at))} · ${esc(timeLabel(m.at))}</p>
+  return `${backLink('#/')}
+  <p class="eyebrow">${esc(m.league)} · ${esc(dayLabel(m.at))}${hasClock(m) ? ` · ${esc(timeLabel(m.at))}` : ''}</p>
   <h1 tabindex="-1" class="match-title">${esc(m.home)} – ${esc(m.away)}</h1>
   <p>${m.up ? '<span class="badge">À venir</span>' : m.res === 'c' ? '<span class="badge good">Favori confirmé</span>' : m.res === 'i' ? '<span class="badge bad">Favori infirmé</span>' : '<span class="badge muted">Non évaluable</span>'}
   ${m.complet ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}
@@ -592,9 +554,9 @@ export function renderMatchDetail(data, id) {
   ${m.concordance ? `<section class="panel">
     <h2>Lecture des marchés</h2>
     <dl class="facts">
-      <div><dt>Convergences</dt><dd>${m.concordance.convergences} marché(s)</dd></div>
-      <div><dt>Neutres</dt><dd>${m.concordance.neutrals} marché(s)</dd></div>
-      <div><dt>Contradictions</dt><dd>${m.concordance.contradictions} marché(s)</dd></div>
+      <div><dt>Convergences</dt><dd>${plur(m.concordance.convergences, 'marché', 'marchés')}</dd></div>
+      <div><dt>Neutres</dt><dd>${plur(m.concordance.neutrals, 'marché', 'marchés')}</dd></div>
+      <div><dt>Contradictions</dt><dd>${plur(m.concordance.contradictions, 'marché', 'marchés')}</dd></div>
       <div><dt>Profil de buts</dt><dd>${m.coherent ? 'Cohérent' : 'Incohérent'}</dd></div>
     </dl>
     <p class="note">Par marché, les bookmakers convergent quand tous leurs favoris désignent la même issue.</p>
@@ -608,17 +570,16 @@ export function renderMatchDetail(data, id) {
     <dl class="facts">
       <div><dt>Score</dt><dd>${esc(m.score || '—')}</dd></div>
       <div><dt>Mi-temps</dt><dd>${esc(m.ht || '—')}</dd></div>
-      <div><dt>Favori 1X2</dt><dd>${esc(m.favLabel || '—')}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}</dd></div>
+      <div><dt>Favori Résultat (1X2)</dt><dd>${esc(m.favLabel || '—')}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}</dd></div>
       <div><dt>Marchés couverts</dt><dd>${m.marketsCount ?? '—'} / 6</dd></div>
     </dl>
   </section>
   <section class="panel">
     <h2>Signature de ce match</h2>
     <p>${m.signature ? signatureBlocksHtml(m.signature) : '—'} <b class="mono">${esc(m.signature || '—')}</b></p>
-    <p class="mono muted">${esc(m.signature || '—')}</p>
     <div class="inline-links">
       <a href="${leagueHref(m.league)}"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}</a>
-      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la configuration (taux ${fmtPct(cfg.taux)}, ${cfg.joues} joués)</a>` : ''}
+      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la configuration (taux ${fmtPct(cfg.taux)}, ${plur(cfg.joues, 'joué', 'joués')})</a>` : ''}
     </div>
   </section>
   <p class="foot">${FOOT}</p>`;
@@ -653,7 +614,7 @@ export function renderFollows(data, embedded = false) {
       const href = f.cfg ? configHref(f.cfg) : f.mk ? marketHref(f.mk) : leagueHref(f.lg || '');
       return `<div class="grow-row follow-row">
         <a class="grow" href="${href}"><b>${esc(followTitle(f))}</b>
-        <span class="muted">${s.evaluable} joués évaluables · ${upcoming} à venir · Taux ${fmtPct(s.taux)} · ${roiHtml(followRoi(f))}</span></a>
+        <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux ${fmtPct(s.taux)} · ${roiHtml(followRoi(f))}</span></a>
         <span class="follow-actions">
           <button type="button" class="btn btn-small" data-action="follow-mode" data-k="${esc(f.k)}" aria-pressed="${f.mode !== 'none'}">${f.mode === 'none' ? 'Alertes : aucune' : 'Alertes : toutes'}</button>
           <button type="button" class="btn btn-small btn-danger" data-action="follow-remove" data-k="${esc(f.k)}" aria-label="Retirer ce suivi">Retirer</button>
@@ -689,9 +650,10 @@ const EXP_GROUPS = Object.freeze([
 ]);
 
 function explorerHref(r) {
+  // Lien direct vers la fiche de l'entité principale de la ligne.
   if (r.zone) return zoneHref(r.zone);
   if (r.cfg) return configHref(r.cfg);
-  if (r.mk && !r.lg) return marketHref(r.mk);
+  if (r.mk) return marketHref(r.mk);
   if (r.lg) return leagueHref(r.lg);
   return '#/';
 }
@@ -709,23 +671,20 @@ export function explorerListHtml(data) {
   if (!rows.length) return '<p class="empty">Aucun résultat pour cette sélection. Élargissez l’échantillon ou changez de regroupement.</p>';
   return `<p class="result-count">${rows.length} segment${rows.length > 1 ? 's' : ''} · triés par ${{ t: 'taux', br: 'précision', roi: 'ROI', n: 'volume' }[state.expSort] || 'taux'}</p>
   <div class="card-list">${rows.map((r) => {
-    const kind = r.zoneMk ? ['zonemk', `${r.zone}||${r.mk}`]
-      : r.zone ? ['zone', r.zone]
-      : r.cfg ? ['cfg', r.cfg]
-      : r.mk && r.lg ? ['cell', `${r.mk}||${r.lg}`]
-      : r.mk ? ['mk', r.mk]
-      : r.lg ? ['lg', r.lg] : null;
     const titleHtml = r.cfg
       ? `<span class="sig-blocks-row">${signatureBlocksHtml(r.cfg)}<b class="mono">${esc(r.cfg)}</b></span>`
       : `<b>${esc(r.label)}</b>`;
     const context = r.cfg
       ? (r.mk && r.lg ? `${esc(marketLabel(r.mk))} · ${esc(r.lg)}` : r.mk ? esc(marketLabel(r.mk)) : r.lg ? esc(r.lg) : '')
       : esc(r.detail);
+    // n compte des matchs évaluables, sauf les lignes zone/zone-marché
+    // dont n agrege les evaluations de tous les marchés.
+    const nLabel = (state.expGroup === 'zone' || state.expGroup === 'zone-mk')
+      ? plur(r.n, 'évaluation', 'évaluations')
+      : plur(r.n, 'match joué évaluable', 'matchs joués évaluables');
     const inner = `<span class="grow">${titleHtml}<span class="muted">${context}${r.recent?.evaluable ? ` · récent 30 j : ${fmtPct(r.recent.taux)} (${r.recent.evaluable})` : ''}</span>${meter(r.brier)}<span class="muted">Précision ${precisionLabel(r.brier)} (Brier ${fmtBrier(r.brier)})</span></span>
-    <span class="mrow-metric"><b class="${tauxClass(r.taux)}">${fmtPct(r.taux)}</b><span class="muted">${r.n} joués/signaux</span>${roiHtml(r.roi)}${r.n < 30 ? '<span class="badge warn">Petit échantillon</span>' : ''}</span>`;
-    return kind
-      ? `<button type="button" class="grow-row" data-action="old-open" data-kind="${kind[0]}" data-value="${esc(kind[1])}">${inner}</button>`
-      : `<a class="grow-row" href="${explorerHref(r)}">${inner}</a>`;
+    <span class="mrow-metric"><b class="${tauxClass(r.taux)}">${fmtPct(r.taux)}</b><span class="muted">${nLabel}</span>${roiHtml(r.roi)}${r.n < 30 ? '<span class="badge warn">Petit échantillon</span>' : ''}</span>`;
+    return `<a class="grow-row" href="${explorerHref(r)}">${inner}</a>`;
   }).join('')}</div>`;
 }
 
@@ -763,7 +722,7 @@ export function renderExplorer(data) {
   return `${pageHead('Explorer', 'Croisez les dimensions comme vous voulez : configuration, marché, ligue et leurs combinaisons. Chaque ligne montre toujours son échantillon, son taux, sa précision et son ROI simulé — un taux sans matchs joués ne signifie rien.')}
   ${explorerControlsHtml(data)}
   <div id="exp-list">${explorerListHtml(data)}</div>
-  <p class="note">Marché × Ligue : ROI simulé par cellule quand au moins 10 paris sont cotés. Touchez un segment pour son aperçu.</p>
+  <p class="note">Marché × Ligue : ROI simulé par cellule quand au moins 10 paris sont cotés. Touchez un segment pour ouvrir sa fiche.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -771,13 +730,21 @@ export function renderExplorer(data) {
 
 export function glossaryHtml() {
   const rows = [
+    ['Configuration', 'Groupe de matchs partageant la même signature. C’est l’unité d’analyse de l’Observatoire.'],
+    ['Marché', 'L’un des six marchés observés : Résultat (1X2), BTTS, Mi-temps, et Plus/Moins de 1,5 / 2,5 / 3,5 buts.'],
+    ['Favori', 'Issue la plus probable d’un marché, d’après la probabilité consensuelle. Pour le Résultat (1X2), c’est ce favori qui est comparé au score final.'],
     ['Taux de confirmation', 'Part des matchs joués où le favori du marché Résultat (1X2) correspond au score final. Calculé uniquement sur les matchs évaluables (favori présent).'],
     ['Précision (Brier)', 'Qualité des probabilités annoncées : plus le nombre est bas, plus les probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.'],
     ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché seulement à partir de 10 paris cotés. Ce n’est pas un gain garanti.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non), Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur ce match.'],
     ['Profil de buts (G1–G4)', 'Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts. G1 = moins de partout, G4 = plus de partout.'],
+    ['Couverture', 'Part des matchs d’une configuration pour lesquels les six marchés sont observés ; se lit aussi marché par marché.'],
+    ['Relevé (snapshot)', 'État des cotes d’un match à un passage de collecte. L’historique des relevés permet de suivre l’évolution des probabilités entre l’ouverture et la clôture (onglet Mouvements).'],
+    ['Convergences', 'Sur un match, nombre de marchés où tous les bookmakers désignent le même favori (lecture des marchés, fiche match).'],
+    ['Zone', 'Regroupement géographique des ligues par préfixe avant « : » (ex. « FRANCE » pour « FRANCE: Ligue 1 »). Une ligue sans préfixe est sa propre zone.'],
+    ['Motif', 'Configuration dont le taux de confirmation s’écarte du reste des matchs au-delà du hasard, après correction des comparaisons multiples (FDR). Minimum 100 matchs évaluables.'],
     ['Petit échantillon', 'Moins de 30 matchs joués évaluables : le taux peut varier fortement d’un match à l’autre. À interpréter avec prudence.'],
-    ['Confirmé / Infirmé', 'Issue du favori 1X2 après le score final. « Non évaluable » = favori absent ou score manquant : le match ne pèse pas dans le taux.'],
+    ['Confirmé / Infirmé', 'Issue du favori Résultat (1X2) après le score final. « Non évaluable » = favori absent ou score manquant : le match ne pèse pas dans le taux.'],
   ];
   return `<h2>Comprendre les chiffres</h2>${rows.map(([t, d]) => `<div class="gloss-row"><b>${esc(t)}</b><p class="muted">${esc(d)}</p></div>`).join('')}<p class="foot">${FOOT}</p>`;
 }
@@ -790,10 +757,10 @@ function adminPanelHtml() {
     const tiles = ov
       ? [
           ['État', src.active ? 'Actif' : 'Désactivé'],
-          ['Dernier statut HTTP', src.lastStatus ?? '—'],
-          ['Appels (cette session)', fmtInt(src.calls ?? '—')],
+          ['Dernier statut HTTP', src.lastStatus ?? 'aucun appel'],
+          ['Appels (isolate courant)', fmtInt(src.calls ?? '—')],
           ['Blocage jusqu’à', src.blockedUntil || 'Aucun'],
-          ['Géo', `${esc(src.geo || '—')}${src.subdivision ? ` / ${esc(src.subdivision)}` : ''}`],
+          ['Géo', `${esc(src.geo || '—')}${src.subdivision ? ` · subdivision ${esc(src.subdivision)}` : ''}`],
           ['Délai entre appels', src.delayMs != null ? `${src.delayMs} ms` : '—'],
         ]
       : [];
@@ -839,7 +806,9 @@ export function renderSettings(embedded = false) {
   <section class="panel">
     <h2>Alertes Telegram</h2>
     ${a == null
-      ? `<p class="muted">Statut des alertes non chargé.</p><button type="button" class="btn" data-action="alerts-reload">Charger le statut</button>`
+      ? (state._alertsTried
+        ? `<p class="muted">Les alertes sont disponibles dans la Mini App Telegram : ouvrez Truevalue depuis Telegram pour les activer.</p>`
+        : `<p class="muted">Statut des alertes non chargé.</p><button type="button" class="btn" data-action="alerts-reload">Charger le statut</button>`)
       : `<p>${a.actif ? '<span class="badge good">Activées</span>' : '<span class="badge muted">Désactivées</span>'}
         ${a.chat_id_connu === false
           ? (a.bot_url
@@ -859,11 +828,8 @@ export function renderSettings(embedded = false) {
     <h2>Aide et informations</h2>
     <div class="link-list">
       <button type="button" class="link-row" data-action="glossary">Comprendre les chiffres <span aria-hidden="true">›</span></button>
-      <a class="link-row" href="/about">À propos <span aria-hidden="true">›</span></a>
-      <a class="link-row" href="/contact">Contact <span aria-hidden="true">›</span></a>
-      <a class="link-row" href="/privacy">Confidentialité <span aria-hidden="true">›</span></a>
-      <a class="link-row" href="/terms">Conditions générales <span aria-hidden="true">›</span></a>
     </div>
+    <p class="muted">Pages légales : À propos, Contact, Confidentialité et CGU, dans le pied de page.</p>
   </section>
   <section class="panel panel-danger">
     <h2>Mes données</h2>

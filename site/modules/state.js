@@ -45,7 +45,7 @@ export const state = {
   matchDate: 'all',
   matchMore: false,
   detailTab: 'marches',
-  detailWhen: 'up',
+  detailWhen: 'past',
   detailLeague: 'all',
   confirmClear: false,
   detailPage: null,

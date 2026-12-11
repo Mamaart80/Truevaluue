@@ -104,7 +104,7 @@ const PAGES = {
       {
         h: 'Objet de l’outil',
         p: [
-          'Truevalue est un outil d’information statistique. Il présente des observations de probabilités (Flashscore) et des performances passées calculées sur des résultats réels, à titre indicatif.',
+          'Truevalue est un outil d’information statistique. Il présente des relevés de probabilités par match (Flashscore) et des performances passées calculées sur des résultats réels, à titre indicatif.',
         ],
       },
       {

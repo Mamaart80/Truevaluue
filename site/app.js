@@ -12,8 +12,7 @@ import { currentLang, setLang, translateHtml } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderExplorer, renderZoneDetail,
-  glossaryHtml, loadingHtml, errorHtml,
-  oldSheetHtml,
+  glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
 } from './modules/views.js';
 
 // Trois onglets : Observatoire (accueil façon ancien design), Explorer
@@ -29,7 +28,30 @@ const TITLES = {
   espace: 'Profil — Observatoire',
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
+  configuration: 'Configuration — Observatoire',
+  marche: 'Marché — Observatoire',
+  ligue: 'Ligue — Observatoire',
+  match: 'Match — Observatoire',
+  introuvable: 'Introuvable — Observatoire',
 };
+
+// Titre propre par fiche (entité comprise quand elle est connue).
+function titleFor(name, param, data) {
+  const fallback = TITLES[name] || TITLES.home;
+  if (!data) return fallback;
+  if (name === 'configuration' && param) return `${param} — Truevalue`;
+  if (name === 'marche' && param) {
+    const m = data.markets.find((x) => x.key === param);
+    return m ? `${m.label} — Truevalue` : fallback;
+  }
+  if (name === 'ligue' && param) return `${param} — Truevalue`;
+  if (name === 'zone' && param) return `${param} — Observatoire`;
+  if (name === 'match' && param) {
+    const m = data.matches.find((x) => x.id === param);
+    return m ? `${m.home} – ${m.away} — Truevalue` : fallback;
+  }
+  return fallback;
+}
 
 function parseRoute() {
   const raw = String(location.hash || '#/').replace(/^#\/?/, '');
@@ -44,24 +66,39 @@ function parseRoute() {
     suivis: 'espace', reglages: 'espace',
   };
   const presets = { configurations: 'cfg', marches: 'mk', ligues: 'lg' };
-  const name = aliases[head] || 'home';
+  // Route inconnue : page explicite, pas de repli silencieux sur l'accueil.
+  const name = aliases[head] || 'introuvable';
   return { name, param, expGroup: presets[head] || null };
 }
 
 let lastRouteKey = '';
+// Retour contextuel : route précédente de la session (les fiches ouvertes
+// en lien direct retombent sur leur page parente logique, data-href).
+let lastHash = typeof window !== 'undefined' ? window.location.hash || '#/' : '#/';
+let backInProgress = false;
 
 function renderNav() {
   const nav = document.getElementById('nav');
   if (!nav) return;
   const active = state.route.name;
-  const activeTab = ['marche', 'ligue'].includes(active) ? 'explorer' : ['configuration', 'match'].includes(active) ? 'home' : active;
-  nav.innerHTML = NAV.map(([id, label, href, icon]) =>
+  const activeTab = ['marche', 'ligue', 'zone'].includes(active) ? 'explorer' : ['configuration', 'match'].includes(active) ? 'home' : active;
+  nav.innerHTML = translateHtml(NAV.map(([id, label, href, icon]) =>
     `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
       <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span>
       ${id === 'espace' && state.follows.length ? `<span class="nav-badge">${state.follows.length}</span>` : ''}
-    </a>`).join('');
+    </a>`).join(''));
   const badge = document.getElementById('follow-count');
   if (badge) badge.textContent = state.follows.length ? String(state.follows.length) : '';
+  // Chrome statique (index.html) : marque et pied légal suivent la langue.
+  const brandSub = document.querySelector('.brand-text small');
+  if (brandSub) {
+    if (!brandSub.dataset.fr) brandSub.dataset.fr = brandSub.textContent;
+    brandSub.textContent = translateHtml(brandSub.dataset.fr);
+  }
+  document.querySelectorAll('.legal-footer a').forEach((a) => {
+    if (!a.dataset.fr) a.dataset.fr = a.textContent;
+    a.textContent = translateHtml(a.dataset.fr);
+  });
 }
 
 /* ---------- Chargements à la demande (pages serveur) ---------- */
@@ -69,7 +106,7 @@ function renderNav() {
 let detailPageInflight = null;
 
 async function ensureDetailPage(kind, param, append = false) {
-  const when = kind === 'cfg' ? (state.detailWhen || 'up') : 'all';
+  const when = kind === 'cfg' ? (state.detailWhen || 'past') : 'all';
   const league = kind === 'cfg' ? (state.detailLeague || 'all') : 'all';
   const key = `${kind}:${param}|${when}|${league}`;
   const current = state.detailPage;
@@ -83,7 +120,10 @@ async function ensureDetailPage(kind, param, append = false) {
     const page = await loadMatchesPage({
       signature: kind === 'cfg' ? param : undefined,
       zone: kind === 'zone' ? param : undefined,
-      league: league === 'all' ? undefined : league,
+      // Fiche ligue : le filtre ligue est le paramètre de la route. Sans
+      // lui, la page servie etait la page globale (compteurs et matchs
+      // de toutes les ligues sur la fiche ligue).
+      league: kind === 'league' ? param : league === 'all' ? undefined : league,
       when,
       tri: when === 'up' ? 'date-asc' : 'date-desc',
       limit: 20,
@@ -202,16 +242,17 @@ function renderPage(preserveScroll = false) {
       case 'marche': html = renderMarketDetail(data, param); break;
       case 'ligue': html = renderLeagueDetail(data, param); break;
       case 'zone': html = renderZoneDetail(data, param); break;
-      case 'match': html = renderMatchDetail(data, param); break;
+      case 'match': html = param ? renderMatchDetail(data, param) : notFoundHtml('Ce match'); break;
       case 'explorer': html = renderExplorer(data); break;
       case 'espace': html = renderEspace(data); break;
+      case 'introuvable': html = notFoundHtml('Cette page'); break;
       default: html = renderHome(data);
     }
   }
   document.documentElement.lang = currentLang();
   app.innerHTML = translateHtml(html);
   renderNav();
-  document.title = TITLES[name] || TITLES.home;
+  document.title = translateHtml(titleFor(name, param, state.data));
   const routeKey = `${name}:${param || ''}`;
   if (!preserveScroll) {
     window.scrollTo(0, 0);
@@ -222,7 +263,7 @@ function renderPage(preserveScroll = false) {
   if (routeKey !== lastRouteKey) {
     lastRouteKey = routeKey;
     state.detailTab = 'marches';
-    state.detailWhen = 'up';
+    state.detailWhen = 'past';
     state.detailLeague = 'all';
     state.matchMore = false;
   }
@@ -305,15 +346,15 @@ document.addEventListener('click', async (e) => {
     toast(state.error ? 'Actualisation impossible.' : 'Données actualisées.');
     return;
   }
-  if (action === 'old-seg') { state.oldSeg = value; return renderPage(true); }
-  if (action === 'old-open') {
-    return openDialog(oldSheetHtml(state.data, el.dataset.kind, el.dataset.value), 'Détail');
-  }
-  if (action === 'old-open-full') {
-    closeDialog();
-    window.location.hash = el.dataset.href || '#/';
+  if (action === 'back') {
+    e.preventDefault();
+    const fallback = el.dataset.href || '#/';
+    const prev = state._prevHash;
+    backInProgress = true;
+    window.location.hash = prev && prev !== window.location.hash ? prev : fallback;
     return;
   }
+  if (action === 'old-seg') { state.oldSeg = value; return renderPage(true); }
   if (action === 'lang') { setLang(value); return renderPage(true); }
   if (action === 'close-dialog') return closeDialog();
   if (action === 'glossary') return openDialog(glossaryHtml(), 'Comprendre les chiffres');
@@ -489,6 +530,10 @@ document.addEventListener('click', async (e) => {
 });
 
 window.addEventListener('hashchange', () => {
+  const newHash = window.location.hash || '#/';
+  if (!backInProgress && newHash !== lastHash) state._prevHash = lastHash;
+  backInProgress = false;
+  lastHash = newHash;
   state.route = parseRoute();
   if (state.route.expGroup) state.expGroup = state.route.expGroup;
   renderPage(false);

@@ -616,7 +616,7 @@ export function createApp(sourcesOrCfg = null) {
           body: JSON.stringify({
             title: 'Truevalue Pro · 30 jours',
             description:
-              'Accès complet aux signaux BF×PM, seuils ajustables et 72 signatures sans limite.',
+              'Accès complet aux configurations, seuils ajustables et 72 signatures sans limite.',
             payload: invoicePayload,
             currency: 'XTR',
             prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
@@ -1875,8 +1875,11 @@ export function createApp(sourcesOrCfg = null) {
     const deduped = [...byPair.values()];
     const codeFilter = String(req.query?.code || '');
     const fixtureFilter = String(req.query?.fixtureId || '');
+    // Code a masque (miroir du Worker) : '*' ou '?' = toute valeur du bloc.
+    const wantParts = codeFilter ? codeFilter.split('|').map((part) => part.trim()) : null;
+    const codeMatches = (code) => !wantParts || wantParts.every((part, idx) => !part || part === '*' || part === '?' || String(code || '').split('|').map((x) => x.trim())[idx] === part);
     const filtered = deduped.filter((it) =>
-      (!codeFilter || it.code === codeFilter) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
+      codeMatches(it.code) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
     // Plus forte variation d'abord : ce sont les trajectoires qui racontent quelque chose.
     filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
     const parsedLimit = Number.parseInt(String(req.query?.limit), 10);

@@ -236,6 +236,10 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
     const byCode = await get(base, `/api/lab/v2/movements?code=${encodeURIComponent('1 | Oui | ? | G2')}`);
     assert.ok(byCode.body.total >= 1);
     assert.ok(byCode.body.items.every((it) => it.code === '1 | Oui | ? | G2'));
+    // Code a masque (fiche marge) : '*' = toute valeur du bloc.
+    const byMask = await get(base, `/api/lab/v2/movements?code=${encodeURIComponent('* | Oui | * | *')}`);
+    assert.ok(byMask.body.total >= 1, 'les mouvements d\'une marge se resolvent par masque');
+    assert.ok(byMask.body.items.every((it) => it.code.split('|')[1].trim() === 'Oui'));
     const byFixture = await get(base, '/api/lab/v2/movements?fixtureId=100');
     assert.ok(byFixture.body.total >= 1);
     assert.ok(byFixture.body.items.every((it) => String(it.fixtureId) === '100'));

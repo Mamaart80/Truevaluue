@@ -1006,7 +1006,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const deduped = [...byPair.values()];
       const codeFilter = String(q.get('code') || '');
       const fixtureFilter = String(q.get('fixtureId') || '');
-      const filtered = deduped.filter((it) => (!codeFilter || it.code === codeFilter) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
+      // Code a masque : '*' (marges) ou '?' = n'importe quelle valeur du
+      // bloc, comme le filtre signature de /matches. Sans cela, la fiche
+      // d'une marge n'a jamais aucun mouvement.
+      const wantParts = codeFilter ? codeFilter.split('|').map((part) => part.trim()) : null;
+      const codeMatches = (code) => !wantParts || wantParts.every((part, idx) => !part || part === '*' || part === '?' || String(code || '').split('|').map((x) => x.trim())[idx] === part);
+      const filtered = deduped.filter((it) => codeMatches(it.code) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
       filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
       const parsedLimit = Number.parseInt(String(q.get('limit')), 10);
       const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;

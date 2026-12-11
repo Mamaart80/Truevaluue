@@ -1,63 +1,42 @@
-# Diagnostic — données de production qui ne s'affichent pas
+# Diagnostic — incohérences de navigation (audit Playwright prod, 2026-12-11)
 
-Date : 2026-12-11 · Symptôme rapporté : « les données de l'app en production
-ne s'affichent pas ».
+Méthode : navigation interactive Playwright sur
+`https://truevalue.ratdepromo80.workers.dev` (accueil, segments, Explorer
+11 regroupements, sheets, fiches config/marché/ligue/zone/match, onglets,
+Suivre, Profil, langue EN, login admin sans collecte) + relectures ciblées.
 
-## Preuves recueillies (aucun secret imprimé)
+## Bloquants (lot 1)
 
-1. **Ancienne URL Render morte** : `https://truevalue-zsw1.onrender.com`
-   répond HTTP 503 « Service Suspended » (HTML Render). API Render :
-   service `suspended`, suspenders `["billing"]`. Toute visite par cette
-   URL (favori, lien partagé, canonique) n'affiche aucune donnée.
-2. **Production réelle = Worker Cloudflare** `truevalue`
-   (`https://truevalue.ratdepromo80.workers.dev`, déployé et modifié le
-   2026-12-11) : `/api/health` 200, `/api/ready` 200 (`supabase`, `ok`),
-   `/api/observatoire/overview` 200 — **689 observations**, période
-   2026-11-29 → 2026-12-11. Les données existent en base Supabase.
-3. **Telegram déjà repointé** : `getWebhookInfo.url` et bouton Mini App
-   (`getChatMenuButton`) pointent sur `workers.dev`. Secrets Worker
-   présents (`ADMIN_PASSCODE`, `SESSION_SECRET`, `SUPABASE_*`,
-   `TELEGRAM_*`, `CRON_SECRET`, `PUBLIC_BASE_URL`). Les pages légales
-   servent bien le canonique `workers.dev`.
-4. **UI vérifiée en navigateur (Playwright, prod chaude)** : l'accueil
-   affiche bien les données (689 matchs, meilleure configuration, motifs).
-   Donc pas de panne totale côté Worker chaud.
-5. **Échec reproductible à froid — cause principale** :
-   `GET /api/observatoire/configurations` (chargé à chaque accueil,
-   `site/modules/core.js` `loadObservatoire`) :
-   - payload **10 445 917 octets** décodés (578 Ko gzip) ;
-   - 3 appels cache-bust à froid → **503 Error 1102 « Worker exceeded
-     resource limits » ×2**, puis 200 au 3ᵉ (0,9–2,1 s par tentative) ;
-   - ensuite `cf-cache-status: HIT` (cache edge 60 s) et tout passe.
-   Le client ne retente qu'**une** fois les 5xx
-   (`fetchRetryGet`, `site/modules/api.js`) puis `catch → null`
-   (`core.js`) : sections configurations/marges **vides** pour le
-   premier visiteur d'une colo/isolate froid ou après expiration du
-   cache edge (60 s).
-6. **Pourquoi 1102** : `buildStats` (parité `worker/index.js` /
-   `server.js`) calcule `par_ligue_marche` pour les 19 configurations
-   **et les 97 marges** : 7 808 041 octets sur 10 445 917 viennent des
-   marges, dont chaque entrée ligue×marché répète le texte complet
-   d'avertissement ROI (~190 caractères) de `simulatedRoi`. Calcul =
-   filtres répétés records×ligues×marchés pour 116 groupes, à froid
-   sur le tier gratuit (CPU/mémoire) → dépassement intermittent.
-7. **Facteur aggravant** : `site/index.html` canonique/OG codé en dur
-   sur l'URL Render suspendue (lignes 9, 13, 15, 19) ; défauts
-   `PUBLIC_BASE_URL` idem dans `worker/index.js`, `src/config.js`,
-   `server.js`, `site/legal.js`. Le secret Worker écrase le défaut
-   (légal OK), mais l'accueil statique renvoie les partages vers la
-   page « suspended ».
+1. **Fiche Ligue fausse** : en-tête = totaux globaux (639 joués, 36 à venir,
+   taux 55 %) pour toute ligue (Israël et France testées) ; « Matchs de
+   cette ligue » liste tous les matchs (20 du jour, « 655 autres »).
+   L’API filtre correctement (`matches?league=ISRAEL…` → total 16, que
+   cette ligue) : le bug est dans le câblage client (`state.detailPage`
+   de la fiche ligue alimenté par la page globale `upcoming`).
+2. **Onglet Matchs (fiche config)** : défaut « À venir · 0 » → écran vide
+   alors que « Joués · 23 » existe.
+3. **Fiche marge** (`* | Oui | 1 | G4`) : Brier toujours « — » (le mapping
+   client des marges lit `m.brier`, absent du payload, au lieu de
+   `m.marches['1x2'].brier`) ; onglets Matchs/Mouvements vides (filtres
+   signature exacts côté serveur alors que le code contient `*`).
 
-## Catégorie de cause
+## Systémique (lot 2, décisions Q2-Q9 approuvées)
 
-- Primaire : limites de ressources du Worker gratuit à froid sur un
-  endpoint analytique surdimensionné (1102), amplifié par un cache
-  edge court (60 s) et une seule retentative client.
-- Secondaire : URL publique historique (Render suspendu pour
-  facturation) encore canonique dans le HTML statique.
-
-## Hors cause (vérifié)
-
-Données Supabase présentes et fraîches ; collecte active (689 obs,
-jusqu'à aujourd'hui) ; secrets Worker/Telegram présents et cohérents ;
-auth anonyme OK ; `/api/ready` 200.
+- Navigation à deux patrons : boutons→sheet (accueil/Explorer, 2 clics,
+  hors URL) vs liens directs (fiches).
+- Sheets : boutons de destination hétérogènes selon le regroupement,
+  « ROI SIMULÉ ROI +x % » doublé (mk/lg/zone).
+- Titres `<title>` absents pour config/marché/ligue/match ; zone sans
+  onglet actif (mapping `app.js`).
+- Retours arrière toujours vers l’accueil (sauf zone→Explorer) ;
+  route inconnue → accueil silencieux ; `#/match` sans paramètre bloqué
+  en « Chargement du match… » éternel.
+- Terminologie : signaux/observations/joués-signaux (unités mixtes,
+  « signal » jamais défini), Over/Under vs Plus/Moins, MT vs Mi-temps,
+  1X2 vs Résultat, « Petit échantillon » seuils <30 et <10, double badge
+  échantillon fiche config, glossaire in-app amputé vs `GLOSSARY.md`,
+  accords (« 1 joués », « 1 matchs », « marché(s) »), heures 00:00
+  factices, fenêtre « récent 30 j » ≈ globale sur 12 j de données.
+- i18n EN à moitié traduite (nav/dates/badges FR).
+- Profil anonyme : « Charger le statut » alertes sans effet ni message ;
+  fiche Zone : ROI/tendance globaux, pas de Suivre.

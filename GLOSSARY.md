@@ -65,3 +65,16 @@ observés (signature complète) ; se lit aussi marché par marché.
 Relevé des cotes d'un match à un passage de collecte. L'historique des
 snapshots d'un match permet de suivre l'évolution des probabilités entre
 l'ouverture et la clôture.
+
+**Zone**
+Regroupement géographique des ligues par préfixe avant « : » (« ENGLAND: … »).
+Une ligue sans préfixe est sa propre zone.
+
+**Motif**
+Configuration dont le taux de confirmation s'écarte du reste des matchs
+au-delà du hasard, après correction des comparaisons multiples (FDR).
+Minimum 100 matchs joués évaluables.
+
+**Convergences**
+Sur un match, marchés où tous les bookmakers désignent le même favori
+(neutres et contradictions comptent les désaccords).

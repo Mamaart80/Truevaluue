@@ -3,6 +3,7 @@
 
 import { api } from './api.js';
 import { state, saveFollows, followKey } from './state.js';
+import { locale } from './i18n.js';
 
 export const esc = (value) =>
   String(value ?? '')
@@ -19,7 +20,19 @@ export const txt = (v) => (v == null ? '' : String(v));
 
 export const fmtPct = (v) => (isNum(v) ? `${Math.round(+v)}\u00a0%` : '—');
 export const fmt1 = (v) => (isNum(v) ? (+v).toFixed(1).replace('.', ',') : '—');
-export const fmtInt = (v) => (isNum(v) ? new Intl.NumberFormat('fr-FR').format(+v) : '—');
+export const fmtInt = (v) => (isNum(v) ? new Intl.NumberFormat(locale()).format(+v) : '—');
+// Accord du singulier : « 1 match », « 2 matchs », « 0 match » au pluriel en français d’usage courant des listes.
+export const plur = (n, sing, plurForm) => `${fmtInt(n) ?? n} ${n === 1 ? sing : plurForm}`;
+// Favori affiche : sur les marchés de buts, l’anglais du payload (« Over »)
+// devient la direction française (« Plus » / « Moins »).
+export function favoriteLabel(key, fav) {
+  if (!fav) return null;
+  if (String(key || '').startsWith('over-under-')) {
+    if (fav === 'Over') return 'Plus';
+    if (fav === 'Under') return 'Moins';
+  }
+  return String(fav);
+}
 export const fmtBrier = (v) => (isNum(v) ? (+v).toFixed(3).replace('.', ',') : '—');
 export const fmtRoi = (v) => (isNum(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)}\u00a0%` : '—');
 
@@ -130,7 +143,7 @@ export function leagueStyle(name) {
 
 export function fmtDate(ms, opts = {}) {
   if (!Number.isFinite(ms) || ms <= 0) return '—';
-  return new Intl.DateTimeFormat('fr-FR', opts).format(new Date(ms));
+  return new Intl.DateTimeFormat(locale(), opts).format(new Date(ms));
 }
 export const dayLabel = (ms) => fmtDate(ms, { weekday: 'long', day: 'numeric', month: 'long' });
 export const timeLabel = (ms) => fmtDate(ms, { hour: '2-digit', minute: '2-digit' });
@@ -214,7 +227,7 @@ export async function loadMatchesPage(params = {}, fetcher = api.matches) {
     matchs: (Array.isArray(payload?.matchs) ? payload.matchs : []).map(normalizeMatch),
     total: num(payload?.total) ?? 0,
     counts: payload?.counts || null,
-    leagues: Array.isArray(payload?.leagues) ? payload.leagues : [],
+    leagues: Array.isArray(payload?.leagues) ? [...payload.leagues].sort((a, b) => a.localeCompare(b, locale())) : [],
     dates: Array.isArray(payload?.dates) ? payload.dates : [],
     params: q,
   };
@@ -283,7 +296,9 @@ export async function loadObservatoire(force = false) {
     parts: decodeSignature(txt(m.code)),
     n: num(m.n),
     taux: num(m.taux),
-    brier: num(m.brier),
+    // Le payload ne porte pas de brier au niveau marge : celui du marché
+    // Résultat (même repli que les configurations complètes).
+    brier: num(m.marches?.['1x2']?.brier) ?? num(m.brier),
     roi: roiFrom(m.roi_indicatif),
     joues: num(m.joues),
     own: [],
@@ -322,7 +337,7 @@ export async function loadObservatoire(force = false) {
       ...(Array.isArray(matchRes?.leagues) ? matchRes.leagues : []),
       ...matches.map((m) => m.league),
     ].map(txt).filter(Boolean)),
-  ].sort((a, b) => a.localeCompare(b, 'fr'));
+  ].sort((a, b) => a.localeCompare(b, locale()));
   const perLeague = perfRes?.par_ligue || {};
   const leagues = leagueNames.map((name) => {
     const own = byLeague.get(name) || [];
@@ -494,7 +509,7 @@ export function buildExplorerRows(data, group = 'cfg') {
   if (group === 'mk') {
     return data.markets.map((m) => ({
       label: m.label,
-      detail: `${m.favorite ? `Favori le plus fréquent : ${m.favorite} · ` : ''}${m.n} signaux`,
+      detail: `${m.favorite ? `Favori le plus fréquent : ${favoriteLabel(m.key, m.favorite)} · ` : ''}${m.n} matchs évaluables`,
       taux: m.taux, brier: m.brier, roi: m.roi, n: m.n, mk: m.key, lg: null, cfg: null,
     }));
   }
@@ -508,7 +523,7 @@ export function buildExplorerRows(data, group = 'cfg') {
   if (group === 'mk-lg') {
     return (data.cells || []).map((cell) => ({
       label: `${goalMarketLabel(cell.market, txt(cell.favorite) || null)} · ${cell.league}`,
-      detail: `${cell.n} signaux`,
+      detail: `${cell.n} matchs évaluables`,
       taux: num(cell.taux), brier: num(cell.brier), roi: roiFrom(cell.roi_indicatif), n: num(cell.n) ?? 0,
       mk: cell.market, lg: cell.league, cfg: null,
     }));
@@ -557,7 +572,7 @@ export function buildExplorerRows(data, group = 'cfg') {
     }
     return [...agg.values()].map((a) => ({
       label: `${a.zone} · ${marketLabel(a.market)}`,
-      detail: `${a.n} signaux (tous marchés)`,
+      detail: `${a.n} évaluations (tous marchés)`,
       taux: a.n ? Math.round((a.hits / a.n) * 1000) / 10 : null,
       brier: a.n ? Math.round((a.brierSum / a.n) * 1000) / 1000 : null,
       roi: null, n: a.n, mk: a.market, lg: null, cfg: null, zone: a.zone, zoneMk: true,
@@ -566,7 +581,7 @@ export function buildExplorerRows(data, group = 'cfg') {
   if (group === 'zone') {
     return (data.zones || []).map((z) => ({
       label: z.name,
-      detail: `${z.n} signaux (tous marchés)`,
+      detail: `${z.n} évaluations (tous marchés)`,
       taux: z.taux, brier: z.brier, roi: z.roi, n: z.n, mk: null, lg: null, cfg: null, zone: z.name,
     }));
   }
@@ -582,7 +597,7 @@ export function buildExplorerRows(data, group = 'cfg') {
   // group === 'cfg' (défaut)
   return data.configurations.map((c) => ({
     label: c.label,
-    detail: `${c.code} · ${c.n} observés`,
+    detail: `${c.code} · ${c.n} matchs observés`,
     taux: c.taux, brier: c.brier, roi: c.roi, n: c.joues, mk: null, lg: null, cfg: c.code,
     recent: c.recent || null,
   }));

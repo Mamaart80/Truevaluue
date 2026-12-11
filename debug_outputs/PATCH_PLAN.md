@@ -1,45 +1,53 @@
-# Plan de correctif minimal (approuvé par la demande « règle le problème »)
+# Plan — incohérences navigation (Q1-Q9 approuvées par l'utilisateur : oui à tout)
 
-Aucun changement de schéma ni de données. Parité `worker/index.js` ↔
-`server.js` conservée (test de parité legacy/migré existant).
+## Lot 1 (bloquants)
 
-1. **`buildStats` (worker + server)** :
-   - ne plus calculer `par_ligue_marche` pour les marges (`extra.marginal`)
-     → `{}` (le frontend gère déjà l'absence : « Détail par marché
-     indisponible pour cette ligue »). Conserve le plein détail pour les
-     19 configurations réelles.
-   - alléger les `roi_indicatif` imbriqués (`par_ligue_marche`,
-     `roi_par_ligue`) : garder `{staked, profitUnits, roiPct}` (seuls
-     champs lus par `roiFrom` côté client), ne plus répéter
-     avertissement/bases/version à chaque ligue×marché.
-   - Effet attendu : payload ~10,4 Mo → ~2 Mo, et surtout suppression
-     du gros du calcul à froid (97 marges × ligues × marchés).
-2. **Cache edge Worker** : `s-maxage` 60 s → 300 s pour les lectures
-   analytiques lourdes (configurations/performance) uniquement ; autres
-   routes inchangées à 60 s. Divise par ~5 les recalculs à froid.
-3. **Client** (`site/modules/api.js`) : `fetchRetryGet` retente les GET
-   5xx jusqu'à 3 tentatives avec petit délai (l'isolate se réchauffe
-   entre tentatives ; mesuré : succès à la 3ᵉ tentative à froid).
-4. **URL canonique** : remplacer `truevalue-zsw1.onrender.com` par
-   `truevalue.ratdepromo80.workers.dev` dans `site/index.html`,
-   `worker/index.js`, `src/config.js`, `server.js`, `site/legal.js`
-   (défauts ; le secret `PUBLIC_BASE_URL` du Worker reste prioritaire).
-   `render.yaml` inchangé (chemin de retour arrière Render).
+- Fiche ligue : alimenter `detailPage`/`counts` par la page filtrée ligue
+  (vérifier `ensureDetailPage` + clé de cache) ; à défaut de page,
+  retomber sur les matchs de la ligue de la fenêtre, jamais le global.
+- Onglet Matchs config : défaut sur « Joués » (les preuves) ; « À venir »
+  reste accessible en un clic.
+- Fiche marge : Brier marge via `marches['1x2'].brier` ; filtres signature
+  « à masque » (`*` = n’importe quelle valeur) côté serveur+worker pour
+  `/matches` (param signature) et `/movements` (param code), pour que
+  Matchs/Mouvements des marges se remplissent.
+
+## Lot 2 (système, Q2-Q9)
+
+- Q2 Liens directs `<a>` partout où un `old-open` ouvrait une sheet de
+  navigation (accueil, Explorer, onglet Ligues config) ; destinations :
+  cfg→config, mk→marché, lg→ligue, zone→zone, cfg-mk/cfg-lg→config,
+  mk-lg→marché, zone-mk→zone, cfglg→ligue. La sheet glossaire (dialogue,
+  non navigation) est conservée.
+- Q3 Unité UI « matchs » (observés/évaluables/joués) ; suppression de
+  « signaux », « joués/signaux », « observations » dans les textes
+  d’interface (les agrégats multi-marchés zone-mk et la tendance ligue
+  par enregistrements disent « évaluations » pour rester exacts).
+- Q4 Favoris traduits : Over→Plus, Under→Moins sur les marchés de buts ;
+  « MT »→« Mi-temps » ; « Favori 1X2 »→« Favori Résultat (1X2) ».
+- Q5 Titres propres par fiche (entité comprise), zone → onglet Explorer
+  actif, retours contextuels (page précédente mémorisée en session,
+  repli = page parente logique).
+- Q6 Glossaire in-app aligné sur `GLOSSARY.md` (+ Convergences, Zone,
+  Motif ajoutés aux deux endroits) : Configuration, Marché, Favori,
+  Couverture, Relevé/Snapshot, Petit échantillon (existant), etc.
+- Q7 Seuil unique Petit échantillon <30 (fiche ligue/zone alignées) ;
+  un seul badge d’échantillon sur la fiche config.
+- Q8 Route inconnue → page Introuvable explicite ; alias conservés ;
+  `#/match` sans paramètre → Introuvable (plus de chargement éternel).
+- Q9 Anglais terminé sur le chrome (nav, titres, dates, badges, segments,
+  intro accueil) ; formats de date localisés selon la langue.
+- Divers relevés : accords pluriels (helper), heures 00:00 masquées quand
+  l’heure est factice (date seule), « récent 30 j » reformulé quand la
+  fenêtre couvre tout l’historique, note Brier de l’accueil corrigée,
+  Profil anonyme alertes : message explicite hors Telegram, fiche Zone :
+  ROI/tendance scopés zone (vérifier le calcul serveur), admin : libellés
+  de session explicites.
 
 ## Vérification
 
-- `npm run build && npm run lint && npm test`
-- Test ajouté : marges sans `par_ligue_marche`, ROI imbriqués allégés
-  (conservent `staked`/`roiPct`), configurations inchangées sur ce champ.
-- Déploiement Worker (`wrangler deploy`, token `<REDACTED>` depuis `.env`),
-  puis sondes prod : `configurations` à froid (cache-bust répétés),
-  `/api/ready`, accueil navigateur, canonique servi.
-
-## Risques / retour arrière
-
-- Détail ligue×marché indisponible dans la fiche d'une *marge*
-  uniquement (message déjà prévu) ; page configuration complète inchangée.
-- Aucune donnée touchée. Retour arrière = redéployer le commit précédent
-  (`078a5ec`) ; Render/Supabase intacts.
-- Pas de push/commit Git sans demande explicite (AGENTS.md) : le code
-  reste local, seul le Worker déployé change.
+build + lint + tests (ajouts : signature à masque matches/movements,
+brier marge, route inconnue) ; déploiement Worker ; re-navigation
+Playwright prod sur les points 9/11/12 et échantillons lot 2.
+Aucun push/commit sans demande (l'utilisateur a approuvé les correctifs
+et le déploiement finaux seulement après vérification — à confirmer).
