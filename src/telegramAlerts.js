@@ -325,7 +325,12 @@ export class TelegramAlerts {
     });
   }
 
-  async _evaluateLab({ observations = [], nowMs = Date.now() } = {}) {
+  async _evaluateLab({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
+    // Budget de tentatives d'envoi pour ce tick (defaut : illimite). Le
+    // Worker borne ce budget pour garder de la marge sous la limite de
+    // subrequests par invocation ; le solde est repris au tick suivant,
+    // l'etat envoye etant persiste en fin de passe reussie.
+    const cap = Number.isFinite(maxAttempts) ? Math.max(0, Math.trunc(maxAttempts)) : Infinity;
     const state = this._prune(this._state(), nowMs);
     const day = dateKey(nowMs);
     const sent = state.sent[day] || {};
@@ -340,8 +345,10 @@ export class TelegramAlerts {
       .slice(-100);
 
     let envoyees = 0;
+    let attempts = 0;
     const deactivated = new Set();
     for (const obs of candidates) {
+      if (attempts >= cap) break;
       const signalKey = `observatoire::${obs.fixtureId}::${String(obs.date || '').slice(0, 10)}`;
       const sides = obs.markets?.['1x2'] || [];
       const fav = sides.reduce((best, s) => {
@@ -363,6 +370,8 @@ export class TelegramAlerts {
           `${esc(obs.signature?.code || '?')} · ${t.favorite} ${esc(fav?.label || '?')} ${fav ? Math.round(fav.probPct) : '—'} %\n` +
           `${t.stopHint}\n${t.disclaimer}`
         );
+        if (attempts >= cap) break;
+        attempts += 1;
         const res = await this._deliver(sub.chat_id, text);
         if (!res.ok) {
           if (res.status === 403 || res.status === 400) deactivated.add(sub.telegram_user_id);

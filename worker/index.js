@@ -39,6 +39,10 @@ import { SupabaseBlobStore, MiniSettings } from './store.js';
 import { runCollectTick } from './collect.js';
 
 const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+// Budget d'envois d'alertes par tick cron : avec l'hydratation (<=1), la
+// collecte (<=~16) et le flush (<=3), 25 tentatives gardent le tick sous
+// la limite de 50 subrequests/invocation du tier gratuit.
+const ALERT_MAX_ATTEMPTS_PER_TICK = 25;
 const PUBLIC_BASE_URL = 'https://truevalue-zsw1.onrender.com';
 const CSP_HTML = "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
 
@@ -866,7 +870,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     let alertes = null;
     try {
-      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
       alertes = { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
       alertes = { envoyees: 0, erreur: err?.message || String(err) };

@@ -336,3 +336,30 @@ test('API alertes : chat_id client ignoré, 409 sans chat connu, réglages seuls
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('budget de tick : maxAttempts borne les envois, le solde part au tick suivant sans doublon', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({
+      cfg: {},
+      calibration,
+      sendMessage: async (m) => sent.push(m),
+    });
+    for (let i = 0; i < 30; i += 1) a.subscribe(`u${i}`, `chat${i}`);
+    const observations = [0, 1, 2].map((k) => labObs({ fixtureId: 100 + k, home: `Home${k}` }));
+
+    const first = await a.evaluateLabAndSend({ observations, nowMs: NOW, maxAttempts: 25 });
+    assert.equal(first.envoyees, 25);
+    assert.equal(sent.length, 25);
+
+    const second = await a.evaluateLabAndSend({ observations, nowMs: NOW, maxAttempts: 25 });
+    assert.equal(second.envoyees, 25);
+    assert.equal(sent.length, 50);
+
+    const pairs = sent.map((m) => `${m.chat_id}|${/Home\d/.exec(m.text)?.[0]}`);
+    assert.equal(new Set(pairs).size, pairs.length, 'aucun destinataire ne reçoit deux fois la même nouveauté');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

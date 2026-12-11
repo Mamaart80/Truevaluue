@@ -115,7 +115,8 @@ exceeded »).
 | `PUBLIC_BASE_URL` | URL publique finale (domaine workers.dev ou perso) | après 1er déploiement |
 
 Variables non secrètes déjà dans `worker/wrangler.toml` :
-`LAB_RETENTION_DAYS=90`, `WORKER_BATCH_SIZE=6`. `PAYMENTS_ENABLED`
+`LAB_RETENTION_DAYS=90`, `WORKER_BATCH_SIZE=6`,
+`FLASHSCORE_DELAY_MS=400` (mur d’un tick ~5 s au lieu de ~12–20 s). `PAYMENTS_ENABLED`
 reste absent (= désactivé) tant que l'abonnement n'est pas lancé.
 
 Prérequis d'accès (au choix, hors dépôt) : `npx wrangler login`, ou

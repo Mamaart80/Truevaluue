@@ -28,6 +28,10 @@ enabled = true
 [vars]
 LAB_RETENTION_DAYS = "90"
 WORKER_BATCH_SIZE = "6"
+# Espacement des appels Flashscore : 400 ms (plancher code 200 ms, jitter
+# integre 0,8x-1,5x). A 1500 ms, un tick depassait ~20 s de temps mur et
+# pouvait etre tue par le runtime ; a 400 ms, un lot tient en ~5 s.
+FLASHSCORE_DELAY_MS = "400"
 
 # Secrets (jamais en clair ici) : ADMIN_PASSCODE, SESSION_SECRET,
 # CRON_SECRET, SUPABASE_URL, SUPABASE_SECRET_KEY, TELEGRAM_BOT_TOKEN,
