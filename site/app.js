@@ -54,7 +54,12 @@ function titleFor(name, param, data) {
 }
 
 function parseRoute() {
-  const raw = String(location.hash || '#/').replace(/^#\/?/, '');
+  // Lancement Mini App Telegram : le client ajoute tgWebAppData,
+  // tgWebAppVersion, tgWebAppPlatform… au fragment. Ces paramètres ne
+  // sont pas une route : sans ce filtre, toute ouverture depuis
+  // Telegram tombait sur la page Introuvable.
+  const raw = String(location.hash || '#/').replace(/^#\/?/, '')
+    .split('&').filter((part) => !/^tgWebApp\w*=/.test(part)).join('&');
   const [head, ...rest] = raw.split('/');
   const param = rest.length ? decodeURIComponent(rest.join('/')) : null;
   // Les anciennes routes (configurations, marches, ligues, explorer,

@@ -1,7 +1,7 @@
 // Helpers purs et chargement des données de l'Observatoire.
 // Aucune valeur absente n'est inventée : elle reste null et s'affiche « — ».
 
-import { api } from './api.js';
+import { api, getToken } from './api.js';
 import { state, saveFollows, followKey } from './state.js';
 import { locale } from './i18n.js';
 
@@ -420,7 +420,10 @@ function migrateFollows(data) {
 }
 
 // Le serveur filtre les alertes Observatoire sur ce périmètre.
+// Sans session Telegram (jeton), le serveur refuse de toute façon :
+// inutile d'émettre le POST au boot d'un visiteur anonyme.
 export function syncFollows() {
+  if (!getToken()) return Promise.resolve(null);
   const followedObservatoire = state.follows
     .filter((f) => f.mode !== 'none')
     .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, min: f.min || 'all' }));

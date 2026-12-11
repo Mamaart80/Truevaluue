@@ -1,42 +1,53 @@
-# Diagnostic — incohérences de navigation (audit Playwright prod, 2026-12-11)
+# Diagnostic — page affichée à la connexion sur l'app (2026-12-11)
 
-Méthode : navigation interactive Playwright sur
-`https://truevalue.ratdepromo80.workers.dev` (accueil, segments, Explorer
-11 regroupements, sheets, fiches config/marché/ligue/zone/match, onglets,
-Suivre, Profil, langue EN, login admin sans collecte) + relectures ciblées.
+Méthode : Playwright prod (contexte frais fr-FR, horodatage du premier
+paint, URLs de lancement Telegram simulées, SDK Telegram simulé injecté).
 
-## Bloquants (lot 1)
+## Ce qui s'affiche, selon le canal d'ouverture
 
-1. **Fiche Ligue fausse** : en-tête = totaux globaux (639 joués, 36 à venir,
-   taux 55 %) pour toute ligue (Israël et France testées) ; « Matchs de
-   cette ligue » liste tous les matchs (20 du jour, « 655 autres »).
-   L’API filtre correctement (`matches?league=ISRAEL…` → total 16, que
-   cette ligue) : le bug est dans le câblage client (`state.detailPage`
-   de la fiche ligue alimenté par la page globale `upcoming`).
-2. **Onglet Matchs (fiche config)** : défaut « À venir · 0 » → écran vide
-   alors que « Joués · 23 » existe.
-3. **Fiche marge** (`* | Oui | 1 | G4`) : Brier toujours « — » (le mapping
-   client des marges lit `m.brier`, absent du payload, au lieu de
-   `m.marches['1x2'].brier`) ; onglets Matchs/Mouvements vides (filtres
-   signature exacts côté serveur alors que le code contient `*`).
+### Navigateur classique (`GET /`)
+1. HTML statique : header + footer + `<main id="app">` **vide**, nav vide
+   tant que le module JS n'a pas tourné.
+2. Dès le module chargé : skeleton « Observatoire des marchés —
+   Chargement des données… » (t=350 ms et t=1500 ms toujours en
+   chargement sur ce poste).
+3. Puis l'accueil complet (données en ~4 s) : hero « Meilleure
+   configuration », Motifs, Explorer les preuves, footer légal.
+   Aucune erreur JS ; `/api/v2/alertes` en 401 (anonyme, attendu),
+   plus un POST alertes 401 du `syncFollows` au boot même sans suivi.
 
-## Systémique (lot 2, décisions Q2-Q9 approuvées)
+### Mini App Telegram (bouton menu → `workers.dev`)
+🔴 **Page « Introuvable » affichée à l'ouverture** (reproduit) :
+Telegram lance l'app avec `#tgWebAppData=…&tgWebAppVersion=…` dans le
+fragment. `parseRoute()` prend ce fragment pour une route inconnue →
+depuis le lot 2 (route inconnue explicite, Q8), l'app rend la page
+Introuvable au lieu de l'accueil. Avant ce lot, le repli silencieux sur
+l'accueil masquait le problème.
 
-- Navigation à deux patrons : boutons→sheet (accueil/Explorer, 2 clics,
-  hors URL) vs liens directs (fiches).
-- Sheets : boutons de destination hétérogènes selon le regroupement,
-  « ROI SIMULÉ ROI +x % » doublé (mk/lg/zone).
-- Titres `<title>` absents pour config/marché/ligue/match ; zone sans
-  onglet actif (mapping `app.js`).
-- Retours arrière toujours vers l’accueil (sauf zone→Explorer) ;
-  route inconnue → accueil silencieux ; `#/match` sans paramètre bloqué
-  en « Chargement du match… » éternel.
-- Terminologie : signaux/observations/joués-signaux (unités mixtes,
-  « signal » jamais défini), Over/Under vs Plus/Moins, MT vs Mi-temps,
-  1X2 vs Résultat, « Petit échantillon » seuils <30 et <10, double badge
-  échantillon fiche config, glossaire in-app amputé vs `GLOSSARY.md`,
-  accords (« 1 joués », « 1 matchs », « marché(s) »), heures 00:00
-  factices, fenêtre « récent 30 j » ≈ globale sur 12 j de données.
-- i18n EN à moitié traduite (nav/dates/badges FR).
-- Profil anonyme : « Charger le statut » alertes sans effet ni message ;
-  fiche Zone : ROI/tendance globaux, pas de Suivre.
+🔴 **Connexion Telegram impossible en l'état** : aucun
+`<script src="https://telegram.org/js/telegram-web-app.js">` n'est servi
+(vérifié dans `site/index.html` et les assets du Worker) alors que
+`initTelegram()` dépend de `window.Telegram.WebApp`. Sans SDK :
+`window.Telegram === undefined` → pas d'`authenticateTelegram()`, pas de
+jeton de session, alertes toujours en 401, thème/langue Telegram ignorés.
+Preuve du câblage aval : avec un faux SDK injecté, `POST
+/api/auth/telegram` est bien émis (401 attendu avec des données factices).
+
+### Connexion admin (Profil, manuel)
+Fonctionne : après saisie du code, le panneau Administration remplace le
+formulaire (vérifié en session précédente avec le vrai code, aucune
+collecte déclenchée).
+
+## Catégorie de cause
+
+Régression d'intégration Telegram sur deux points indépendants :
+(a) paramètres de lancement non filtrés par le routeur (#) ;
+(b) SDK Telegram jamais chargé par la page. Le parcours navigateur
+classique n'est pas affecté (hors skeleton initial de quelques secondes,
+comportement normal).
+
+## Hors cause
+
+Données et API (voir historique : 690 matchs, endpoints 200),
+CSP (telegram.org est déjà autorisé en `script-src`),
+secret webhook et bouton menu déjà pointés sur workers.dev.

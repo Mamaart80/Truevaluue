@@ -1,22 +1,27 @@
 {
-  "subject": "Incohérences de navigation, fiches et termes (audit Playwright prod)",
+  "subject": "Page affichée à la connexion sur l'app",
   "diagnosis": "debug_outputs/DIAGNOSIS.md",
   "patch_plan": "debug_outputs/PATCH_PLAN.md",
-  "approval": "Utilisateur : oui à Q1-Q9 (grilling) le 2026-12-11",
+  "likely_cause_category": "Intégration Telegram : paramètres de lancement (#tgWebAppData) non filtrés par parseRoute -> page Introuvable à l'ouverture Mini App (régression du lot route inconnue) ; SDK telegram-web-app.js jamais chargé -> window.Telegram undefined, aucune authentification possible",
+  "evidence": [
+    "Playwright prod, URL /#tgWebAppData=fake&tgWebAppVersion=7.2 -> h1 'Introuvable' (au lieu de l'accueil)",
+    "Idem avec faux SDK Telegram injecté : POST /api/auth/telegram bien émis, mais toujours Introuvable",
+    "GET / en navigateur fr-FR : skeleton 'Chargement des données…' à t=350ms et t=1500ms, accueil complet ensuite (~4s), window.Telegram=undefined (normal hors Telegram)",
+    "site/index.html servi : aucun <script> telegram.org (seul /app.js), alors que CSP script-src autorise déjà telegram.org",
+    "Admin Profil : connexion par code fonctionnelle (vérifié session précédente)"
+  ],
+  "browser_home_ok": true,
+  "approval": "Utilisateur : oui, corriger + déployer (question explicite)",
   "status": "fixed-and-deployed",
   "fix": [
-    "Lot 1: filtre ligue manquant dans ensureDetailPage (fiche ligue globale), défaut onglet Matchs 'past', Brier des marges via marches['1x2'], filtre mouvements à masque (*/?) worker+server",
-    "Lot 2: liens directs partout (suppression old-open/oldSheetHtml), unité 'matchs' (évaluations pour les agrégats multi-marchés), favoris Plus/Moins, Mi-temps, Favori Résultat (1X2), titres par fiche, zone onglet Explorer, retours contextuels, route inconnue explicite, glossaire aligné GLOSSARY.md, seuil unique <30 + badge échantillon unique, accords pluriels, heures 00:00 masquées, fenêtre récente honnête, EN chrome terminé (nav/titres/dates/badges/marque/footer), alertes anonyme explicites, libellés admin"
+    "parseRoute (site/app.js) : filtre les segments tgWebApp*= du fragment avant routage",
+    "site/index.html : <script src=https://telegram.org/js/telegram-web-app.js> dans le head (CSP déjà compatible)",
+    "syncFollows (core.js) : aucun POST sans jeton de session"
   ],
   "verification": {
-    "tests": "npm run build OK, npm run lint OK, npm test 159/159 (dont nouveau test mouvements à masque)",
-    "deploy": "wrangler deploy -> versions 7ac807d8 puis e19924db (correctif chrome EN statique)",
-    "prod_playwright": "23/23 contrôles ciblés verts (fiche ligue scopée 16 matchs Israël, onglet Matchs par défaut rempli, marge Brier/Matchs/Mouvements remplis, titres, nav zone, retours contextuels, route inconnue, liens directs, glossaire, EN)"
+    "tests": "build OK, lint OK, 159/159",
+    "deploy": "wrangler -> 2aff9649-dcbc-457e-a2b4-eed33e2877b6",
+    "prod_playwright": "URL lancement Telegram -> accueil Observatoire (SDK réel : POST /api/auth/telegram émis depuis les données de lancement) ; SDK chargé en navigateur classique sans erreur ; faux SDK -> accueil ; navigateur normal inchangé, plus de POST alertes anonyme au boot"
   },
-  "remaining_known": [
-    "Pas de bouton Suivre pour les zones (suivis cfg/mk/lg uniquement) — non couvert par Q1-Q9",
-    "Hero « Meilleure configuration » sur seuil >=20 joués (inchangé, hors Q)",
-    "ru/es : dictionnaires toujours partiels (Q9 visait l'anglais)",
-    "Aucun commit/push effectué pour ce lot (en attente de demande)"
-  ]
+  "not_done": "Aucun commit/push pour ce lot (en attente de demande explicite)"
 }
