@@ -44,30 +44,43 @@ export class SupabaseBlobStore {
     if (this.loaded) return this.loaded;
     this.loaded = (async () => {
       if (!this.enabled) return { loaded: [] };
-      const keys = STORE_FILES.map((k) => encodeURIComponent(k)).join(',');
-      const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${keys})`, {
-        headers: this.headers(),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!res.ok) throw new Error(`Supabase hydrate: HTTP ${res.status}`);
-      const rows = await res.json();
       const loaded = [];
-      for (const row of Array.isArray(rows) ? rows : []) {
-        if (!STORE_FILES.includes(row.key) || typeof row.raw !== 'string') continue;
-        // Validation par parsing seulement pour les petits fichiers : le
-        // gros fichier d'observations est parse une seule fois, a la
-        // demande (getJson), pas une deuxieme fois ici.
-        if (row.key !== 'lab-observations.json') {
+      const fetchRows = async (keys) => {
+        const encoded = keys.map((k) => encodeURIComponent(k)).join(',');
+        const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${encoded})`, {
+          headers: this.headers(),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) throw new Error(`Supabase hydrate: HTTP ${res.status}`);
+        return res.json();
+      };
+      const accept = (row, allowed, validate) => {
+        if (!allowed.includes(row.key) || typeof row.raw !== 'string' || this.texts.has(row.key)) return;
+        if (validate) {
           try {
             JSON.parse(row.raw);
           } catch {
             console.warn(`Supabase hydrate: JSON invalide pour ${row.key}, ligne ignorée`);
-            continue;
+            return;
           }
         }
         this.texts.set(row.key, row.raw);
         this.synced.set(row.key, digestOf(row.raw));
         loaded.push(row.key);
+      };
+      // Phase 1 : meta + reglages (petits). La meta dit si le mode jours
+      // est actif (dayIndex) ; dans ce cas le fichier unique legacy
+      // (~plusieurs Mo) n'est meme pas telecharge sur un isolate froid.
+      const coreKeys = ['lab-meta.json', 'store-meta.json'];
+      for (const row of (await fetchRows(coreKeys)) || []) accept(row, coreKeys, true);
+      let meta = null;
+      try { meta = JSON.parse(this.texts.get('lab-meta.json') || 'null'); } catch { meta = null; }
+      // Phase 2 : legacy seulement sans mode jours. Son contenu n'est pas
+      // valide par parsing ici : getJson le parse une seule fois, a la demande.
+      if (!meta?.dayIndex) {
+        for (const row of (await fetchRows(['lab-observations.json'])) || []) {
+          accept(row, ['lab-observations.json'], false);
+        }
       }
       return { loaded };
     })().catch((err) => {

@@ -471,7 +471,8 @@ test('SupabaseBlobStore : le fetch global par defaut passe par le wrapper (conte
     );
     const loaded = await store.load();
     assert.deepEqual(loaded.loaded, ['lab-meta.json']);
-    assert.equal(calls.length, 1);
+    // Deux phases : meta+reglages, puis legacy (pas de dayIndex dans la meta factice).
+    assert.equal(calls.length, 2);
   } finally {
     globalThis.fetch = original;
   }
@@ -598,4 +599,30 @@ test('SupabaseBlobStore jours : loadDays charge les cles, deleteKey supprime, fl
   assert.equal(store.texts.has('lab-day-2026-12-09.json'), false);
   const deleteCall = calls.find((c) => c.options.method === 'DELETE');
   assert.ok(deleteCall.url.includes('key=eq.lab-day-2026-12-09.json'));
+});
+
+test('SupabaseBlobStore : avec dayIndex, le legacy n\'est jamais telecharge', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [
+        { key: 'lab-meta.json', raw: JSON.stringify({ dayIndex: { '2026-12-09': { n: 3 } } }) },
+        { key: 'store-meta.json', raw: '{"settings":{}}' },
+        { key: 'lab-observations.json', raw: '[]' },
+      ],
+    };
+  };
+  const store = new SupabaseBlobStore(
+    { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'eyJtest' },
+    fetchImpl,
+  );
+  const loaded = await store.load();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].includes('lab-observations.json'), false);
+  assert.deepEqual(loaded.loaded.sort(), ['lab-meta.json', 'store-meta.json']);
+  assert.equal(store.getJson('lab-observations.json', null), null);
+  assert.deepEqual(store.getJson('lab-meta.json', null).dayIndex, { '2026-12-09': { n: 3 } });
 });

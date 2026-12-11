@@ -92,7 +92,9 @@ le remplace progressivement, toujours dans Supabase :
 2. **Compteurs par jour** dans `lab-meta.json` (`dayIndex` : total,
    complets, vérifiés/conflits, par marché, à venir/joués, évaluables,
    ligues…) → `/overview` et les comptes de `/matches` sans parser les
-   observations. Rétention : éviction d'un jour entier par tick au plus.
+   observations. L'hydratation lit la méta (et les réglages) d'abord et
+   saute le téléchargement du fichier legacy quand l'index est présent.
+   Rétention : éviction d'un jour entier par tick au plus.
 3. **Matches paresseux** : seuls les jours nécessaires à la page sont
    chargés (défaut récent et filtres date/à-venir/passés) ; tout autre
    filtre retombe sur le parcours complet, inchangé.
