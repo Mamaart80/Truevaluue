@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf, roiFrom } from '../site/modules/core.js';
+import { bestMarketRoi, bestMarketRoiFromCells, goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf, roiFrom } from '../site/modules/core.js';
 
 test('outcomeOf : le score réel, jamais le favori', () => {
   assert.equal(outcomeOf('2-0'), '1');
@@ -36,6 +36,38 @@ test('roiFrom : masque un ROI sur moins de 10 signaux ou paris cotés', () => {
   assert.equal(roiFrom(null), null);
   // `n` compte les matchs/observations : `staked` (paris cotés) doit primer.
   assert.equal(roiFrom({ n: 3, staked: 18, roiPct: 7 }), 7);
+});
+
+test('bestMarketRoi : le marché le plus rentable parmi ceux cotés au moins 10 fois', () => {
+  const best = bestMarketRoi({
+    '1x2': { favorite: '1', roi_indicatif: { staked: 22, roiPct: 19.6 } },
+    btts: { favorite: 'Oui', roi_indicatif: { staked: 22, roiPct: -19.8 } },
+    'half-time': { favorite: '1', roi_indicatif: { staked: 15, roiPct: 40 } },
+    'over-under-2-5': { favorite: 'Over', roi_indicatif: { staked: 9, roiPct: 80 } },
+    'over-under-3-5': { favorite: 'Under', roi_indicatif: { staked: 22, roiPct: -5 } },
+  });
+  // half-time (15 cotés) l'emporte sur 1x2 ; over-under-2-5 est masqué (<10 cotés).
+  assert.deepEqual(best, { key: 'half-time', label: 'Mi-temps', roiPct: 40, staked: 15 });
+  const onlyMasked = bestMarketRoi({ '1x2': { favorite: '1', roi_indicatif: { staked: 3, roiPct: 70 } } });
+  assert.equal(onlyMasked, null, 'aucun marché coté 10 fois = pas de meilleur marché');
+  assert.equal(bestMarketRoi(null), null);
+  assert.equal(bestMarketRoi({}), null);
+  const buts = bestMarketRoi({ 'over-under-2-5': { favorite: 'Over', roi_indicatif: { staked: 12, roiPct: 3 } } });
+  assert.equal(buts.label, 'Plus de 2,5 buts', 'le libellé suit la direction du favori');
+});
+
+test('bestMarketRoiFromCells : meilleur marché d\'une ligue ou d\'une zone', () => {
+  const cells = [
+    { market: '1x2', league: 'FRANCE: Ligue 1', favorite: '1', n: 20, roi_indicatif: { staked: 20, roiPct: 5 } },
+    { market: 'btts', league: 'FRANCE: Ligue 1', favorite: 'Oui', n: 20, roi_indicatif: { staked: 20, roiPct: 12 } },
+    { market: 'btts', league: 'SPAIN: LaLiga', favorite: 'Oui', n: 20, roi_indicatif: { staked: 20, roiPct: 99 } },
+    { market: 'over-under-1-5', league: 'FRANCE: Ligue 2', favorite: 'Over', n: 4, roi_indicatif: { staked: 4, roiPct: 90 } },
+  ];
+  const ligue = bestMarketRoiFromCells(cells, (c) => c.league === 'FRANCE: Ligue 1');
+  assert.deepEqual(ligue, { key: 'btts', label: 'BTTS', roiPct: 12, staked: 20 });
+  const zone = bestMarketRoiFromCells(cells, (c) => c.league.startsWith('FRANCE'));
+  assert.equal(zone.roiPct, 12, 'le cell masqué (<10 cotés) ne gagne pas malgré 90 %');
+  assert.equal(bestMarketRoiFromCells(cells, () => false), null);
 });
 
 test('goalMarketLabel : la direction du favori est explicite, la clé reste stable', () => {
@@ -83,7 +115,10 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
   const byCfg = buildExplorerRows(data, 'cfg');
   assert.equal(byCfg.length, 1);
   assert.equal(byCfg[0].n, 4);
-  assert.equal(byCfg[0].roi, 20);
+  // ROI mis en avant = meilleur marché (1x2 masqué <10 cotés, reste BTTS -50),
+  // plus le ROI global du payload (20).
+  assert.equal(byCfg[0].roi, -50);
+  assert.equal(byCfg[0].roiLabel, 'BTTS');
   assert.equal(byCfg[0].recent.taux, 100);
 
   const byMarket = buildExplorerRows(data, 'mk');
@@ -92,6 +127,18 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
 
   const byLeague = buildExplorerRows(data, 'lg');
   assert.equal(byLeague[0].n, 30);
+  assert.equal(byLeague[0].roi, null, 'aucune cellule Ligue A avec ROI coté dans le jeu');
+
+  const withCells = {
+    ...data,
+    cells: [
+      { market: '1x2', league: 'Ligue A', favorite: '1', n: 20, taux: 55, brier: 0.24, roi_indicatif: { staked: 20, roiPct: 4 } },
+      { market: 'btts', league: 'Ligue A', favorite: 'Oui', n: 20, taux: 60, brier: 0.22, roi_indicatif: { staked: 20, roiPct: 11 } },
+    ],
+  };
+  const lgBest = buildExplorerRows(withCells, 'lg');
+  assert.equal(lgBest[0].roi, 11, 'ligue : meilleur marché des cellules de la ligue');
+  assert.equal(lgBest[0].roiLabel, 'BTTS');
 
   const byBoth = buildExplorerRows(data, 'mk-lg');
   assert.equal(byBoth[0].label, 'Moins de 2,5 buts · Ligue A');

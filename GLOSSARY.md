@@ -45,6 +45,11 @@ Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de
 clôture à défaut de cote enregistrée. Affiché seulement à partir de
 10 paris cotés. Ce n'est pas un gain garanti.
 
+**Meilleur marché**
+Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
+ligue, zone), parmi ceux cotés au moins 10 fois. C'est lui qui est mis
+en avant à la place du ROI global tous marchés confondus.
+
 **Confirmé / Infirmé**
 Issue du favori 1X2 après le score final. « Non évaluable » = favori absent
 ou score manquant : le match ne pèse pas dans le taux.

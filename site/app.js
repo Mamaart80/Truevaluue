@@ -5,7 +5,7 @@
 import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken } from './modules/api.js';
 import {
-  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage,
+  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage, marketLabel,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, setLang, translateHtml } from './modules/i18n.js';
@@ -41,8 +41,9 @@ function titleFor(name, param, data) {
   if (!data) return fallback;
   if (name === 'configuration' && param) return `${param} — Truevalue`;
   if (name === 'marche' && param) {
+    // Nom fixe du marché (jamais la direction Plus/Moins, qui depend du favori).
     const m = data.markets.find((x) => x.key === param);
-    return m ? `${m.label} — Truevalue` : fallback;
+    return m ? `${marketLabel(param)} — Truevalue` : fallback;
   }
   if (name === 'ligue' && param) return `${param} — Truevalue`;
   if (name === 'zone' && param) return `${param} — Observatoire`;
