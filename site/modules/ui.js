@@ -18,6 +18,8 @@ export function toast(message, kind = 'info', action = null) {
   let timer = null;
   const dismiss = () => {
     if (timer) clearTimeout(timer);
+    if (el.dataset.leaving === '1') return;
+    el.dataset.leaving = '1';
     el.classList.remove('on');
     setTimeout(() => el.remove(), 250);
   };

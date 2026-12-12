@@ -153,6 +153,7 @@ try {
     const hasRows = (await page.locator('.mrow').count()) > 0;
     const txtNow = await text();
     check('Fiche marché onglet Matchs : matchs associés visibles, configurations masquées', hasRows && !ci(txtNow, 'Configurations classées sur ce marché'));
+    check('Fiche marché onglet Matchs : favori du marché sur chaque ligne', ci(txtNow, 'Favori') && (await page.locator('.mrow-metric-fav').count()) > 0);
     await page.locator('[data-tab="configurations"]').first().click(); await page.waitForTimeout(800);
     check('Fiche marché onglet Configurations : retour aux configurations', ci(await text(), 'Configurations classées sur ce marché') || (await page.locator('[data-tab="configurations"][aria-pressed="true"]').count()) > 0);
     // Ligue et zone : même sélecteur, une seule vue.

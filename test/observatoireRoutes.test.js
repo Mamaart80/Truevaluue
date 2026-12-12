@@ -895,8 +895,11 @@ test('Lab v2 : /matches filtres signature/fixture/market/when et counts pré-pag
 
     const byMarket = await get(base, '/api/lab/v2/matches?market=btts');
     assert.equal(byMarket.body.total, 2);
+    assert.equal(byMarket.body.matchs[0].favoriMarche.label, 'Oui');
+    assert.equal(byMarket.body.matchs[0].marche, 'btts');
     const noMarket = await get(base, '/api/lab/v2/matches?market=half-time');
     assert.equal(noMarket.body.total, 0);
+    assert.equal(noMarket.body.matchs[0], undefined);
 
     const cfg = await get(base, '/api/lab/v2/configurations?minN=1');
     const lg = cfg.body.configurations[0].roi_par_ligue['Ligue A'];

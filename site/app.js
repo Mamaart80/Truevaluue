@@ -583,6 +583,8 @@ function toggleSigBlock(block) {
   const detail = wrap?.querySelector('.sig-block-detail');
   if (!wrap || !detail) return;
   const label = block.dataset.sigLabel || '';
+  const willOpen = !(detail.hidden === false && detail.textContent === label);
+  wrap.querySelectorAll('.sig-block').forEach((b) => b.setAttribute('aria-expanded', b === block && willOpen ? 'true' : 'false'));
   if (!detail.hidden && detail.textContent === label) {
     detail.hidden = true;
     detail.textContent = '';

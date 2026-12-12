@@ -154,15 +154,20 @@ export function notFoundHtml(what = 'Cet élément') {
 
 /* ---------- Lignes de matchs ---------- */
 
-function matchRow(m) {
+export function matchRow(m, marketKey = null) {
   const st = leagueStyle(m.league);
+  const isMarketRow = Boolean(marketKey || m.marketKey);
+  const effectiveMarket = marketKey || m.marketKey;
+  const favLabel = m.marketKey ? (m.marketFavLabel || m.favLabel) : m.favLabel;
+  const favProb = m.marketKey ? (m.marketFavProb ?? m.favProb) : m.favProb;
+  const marketRes = m.marketKey ? m.marketRes : m.res;
   const right = m.up
-    ? `<span class="mrow-metric"><span class="muted">Favori</span><b>${esc(m.favLabel || '—')}</b><span class="muted">${m.favProb == null ? '' : `${fmt1(m.favProb)}\u00a0%`}</span></span>`
+    ? `<span class="mrow-metric"><span class="muted">${isMarketRow ? 'Favori du marché' : 'Favori'}</span><b>${esc(favLabel || '—')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>`
     : `<span class="mrow-metric"><b class="score">${esc(m.score || '—')}</b>${
-        m.res === 'c' ? '<span class="badge good">Confirmé</span>'
-        : m.res === 'i' ? '<span class="badge bad">Infirmé</span>'
+        marketRes === 'c' ? '<span class="badge good">Confirmé</span>'
+        : marketRes === 'i' ? '<span class="badge bad">Infirmé</span>'
         : '<span class="badge muted">Non évaluable</span>'
-      }</span>`;
+      }</span>${isMarketRow ? `<span class="mrow-metric-fav"><span class="muted">Favori ${esc(marketLabel(effectiveMarket))}</span><b>${esc(favLabel || '—')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>` : ''}`;
   return `<a class="mrow" href="${matchHref(m.id)}">
     <span class="mrow-time">${hasClock(m) ? esc(timeLabel(m.at)) : ''}</span>
     <span class="mrow-main">
@@ -177,7 +182,7 @@ function detailErrorHtml(action = 'detail-retry') {
   return `<div class="alert alert-warn" role="alert">Chargement impossible (réseau ou serveur), ce n’est pas un résultat vide.<br><button type="button" class="btn" data-action="${action}">Réessayer</button></div>`;
 }
 
-function matchGroups(list, emptyHtml) {
+function matchGroups(list, emptyHtml, marketKey = null) {
   if (!list.length) return emptyHtml || '<p class="empty">Aucun match à afficher pour le moment.</p>';
   const groups = [];
   for (const m of list) {
@@ -186,7 +191,7 @@ function matchGroups(list, emptyHtml) {
     else groups.push({ day: m.day, at: m.at, rows: [m] });
   }
   return groups
-    .map((g) => `<section class="day-group"><h2 class="day-title"><span>${esc(dayLabel(g.at) || g.day)}</span><span class="muted">${g.rows.length}</span></h2><div class="card-list">${g.rows.map(matchRow).join('')}</div></section>`)
+    .map((g) => `<section class="day-group"><h2 class="day-title"><span>${esc(dayLabel(g.at) || g.day)}</span><span class="muted">${g.rows.length}</span></h2><div class="card-list">${g.rows.map((m) => matchRow(m, marketKey)).join('')}</div></section>`)
     .join('');
 }
 
@@ -199,10 +204,10 @@ function detailSelectorHtml(items, current, label = 'Détail') {
   </div>`;
 }
 
-function detailMatchesSectionHtml(page, emptyLabel = 'Aucun match à afficher pour le moment.') {
+function detailMatchesSectionHtml(page, emptyLabel = 'Aucun match à afficher pour le moment.', marketKey = null) {
   const shown = page ? page.matchs : [];
   const total = page ? page.total : 0;
-  return `${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : page?.error && !shown.length ? detailErrorHtml() : matchGroups(shown, `<p class="empty">${esc(emptyLabel)}</p>`)}
+  return `${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : page?.error && !shown.length ? detailErrorHtml() : matchGroups(shown, `<p class="empty">${esc(emptyLabel)}</p>`, marketKey)}
   ${page?.error && shown.length ? detailErrorHtml() : ''}
   ${page && !page.loading && !page.error && shown.length < total ? `<button type="button" class="btn btn-block" data-action="match-more">Afficher plus (${total - shown.length} autres)</button>` : ''}`;
 }
@@ -288,7 +293,7 @@ function signatureBlocksHtml(code) {
   };
   const titles = ['Résultat', 'BTTS', 'Mi-temps', 'Buts'];
   const parts = String(code || '').split('|').map((x) => x.trim());
-  return `<span class="sig-blocks" role="group" aria-label="${esc(t('Signature'))} : ${esc(decodeSignature(code).join(', '))}">${parts.map((part, i) => `<span class="sig-block ${cls(part)}" aria-hidden="true" data-sig-label="${esc(t(titles[i] || ''))} : ${esc(part)}" title="${esc(t(titles[i] || ''))} : ${esc(part)}">${esc(part)}</span>`).join('')}<span class="sig-block-detail" hidden></span></span>`;
+  return `<span class="sig-blocks" role="group" aria-label="${esc(t('Signature'))} : ${esc(decodeSignature(code).join(', '))}">${parts.map((part, i) => `<button type="button" class="sig-block ${cls(part)}" data-sig-label="${esc(t(titles[i] || ''))} : ${esc(part)}" aria-label="${esc(t(titles[i] || ''))} : ${esc(part)}" aria-expanded="false" title="${esc(t(titles[i] || ''))} : ${esc(part)}">${esc(part)}</button>`).join('')}<span class="sig-block-detail" hidden></span></span>`;
 }
 
 function signatureLegendHtml() {
@@ -619,7 +624,7 @@ export function renderMarketDetail(data, key) {
     : '';
   const configsBody = `${!pool.length && ranked.length ? '<p class="note">Aucune configuration n’atteint 20 matchs évaluables sur ce marché : classement indicatif, à lire avec prudence.</p>' : ''}
   ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}`;
-  const matchesBody = detailMatchesSectionHtml(page, 'Aucun match associé à ce marché pour le moment.');
+  const matchesBody = detailMatchesSectionHtml(page, 'Aucun match associé à ce marché pour le moment.', key);
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followButton({ mk: m.key })}</div>
   ${htNote}
@@ -964,7 +969,7 @@ function explorerControlsHtml(data, resultCount = null) {
     <div class="exp-summary">
       <button type="button" class="exp-summary-toggle" data-action="exp-toggle" aria-expanded="${panelOpen}" aria-controls="exp-body">
         <span class="exp-summary-text">${resultCount != null ? `<b>${resultCount}</b> résultat${resultCount > 1 ? 's' : ''} · ` : ''}${esc(summaryParts.join(' · '))}</span>
-        <span class="exp-chevron" aria-hidden="true">${panelOpen ? '▴' : '▾'}</span>
+        <span class="exp-chevron" aria-hidden="true">▾</span>
       </button>
       ${isDefault ? '' : `<button type="button" class="exp-reset" data-action="exp-reset">Réinitialiser</button>`}
     </div>

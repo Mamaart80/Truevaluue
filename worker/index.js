@@ -741,7 +741,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
-  function toMatchSummary(o) {
+  function toMatchSummary(o, marketFilter = '') {
     const r = o.results || {};
     return {
       fixtureId: String(o.fixtureId ?? ''),
@@ -753,6 +753,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
       verified: r.resultVerified ?? null,
       favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
+      ...(marketFilter ? { favoriMarche: (() => { const f = favoriteOf(o.markets?.[marketFilter] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(), marche: marketFilter } : {}),
       signature: o.signature?.code || null,
       complet: Boolean(o.signature?.complet),
       coherent: o.signature?.coherent !== false,
@@ -883,7 +884,16 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           if (!want.every((part, idx) => !part || part === '*' || part === '?' || have[idx] === part)) return false;
         }
         if (fixtureFilter && String(o.fixtureId ?? '') !== fixtureFilter) return false;
-        if (marketFilter && !(o.markets?.[marketFilter] || []).some((side) => Number.isFinite(side?.probPct))) return false;
+        // Filtre marché = definition « evaluable sur ce marche » des stats
+        // (recordsForObs) : favori present sur le marche ET issue calculable.
+        // Les a-venir (pas de score) restent affiches avec leur favori de
+        // marche, mais sans etre evaluables. Un match sans favori sur le
+        // marche ou avec issue non calculable malgre un score sort.
+        if (marketFilter) {
+          if (!favoriteOf(o.markets?.[marketFilter] || [])) return false;
+          const outcome = labOutcomeFor(marketFilter, o.results || {});
+          if (outcome === null && hasScore(o) && o.results?.resultVerified !== false) return false;
+        }
         if (zoneFilter && zoneOfLeague(o.league).toUpperCase() !== zoneFilter) return false;
         return true;
       });
@@ -915,7 +925,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const dates = [...new Set(filtered.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().reverse();
       const leagues = [...new Set(filtered.map((o) => o.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr'));
       const sourceNames = [...new Set((labStore.observations || []).map((o) => o.source || 'flashscore'))].sort();
-      const matchs = sorted.slice(offset, offset + limit).map(toMatchSummary);
+      const matchs = sorted.slice(offset, offset + limit).map((o) => toMatchSummary(o, marketFilter));
       return {
         ok: true,
         version: configurationVersion(labOptions),

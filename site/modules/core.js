@@ -100,6 +100,27 @@ export function outcomeOf(score) {
 
 const normDraw = (x) => (x === 'N' || x === 'X' ? 'X' : x);
 
+// Score réel → issue d'un marché (« N » unifié avec « X » pour 1X2).
+// Miroir client de labOutcomeFor (worker/collect.js) : null si non calculable.
+export function outcomeForMarket(market, score, ht) {
+  if (!score || !market) return null;
+  const parts = String(score).split(/[-–]/).map((v) => Number(v));
+  if (parts.length !== 2 || !parts.every(Number.isFinite)) return null;
+  const [h, a] = parts;
+  if (market === 'half-time') {
+    if (!ht) return null;
+    const htParts = String(ht).split(/[-–]/).map((v) => Number(v));
+    if (htParts.length !== 2 || !htParts.every(Number.isFinite)) return null;
+    const [hh, ha] = htParts;
+    return normDraw(hh > ha ? '1' : ha > hh ? '2' : 'N');
+  }
+  if (market === '1x2') return normDraw(h > a ? '1' : a > h ? '2' : 'N');
+  if (market === 'btts') return h > 0 && a > 0 ? 'Oui' : 'Non';
+  const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
+  if (line === undefined) return null;
+  return h + a > line ? 'Over' : 'Under';
+}
+
 // Un match est « confirmé » seulement si le favori 1X2 est évaluable et juste.
 export function matchHit(favorite, score) {
   if (!score || !favorite) return null;
@@ -294,6 +315,10 @@ function normalizeMatch(m) {
   const at = Date.parse(txt(m.date));
   const played = Boolean(m.score);
   const hit = played ? matchHit(m.favori?.label, m.score) : null;
+  const market = txt(m.marche) || null;
+  const htScore = txt(m.miTemps) || null;
+  const mOutcome = market && played ? outcomeForMarket(market, txt(m.score), htScore) : null;
+  const mFavLabel = txt(m.favoriMarche?.label) || null;
   return {
     id: txt(m.fixtureId),
     at: Number.isFinite(at) ? at : 0,
@@ -308,6 +333,10 @@ function normalizeMatch(m) {
     marketsCount: num(m.marches),
     favLabel: txt(m.favori?.label) || null,
     favProb: num(m.favori?.probPct),
+    marketFavLabel: mFavLabel,
+    marketFavProb: num(m.favoriMarche?.probPct),
+    marketKey: market,
+    marketRes: !played ? null : mOutcome === null || !mFavLabel ? null : normDraw(mFavLabel) === mOutcome ? 'c' : 'i',
     signature: txt(m.signature) || null,
     coherent: m.coherent !== false,
     concordance: m.concordance && typeof m.concordance === 'object' ? m.concordance : null,

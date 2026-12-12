@@ -2007,7 +2007,16 @@ export function createApp(sourcesOrCfg = null) {
         if (!want.every((part, idx) => !part || part === '*' || part === '?' || have[idx] === part)) return false;
       }
       if (fixtureFilter && String(o.fixtureId ?? '') !== fixtureFilter) return false;
-      if (marketFilter && !(o.markets?.[marketFilter] || []).some((side) => Number.isFinite(side?.probPct))) return false;
+      // Filtre marché = definition « evaluable sur ce marche » des stats
+      // (computeLabRecords) : favori present sur le marche ET issue
+      // calculable. Les a-venir (pas de score) restent affiches avec leur
+      // favori de marche, mais sans etre evaluables. Un match sans favori
+      // sur le marche ou totalement absent du marche sort de la liste.
+      if (marketFilter) {
+        if (!favoriteOf(o.markets?.[marketFilter] || [])) return false;
+        const outcome = labOutcomeFor(marketFilter, o.results || {});
+        if (outcome === null && hasScore(o) && o.results?.resultVerified !== false) return false;
+      }
       if (zoneFilter && zoneOfLeague(o.league).toUpperCase() !== zoneFilter) return false;
       return true;
     });
@@ -2058,6 +2067,7 @@ export function createApp(sourcesOrCfg = null) {
         miTemps: Number.isFinite(r.homeHt) && Number.isFinite(r.awayHt) ? `${r.homeHt}-${r.awayHt}` : null,
         verified: r.resultVerified ?? null,
         favori: (() => { const f = favoriteOf(o.markets?.['1x2'] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(),
+        ...(marketFilter ? { favoriMarche: (() => { const f = favoriteOf(o.markets?.[marketFilter] || []); return f ? { label: f.label, probPct: f.probPct } : null; })(), marche: marketFilter } : {}),
         signature: o.signature?.code || null,
         complet: Boolean(o.signature?.complet),
         coherent: o.signature?.coherent !== false,
