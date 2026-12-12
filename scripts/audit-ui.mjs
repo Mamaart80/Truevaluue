@@ -94,6 +94,7 @@ try {
   console.log('✓ navigation clavier : élément focalisable atteignable');
   await page.locator('[data-action="glossary"]').click();
   await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
   assert.ok((await page.locator('#sheet-root').innerText()).trim() === '');
   console.log('✓ Échap ferme le dialogue');
 

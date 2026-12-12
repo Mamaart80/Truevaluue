@@ -613,6 +613,34 @@ export function toggleFollow({ cfg = null, mk = null, lg = null, zone = null }) 
   return !existing;
 }
 
+// Enregistre (ou remplace) un suivi librement combiné depuis le dialogue
+// « Personnaliser ». `oldKey` désigne le suivi édité (null pour un ajout).
+// Un périmètre sans aucun critère est rejeté : il alerterait sur tout.
+// Retourne le suivi enregistré, ou null si le périmètre est vide.
+export function saveFollowDraft(draft) {
+  const d = draft || {};
+  const cfg = d.cfg || null;
+  const mk = d.mk || null;
+  const lg = d.lg || null;
+  const zone = d.zone || null;
+  if (!cfg && !mk && !lg && !zone) return null;
+  const k = followKey(cfg, mk, lg, zone);
+  const min = ['all', 'mid', 'low', 'high'].includes(d.min) ? d.min : 'all';
+  const previous = state.follows.find((f) => f.k === d.oldKey) || state.follows.find((f) => f.k === k);
+  const next = {
+    ...(previous || {}),
+    k, cfg, mk, lg, zone,
+    mode: d.mode === 'none' ? 'none' : 'all',
+    min,
+    ev: previous?.ev || { up: true, res: true, rem: false },
+  };
+  state.follows = state.follows.filter((f) => f.k !== d.oldKey && f.k !== k);
+  state.follows.push(next);
+  saveFollows();
+  syncFollows();
+  return next;
+}
+
 export function followMatches(f) {
   const data = state.data;
   if (!data) return [];

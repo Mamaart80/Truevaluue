@@ -111,7 +111,7 @@ export function sanitizeRules(input, base = ALERT_RULE_DEFAULTS) {
         mk: strField(f.mk, 60),
         lg: strField(f.lg, 120),
         zone: strField(f.zone, 60),
-        min: ['all', 'mid', 'high'].includes(f.min) ? f.min : 'all',
+        min: ['all', 'mid', 'high', 'low'].includes(f.min) ? f.min : 'all',
       };
       if (item.cfg || item.mk || item.lg || item.zone) list.push(item);
       if (list.length >= MAX_FOLLOWS) break;
@@ -315,15 +315,16 @@ export class TelegramAlerts {
   // ---- Évaluation des nouveautés (tick) ----
 
   // Nouveauté = observation jamais signalée, signature complète,
-  // intensité forte/extrême, match pas terminé, découverte récente.
-  // Les observations anciennes ou simplement rafraîchies ne déclenchent rien.
+  // Le seuil d'intensité est appliqué ensuite, par abonné et par suivi
+  // (_labFollowsMatch) : sans périmètre suivi, il reste « forte/extrême »
+  // comme avant ; un suivi peut l'abaisser (modérée/faible) pour son
+  // seul périmètre.
   async evaluateLabAndSend(args = {}) {
     return this._exclusive(() => this._evaluateLab(args));
   }
 
-  _labEligible(obs, nowMs) {
+  _labBaseEligible(obs, nowMs) {
     if (!obs || obs.signature?.complet !== true) return false;
-    if (!['forte', 'extreme'].includes(obs.intensity)) return false;
     const day = String(obs.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dateKey(nowMs)) return false;
     if (Number.isFinite(obs.results?.homeScore)) return false;
@@ -332,17 +333,26 @@ export class TelegramAlerts {
     return nowMs - firstSeen <= FRESH_WINDOW_MS && firstSeen <= nowMs + 300_000;
   }
 
+  // Éligibilité historique (seuil d'intensité inclus) : conservée pour
+  // les tests et tout appelant externe ; le tick utilise _labBaseEligible
+  // puis le seuil propre à chaque suivi via _labFollowsMatch.
+  _labEligible(obs, nowMs) {
+    return this._labBaseEligible(obs, nowMs) && ['forte', 'extreme'].includes(obs.intensity);
+  }
+
   _labFollowsMatch(rules, obs) {
-    if (!rules.onlyFollowedObservatoire) return true;
+    if (!rules.onlyFollowedObservatoire) return ['forte', 'extreme'].includes(obs.intensity);
     const level = INTENSITY_LEVEL[obs.intensity] ?? 0;
     return (rules.followedObservatoire || []).some((f) => {
       if (f.cfg && obs.signature?.code !== f.cfg) return false;
       if (f.mk && !(obs.markets?.[f.mk] || []).length) return false;
       if (f.lg && obs.league !== f.lg) return false;
       if (f.zone && String(obs.league || '').split(':')[0].trim().toUpperCase() !== String(f.zone).toUpperCase()) return false;
-      if (f.min === 'high') return level >= 3;
-      if (f.min === 'mid') return level >= 1;
-      return true;
+      // 'all' et 'high' (ancien nom) = forte/extrême ; 'mid' = modérée et + ;
+      // 'low' = faible et +. Sans périmètre suivi, le seuil reste forte/extrême.
+      if (f.min === 'mid') return level >= 2;
+      if (f.min === 'low') return level >= 1;
+      return level >= 3;
     });
   }
 
@@ -361,7 +371,7 @@ export class TelegramAlerts {
     if (active.length === 0) return { envoyees: 0, raison: 'aucun abonné' };
 
     const candidates = (observations || [])
-      .filter((o) => this._labEligible(o, nowMs))
+      .filter((o) => this._labBaseEligible(o, nowMs))
       .sort((a, b) => String(a.firstCapturedAt).localeCompare(String(b.firstCapturedAt)))
       .slice(-MAX_CANDIDATES);
 

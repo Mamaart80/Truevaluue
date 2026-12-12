@@ -8,7 +8,7 @@ import {
   esc, fmtPct, fmt1, fmtInt, fmtBrier, fmtRoi, roiFrom, precisionLabel, precisionColor,
   precisionBar, signatureLabel, marketLabel, goalMarketLabel, plur, favoriteLabel,
   evaluableStats, dayLabel, timeLabel, followMatches, followBestRoi, bestMarketRoi, followTitle, leagueStyle,
-  buildExplorerRows, decodeSignature,
+  buildExplorerRows, decodeSignature, zoneOfLeagueName,
 } from './core.js';
 
 const FOOT = 'Outil d’analyse statistique · Réservé aux 18+ · Aucun gain garanti · Informations indicatives, pas un conseil en paris.';
@@ -122,17 +122,86 @@ function bestTile(best) {
   return [`Meilleur marché : ${best.label}${denom}`, fmtRoi(best.roiPct), best.roiPct >= 0 ? 'good' : 'bad'];
 }
 
-function followButton({ cfg = null, mk = null, lg = null, zone = null }, label) {
-  const on = isFollowing(cfg, mk, lg, zone);
-  const attrs = [
+function scopeAttrs({ cfg = null, mk = null, lg = null, zone = null }) {
+  return [
     cfg ? `data-cfg="${esc(cfg)}"` : '',
     mk ? `data-mk="${esc(mk)}"` : '',
     lg ? `data-lg="${esc(lg)}"` : '',
     zone ? `data-zone="${esc(zone)}"` : '',
   ].join(' ');
-  const text = label ? (on ? `${label} — retirer` : label) : (on ? '✓ Suivi — retirer' : 'Suivre');
-  return `<button type="button" class="btn ${on ? 'btn-on' : ''}" data-action="follow" ${attrs} aria-pressed="${on}">${esc(text)}</button>`;
 }
+
+// Un seul point d'entrée : « Suivre » ouvre la carte de personnalisation
+// (périmètre pré-rempli avec celui de la fiche/ligne, ajustable avant
+// enregistrement). Suivi existant : la carte l'édite.
+function followButton(scope, label) {
+  const { cfg = null, mk = null, lg = null, zone = null } = scope || {};
+  const on = isFollowing(cfg, mk, lg, zone);
+  const text = label || (on ? '✓ Suivi' : 'Suivre');
+  return `<button type="button" class="btn ${on ? 'btn-on' : ''}" data-action="follow-edit" ${scopeAttrs(scope)} aria-pressed="${on}">${esc(text)}</button>`;
+}
+
+/* ---------- Dialogue « Personnaliser le suivi » ----------
+ * Reprend la carte d'avant (choix libre du périmètre) avec la Zone en
+ * plus : configuration, marché, ligue et/ou zone se combinent librement
+ * (ex. un marché d'une configuration, un marché d'une ligue). Le mode
+ * Alertes (toutes/aucune) et l'intensité minimale sont ceux du suivi.
+ * Le brouillon vit dans state.followDraft ; les listes sont alimentées
+ * par les données chargées, jamais inventées. */
+
+const FOLLOW_MIN_OPTIONS = Object.freeze([
+  ['all', 'Forte et +'],
+  ['mid', 'Modérée et +'],
+  ['low', 'Faible et +'],
+]);
+
+function followOption(value, label, current) {
+  return `<option value="${esc(value)}" ${String(current ?? '') === String(value) ? 'selected' : ''}>${esc(label)}</option>`;
+}
+
+function followSelect(id, label, emptyLabel, options, current) {
+  return `<div class="follow-field"><label for="${id}">${esc(label)}</label>
+  <select id="${id}" class="follow-select" data-follow-field="${id}">${followOption('', emptyLabel, current || '')}${options}</select></div>`;
+}
+
+export function followDialogHtml(data, draft) {
+  const d = draft || {};
+  const cfgOptions = [...(data?.configurations || []), ...(data?.marges || [])]
+    .map((c) => followOption(c.code, c.code, d.cfg));
+  const mkOptions = (data?.markets || []).map((m) => followOption(m.key, marketLabel(m.key), d.mk));
+  const lgOptions = (data?.leagues || []).map((l) => followOption(l.name, l.name, d.lg));
+  const zoneNames = [...new Set([
+    ...(data?.zones || []).map((z) => z.name),
+    ...(data?.leagues || []).map((l) => zoneOfLeagueName(l.name)),
+  ])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'fr'));
+  const zoneOptions = zoneNames.map((z) => followOption(z, z, d.zone));
+  const title = followTitle(d) !== 'Suivi' ? followTitle(d) : 'Choisissez ce que vous voulez suivre';
+  const hasScope = Boolean(d.cfg || d.mk || d.lg || d.zone);
+  const upcoming = hasScope ? followMatches(d).filter((m) => m.up).length : 0;
+  const mode = d.mode === 'none' ? 'none' : 'all';
+  const min = FOLLOW_MIN_OPTIONS.some(([v]) => v === d.min) ? d.min : 'all';
+  const seg = (extra) => `<div class="seg" role="group"${extra}>${FOLLOW_MIN_OPTIONS.map(([v, l]) => `<button type="button" aria-pressed="${min === v}" class="${min === v ? 'on' : ''}" data-action="follow-draft-min" data-value="${v}">${l}</button>`).join('')}</div>`;
+  return `<h2>${d.oldKey ? 'Modifier le suivi' : 'Personnaliser le suivi'}</h2>
+  <p class="follow-dialog-title">${esc(title)}</p>
+  <p class="muted">Combinez librement : une configuration, un marché (d'une configuration, d'une ligue ou seul), une ligue, une zone — ou plusieurs critères à la fois. Laissez un critère sur « Tous » pour ne pas le fixer.</p>
+  ${followSelect('follow-cfg', 'Configuration', 'Toutes les configurations', cfgOptions.join(''), d.cfg)}
+  ${followSelect('follow-mk', 'Marché', 'Tous les marchés', mkOptions.join(''), d.mk)}
+  ${followSelect('follow-lg', 'Ligue', 'Toutes les ligues', lgOptions.join(''), d.lg)}
+  ${followSelect('follow-zone', 'Zone', 'Toutes les zones', zoneOptions.join(''), d.zone)}
+  <p class="muted" aria-live="polite">${hasScope ? `${plur(upcoming, 'match à venir concerné', 'matchs à venir concernés')} par ce périmètre.` : 'Choisissez au moins un critère.'}</p>
+  <p class="follow-label">Alertes</p>
+  <div class="seg" role="group" aria-label="Alertes de ce suivi">
+    <button type="button" aria-pressed="${mode === 'all'}" class="${mode === 'all' ? 'on' : ''}" data-action="follow-draft-mode" data-value="all">Toutes</button>
+    <button type="button" aria-pressed="${mode === 'none'}" class="${mode === 'none' ? 'on' : ''}" data-action="follow-draft-mode" data-value="none">Aucune</button>
+  </div>
+  ${mode === 'all' ? `<p class="follow-label">Intensité minimale</p>${seg(' aria-label="Intensité minimale"')}<p class="muted">Niveau du favori Résultat (1X2) à partir duquel alerter, dans ce périmètre. Hors périmètre suivi, seules les nouveautés fortes partent.</p>` : '<p class="muted">Le suivi reste dans Mes suivis, sans alerte.</p>'}
+  <div class="follow-dialog-actions">
+    <button type="button" class="btn btn-primary" data-action="follow-save" ${hasScope ? '' : 'disabled'}>${d.oldKey ? 'Enregistrer' : 'Suivre'}</button>
+    ${d.oldKey ? '<button type="button" class="btn btn-danger" data-action="follow-delete">Ne plus suivre</button>' : ''}
+  </div>`;
+}
+
+const followHeadButtons = (scope) => followButton(scope);
 
 export function loadingHtml() {
   return `${pageHead('Accueil', 'Chargement des données…')}
@@ -367,9 +436,9 @@ export function renderHome(data) {
   const fresh = dataFreshness(data);
   const alertsBlocked = state.follows.length > 0 && state.alertsInfo && (!state.alertsInfo.actif || state.alertsInfo.chat_id_connu === false);
   const alertsHint = alertsBlocked
-    ? `<p class="note">Vos alertes sont désactivées — <a href="#/espace">activez-les dans Profil</a> pour recevoir les nouveautés de vos suivis.</p>`
+    ? `<p class="note">Vos alertes sont désactivées — <a href="#/alertes">activez-les dans Alertes</a> pour recevoir les nouveautés de vos suivis.</p>`
     : state.follows.length > 0 && !state.alertsInfo
-      ? `<p class="note">Suivi créé : pour être notifié, ouvrez Truevalue dans Telegram, envoyez <code>/alertes</code> au bot, puis activez les alertes dans <a href="#/espace">Profil</a>.</p>`
+      ? `<p class="note">Suivi créé : pour être notifié, ouvrez Truevalue dans Telegram, envoyez <code>/alertes</code> au bot, puis activez les alertes dans <a href="#/alertes">Alertes</a>.</p>`
       : '';
   const issueLabels = {
     configurations: 'les configurations', performance: 'les performances',
@@ -470,7 +539,7 @@ export function renderConfigurationDetail(data, code) {
       ${c.complete ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}</p>
       ${signatureLegendHtml()}
     </div>
-    ${followButton({ cfg: c.code })}
+    ${followHeadButtons({ cfg: c.code })}
   </div>
   ${statTiles([
     ['Taux de confirmation Résultat (1X2)', fmtPct(c.taux), tauxClass(c.taux)],
@@ -626,7 +695,7 @@ export function renderMarketDetail(data, key) {
   ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}`;
   const matchesBody = detailMatchesSectionHtml(page, 'Aucun match associé à ce marché pour le moment.', key);
   return `${backLink('#/explorer')}
-  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followButton({ mk: m.key })}</div>
+  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followHeadButtons({ mk: m.key })}</div>
   ${htNote}
   ${statTiles([['Taux', fmtPct(m.taux), tauxClass(m.taux)], ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)], ['ROI du marché (tous matchs)', fmtRoi(m.roi), m.roi >= 0 ? 'good' : 'bad']])}
   ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'matchs', fullPeriod: recentIsFullPeriod(data, m.recent) })}
@@ -677,7 +746,7 @@ export function renderZoneDetail(data, name) {
   ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
   </section>`;
   return `${backLink('#/explorer')}
-  <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div>${followButton({ zone: z.name })}</div>
+  <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div>${followHeadButtons({ zone: z.name })}</div>
   ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(z.bestRoi)])}
   ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, z.recent) })}
   ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la zone')}
@@ -719,7 +788,7 @@ export function renderLeagueDetail(data, name) {
   ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
   </section>`;
   return `${backLink('#/explorer')}
-  <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followButton({ lg: l.name })}</div>
+  <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followHeadButtons({ lg: l.name })}</div>
   ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(l.bestRoi)])}
   ${trendNoteHtml({ recent: l.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, l.recent) })}
   ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la ligue')}
@@ -761,9 +830,9 @@ export function renderMatchDetail(data, id) {
       ${cfg
         ? `<p class="verdict-proof">Configuration de ce match : <a href="${configHref(cfg.code)}"><b class="mono">${esc(cfg.code)}</b></a> · taux Résultat (1X2) ${fmtPct(cfg.taux)} · ${plur(cfg.joues, 'joué', 'joués')} ${sampleBadgeRow(cfg.joues)}</p>
            ${proofLineHtml(cfg.joues)}
-           ${followButton({ cfg: cfg.code }, 'Suivre la configuration')}`
+           ${followButton({ cfg: cfg.code })}`
         : m.league
-          ? followButton({ lg: m.league }, `Suivre la ligue ${m.league}`)
+          ? `${followButton({ lg: m.league })}`
           : ''}
     </div>
   </div>
@@ -822,7 +891,7 @@ export function renderFollows(data, embedded = false) {
     const topLeague = lgPool[0];
     body = `<section class="sx">
       <h2>Commencer à suivre</h2><div>
-      <p class="muted">Suivez une configuration, un marché ou une ligue pour voir ses prochains matchs ici et recevoir les alertes correspondantes (si activées dans le panneau Alertes Telegram ci-dessous).</p>
+      <p class="muted">Suivez une configuration, un marché ou une ligue pour voir ses prochains matchs ici.</p>
       <div class="chip-row">
         ${best ? followButton({ cfg: best.code }, `Suivre — Meilleure configuration (${fmtPct(best.taux)} · ${plur(best.joues, 'joué', 'joués')} · ${sampleTier(best.joues)?.label || 'Petit échantillon'})`) : ''}
         ${topMarket ? followButton({ mk: topMarket.key }, `Suivre — Marché ${topMarket.label} (${fmtPct(topMarket.taux)} · ${plur(topMarket.n, 'match évaluable', 'matchs évaluables')})`) : ''}
@@ -833,6 +902,7 @@ export function renderFollows(data, embedded = false) {
     </div></section>`;
   } else {
     const noTelegramAny = !state.alertsInfo || state.alertsInfo.chat_id_connu === false;
+    const minLabel = { all: 'int. forte+', mid: 'int. modérée+', low: 'int. faible+', high: 'int. forte+' };
     body = `<div class="card-list">${follows.map((f) => {
       const fp = state.followPages?.[f.k];
       const ms = fp ? fp.upcoming : followMatches(f);
@@ -841,17 +911,18 @@ export function renderFollows(data, embedded = false) {
         : evaluableStats(ms);
       const upcoming = fp?.counts ? fp.counts.up : ms.filter((m) => m.up).length;
       const href = f.cfg ? configHref(f.cfg) : f.mk ? marketHref(f.mk) : f.lg ? leagueHref(f.lg) : f.zone ? zoneHref(f.zone) : '#/';
-      const noTelegram = !state.alertsInfo || state.alertsInfo.chat_id_connu === false;
+      const alertState = f.mode === 'none' ? 'alertes coupées' : (minLabel[f.min] || 'int. forte+');
+      const onAlertsPage = state.route?.name === 'alertes';
       return `<div class="grow-row follow-row">
         <a class="grow" href="${href}"><b>${esc(followTitle(f))}</b>
-        <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux Résultat (1X2) ${fmtPct(s.taux)} · ${bestRoiHtml(followBestRoi(f))}</span></a>
+        <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux Résultat (1X2) ${fmtPct(s.taux)}${onAlertsPage ? ` · ${esc(alertState)}` : ''} · ${bestRoiHtml(followBestRoi(f))}</span></a>
         <span class="follow-actions">
-          <button type="button" class="btn btn-small" data-action="follow-mode" data-k="${esc(f.k)}" aria-pressed="${f.mode !== 'none'}" ${noTelegram ? 'disabled title="Activez Telegram dans le panneau Alertes Telegram ci-dessous"' : ''}>${f.mode === 'none' ? 'Alertes : aucune' : 'Alertes : toutes'}</button>
+          ${onAlertsPage ? `<button type="button" class="btn btn-small" data-action="follow-edit" data-k="${esc(f.k)}">Modifier</button>` : ''}
           <button type="button" class="btn btn-small btn-danger" data-action="follow-remove" data-k="${esc(f.k)}" aria-label="Retirer ce suivi">Retirer</button>
         </span>
       </div>`;
     }).join('')}</div>
-    ${noTelegramAny ? '<p class="muted">Le réglage des alertes par suivi nécessite Telegram : activez vos alertes dans le panneau Alertes Telegram ci-dessous.</p>' : ''}
+    ${!embedded || state.route?.name === 'alertes' ? (noTelegramAny ? '<p class="muted">Activez vos alertes dans le panneau ci-dessus pour recevoir celles de vos suivis.</p>' : '') : ''}
     <section class="section"><h2>Prochains matchs de vos suivis</h2>${
       (() => {
         const seen = new Set();
@@ -861,7 +932,7 @@ export function renderFollows(data, embedded = false) {
       })()
     }</section>`;
   }
-  return `${embedded ? `<div class="sec-head"><h2>Mes suivis</h2><span>Alertes Telegram ci-dessous</span></div>` : pageHead('Mes suivis', 'Configurations, marchés et ligues que vous suivez.')} ${body} ${embedded ? '' : `<p class="foot">${FOOT}</p>`}`;
+  return `${embedded ? `<div class="sec-head"><h2>Mes suivis</h2><span>${plur(follows.length, 'suivi', 'suivis')}</span></div>` : pageHead('Mes suivis', 'Configurations, marchés et ligues que vous suivez.')} ${body} ${embedded ? '' : `<p class="foot">${FOOT}</p>`}`;
 }
 
 /* ---------- Explorateur dynamique ---------- */
@@ -938,9 +1009,15 @@ export function explorerListHtml(data) {
       : r.mk && r.lg ? { href: leagueHref(r.lg), label: 'Ligue' }
       : null;
     const led = ledRow({ cfg: r.cfg, taux: r.taux, label: r.label || '', nLabel, context: `${tauxLabelNote}${context}${r.recent?.evaluable ? ` · récent 30 j : ${fmtPct(r.recent.taux)} (${r.recent.evaluable})` : ''}${r.roiLabel ? ` · ${bestRoiHtml({ label: r.roiLabel, roiPct: r.roi })}` : ''} · Précision ${precisionLabel(r.brier)} (Brier ${fmtBrier(r.brier)}) ${badgeHtml}`, roiHtml: r.roiLabel ? '' : roiHtml(r.roi) }, idx, explorerHref(r));
-    if (!secondary) return led;
+    // Suivi de la ligne : un seul bouton « Suivre » qui ouvre la carte
+    // pré-remplie avec le périmètre de la ligne, combiné inclus.
+    // Hors lien principal, pas d'imbrication.
+    const scope = { cfg: r.cfg || null, mk: r.mk || null, lg: r.lg || null, zone: r.zone || null };
+    const on = isFollowing(scope.cfg, scope.mk, scope.lg, scope.zone);
+    const rowFollow = `<button type="button" class="btn btn-small row-secondary fb ${on ? 'btn-on' : ''}" data-action="follow-edit" ${scopeAttrs(scope)} aria-pressed="${on}">${on ? '✓ Suivi' : 'Suivre'}</button>`;
+    if (!secondary) return led.replace('</a></div>', `</a>${rowFollow}</div>`);
     // ledRow émet <div class="r"><a class="rm">…</a></div> : insérer le lien secondaire après le </a> principal, sans imbrication.
-    return led.replace('</a></div>', `</a><a class="btn btn-small row-secondary fb" href="${secondary.href}">${secondary.label} →</a></div>`);
+    return led.replace('</a></div>', `</a>${rowFollow}<a class="btn btn-small row-secondary fb" href="${secondary.href}">${secondary.label} →</a></div>`);
   }).join('')}</div>${!state.expMore && rows.length > 30 ? `<button type="button" class="btn btn-block" data-action="exp-more">Afficher plus (${rows.length - 30} autres)</button>` : ''}`;
 }
 
@@ -1085,17 +1162,16 @@ function adminPanelHtml() {
   </div>`;
 }
 
-export function renderSettings(embedded = false) {
+export function renderAlerts(data) {
   const a = state.alertsInfo;
-  const themeBtn = (v, l) => `<button type="button" class="chip ${state.prefs.theme === v ? 'on' : ''}" data-action="theme" data-value="${v}" aria-pressed="${state.prefs.theme === v}">${l}</button>`;
-  return `${embedded ? '' : pageHead('Réglages', 'Alertes, apparence et informations.')}
+  return `${pageHead('Alertes', 'Recevez les nouveautés de vos suivis sur Telegram.')}
   <section class="sx">
     <h2>Alertes Telegram</h2><div>
     ${a == null
       ? (state.alertsError
         ? `<p class="muted">Le statut des alertes n’a pas pu être chargé (réseau ou serveur). Vos suivis locaux ne sont pas affectés.</p><button type="button" class="btn" data-action="alerts-reload">Réessayer</button>`
         : state._alertsTried
-          ? `<p class="muted">Les alertes s’activent dans la Mini App Telegram — ce navigateur ne peut pas lier le chat.</p><div class="alert-steps"><ol><li aria-current="step">Ouvrir le bot <a class="btn btn-small" href="https://t.me/truvaluebot" target="_blank" rel="noopener">Ouvrir le bot Telegram</a> et lui envoyer <code>/alertes</code></li><li>Ouvrir Truevalue depuis Telegram</li><li>Activer les alertes dans ce panneau, côté Mini App</li></ol></div>`
+          ? `<p class="muted">Les alertes s’activent dans la Mini App Telegram — ce navigateur ne peut pas lier le chat.</p><div class="alert-steps"><ol><li aria-current="step">Ouvrir le bot <a class="btn btn-small" href="https://t.me/truvaluebot" target="_blank" rel="noopener">Ouvrir le bot Telegram</a> et lui envoyer <code>/alertes</code></li><li>Ouvrir Truevalue depuis Telegram</li><li>Activer les alertes dans cette page, côté Mini App</li></ol></div>`
           : `<p class="muted">Statut des alertes non chargé.</p><button type="button" class="btn" data-action="alerts-reload">Charger le statut</button>`)
       : `<p>${a.actif ? '<span class="badge good">Activées</span>' : '<span class="badge muted">Désactivées</span>'}</p>
       ${a.chat_id_connu === false
@@ -1118,6 +1194,13 @@ export function renderSettings(embedded = false) {
       <div class="row-between"><span>Heures calmes (22 h – 8 h)</span>
         <span class="quiet-state"><span class="muted">${(a.regles?.quietHours ?? state.prefs.quiet) ? 'Activées' : 'Désactivées'}</span><button type="button" class="switch ${(a.regles?.quietHours ?? state.prefs.quiet) ? 'on' : ''}" data-action="alerts-quiet" role="switch" aria-checked="${a.regles?.quietHours ?? state.prefs.quiet}" aria-label="Heures calmes"></button></span></div>`}
     </div></section>
+  ${renderFollows(data, true)}
+  <p class="foot">${FOOT}</p>`;
+}
+
+export function renderSettings(embedded = false) {
+  const themeBtn = (v, l) => `<button type="button" class="chip ${state.prefs.theme === v ? 'on' : ''}" data-action="theme" data-value="${v}" aria-pressed="${state.prefs.theme === v}">${l}</button>`;
+  return `${embedded ? '' : pageHead('Réglages', 'Apparence et informations.')}
   <section class="sx">
     <h2>Langue</h2><div>
     <div class="chips">${[['auto', 'Auto'], ['en', 'English'], ['fr', 'Français'], ['ru', 'Русский'], ['es', 'Español']].map(([v, l]) => `<button type="button" class="chip ${(state.prefs.lang || 'auto') === v ? 'on' : ''}" data-action="lang" data-value="${v}" aria-pressed="${(state.prefs.lang || 'auto') === v}">${l}</button>`).join('')}</div>
@@ -1142,8 +1225,7 @@ export function renderSettings(embedded = false) {
   </details>
   <section class="panel panel-danger">
     <h2>Mes données</h2>
-    <p class="muted">Supprime sur cet appareil : vos suivis, votre thème (retour au mode automatique), le plafond d’alertes (10/jour) et les heures calmes (désactivées). Votre langue est conservée. Si une session Telegram est active, les alertes sont aussi désactivées côté serveur.</p>
-    ${state.clearError ? '<p class="alert alert-bad" role="alert">Les alertes n’ont pas pu être désactivées côté serveur : vos données locales n’ont pas été supprimées. Vérifiez votre connexion puis réessayez.</p>' : ''}
+    <p class="muted">Supprime sur cet appareil : vos suivis et votre thème (retour au mode automatique). Votre langue est conservée.</p>
     ${state.confirmClear
       ? `<p class="alert alert-bad">Confirmer la suppression ?</p><div class="chip-row"><button type="button" class="btn btn-danger-solid" data-action="clear-confirm">Oui, tout supprimer</button><button type="button" class="btn" data-action="clear-cancel">Annuler</button></div>`
       : `<button type="button" class="btn btn-danger" data-action="clear-start">Supprimer mes données locales</button>`}
@@ -1152,8 +1234,8 @@ export function renderSettings(embedded = false) {
 }
 
 export function renderEspace(data) {
-  return `<span class="kick">Profil · Suivis et alertes</span>
-  ${pageHead('Profil', 'Vos suivis, vos alertes Telegram, votre langue et l’administration — tout au même endroit.')}
+  return `<span class="kick">Profil · Vos suivis</span>
+  ${pageHead('Profil', 'Vos suivis, votre langue et l’administration — tout au même endroit.')}
   ${renderFollows(data, true)}
   ${renderSettings(true)}`;
 }

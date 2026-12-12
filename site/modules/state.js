@@ -52,7 +52,6 @@ export const state = {
   detailWhen: 'past',
   detailLeague: 'all',
   confirmClear: false,
-  clearError: false,
   detailPage: null,
   followPages: {},
   matchMissing: {},
@@ -75,6 +74,8 @@ export const state = {
   configMovements: null,
   matchMovements: null,
   oldSeg: 'cfg',
+  // Brouillon du dialogue « Personnaliser le suivi » (null = fermé).
+  followDraft: null,
 };
 
 export const saveFollows = () => write(FOLLOW_KEY, state.follows);

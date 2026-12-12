@@ -13,6 +13,7 @@
     "lint": "eslint . && node --check server.js && for f in src/*.js test/*.js site/*.js site/modules/*.js cloudflare/*.js worker/*.js; do [ -e \"$f\" ] && node --check \"$f\" || exit 1; done",
     "test": "node --test",
     "verify:ui": "node scripts/verify-ui.mjs",
+    "browserless:smoke": "node scripts/browserless-smoke.mjs",
     "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
     "backup:supabase": "node scripts/supabase-export.mjs",

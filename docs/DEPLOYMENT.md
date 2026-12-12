@@ -80,6 +80,17 @@ curl -X POST https://truevalue-zsw1.onrender.com/api/cron/sync \
 
 La réponse contient `stockage: {saved: [...], skipped: [...]}` et `lab.dates[]`.
 
+## Vérification UI dans un navigateur distant (Browserless)
+
+`npm run verify:ui` peut exécuter le parcours Playwright dans un navigateur managé Browserless au lieu du Chromium local.
+
+1. Copier un jeton depuis le dashboard Browserless (https://browserless.io/account/).
+2. Le placer dans `.env` (gitignoré) ou dans l'environnement : `BROWSERLESS_TOKEN=…`.
+3. Contrôler la connexion seule : `npm run browserless:smoke` (charge https://example.com).
+4. Lancer le parcours complet : `npm run verify:ui`.
+
+Le reste des scripts (`audit:ui`, tests) ne change pas. Sans `BROWSERLESS_TOKEN`, `verify:ui` garde le Chromium local ; `browserless:smoke` exige le jeton. La région se règle avec `BROWSERLESS_ENDPOINT` (défaut `wss://production-sfo.browserless.io`, Europe : `wss://production-lon.browserless.io`). Le jeton ne va que dans l'URL de connexion : ne jamais le commiter, l'afficher ou le journaliser.
+
 ## Limites
 
 - Si Supabase est indisponible au démarrage (délai d'hydratation `SUPABASE_HYDRATE_TIMEOUT_SECS`, défaut 90 s avec un second essai ; flush borné par `SUPABASE_TIMEOUT_SECS`, défaut 30 s), le serveur démarre sur l'état local mais **désactive tout flush distant** : un état non hydraté ne doit jamais écraser l'historique distant. `/api/ready` passe en 503 dans ce cas ; un redémarrage resynchronisera.

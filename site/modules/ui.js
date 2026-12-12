@@ -79,9 +79,22 @@ export function openDialog(html, label = 'Dialogue') {
 
 export function closeDialog() {
   const root = document.getElementById('sheet-root');
-  if (root) root.innerHTML = '';
-  if (lastFocused && typeof lastFocused.focus === 'function') {
-    lastFocused.focus({ preventScroll: true });
+  if (!root) return;
+  const dialog = root.querySelector('.dialog');
+  const done = () => {
+    root.innerHTML = '';
+    if (lastFocused && typeof lastFocused.focus === 'function') {
+      lastFocused.focus({ preventScroll: true });
+    }
+  };
+  // Sortie douce (opacity + petit translateY, ease-out) : plus courte que
+  // l'entrée. Sans dialogue, fermeture immédiate comme avant.
+  const motionOk = typeof matchMedia !== 'function' || !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (dialog && motionOk) {
+    dialog.classList.add('leaving');
+    setTimeout(done, 200);
+  } else {
+    done();
   }
 }
 

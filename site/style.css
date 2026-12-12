@@ -657,6 +657,7 @@ h3.sec { margin: 0; }
 .led { margin-top: 18px; }
 .led .r {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 0;
@@ -816,7 +817,7 @@ a.rm { color: inherit; }
   padding: 9px 16px;
   min-height: 44px;
   cursor: pointer;
-  transition: background 0.2s, color 0.2s;
+  transition: background 0.2s ease-out, color 0.2s ease-out, transform 0.12s ease-out;
 }
 .seg button:hover, .old-seg button:hover { background: var(--ink); color: var(--bg); }
 .seg button.on, .old-seg button.on, .seg button[aria-pressed="true"] {
@@ -1179,6 +1180,7 @@ a.grow { text-decoration: none; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  min-height: 44px;
   padding: 14px 2px;
   color: var(--ink);
   text-decoration: none;
@@ -1297,7 +1299,11 @@ details.comptages > summary:hover, .admin-disclosure summary:hover { color: var(
   padding: 24px 22px calc(22px + env(safe-area-inset-bottom, 0px));
   z-index: 61;
   animation: fade 0.3s ease-out;
+  transition: opacity 0.2s ease-out, transform 0.2s ease-out;
 }
+.dialog.leaving { opacity: 0; }
+@media (min-width: 700px) { .dialog.leaving { transform: translate(-50%, 6px); } }
+@media (max-width: 699px) { .dialog.leaving { transform: translateX(-50%) translateY(8px); } }
 @media (min-width: 700px) {
   .dialog { bottom: auto; top: 50%; transform: translate(-50%, -50%); max-width: 560px; }
 }
@@ -1504,6 +1510,11 @@ a.old-hero { text-decoration: none; color: inherit; }
 .profile-btn { position:relative; display:inline-grid; place-items:center; width:44px; height:44px; margin-left:8px; border:2px solid #aab4a2; text-decoration:none; }
 .profile-btn svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
 .profile-btn.on { background:var(--volt); color:#0a0d0a; border-color:var(--volt); }
+.alerts-btn { position:relative; display:inline-grid; place-items:center; width:44px; height:44px; margin-left:8px; border:2px solid #aab4a2; text-decoration:none; }
+.alerts-btn svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.alerts-btn.on { background:var(--volt); color:#0a0d0a; border-color:var(--volt); }
+.profile-btn, .alerts-btn { transition: background .15s ease-out, color .15s ease-out, border-color .15s ease-out, transform .12s ease-out; }
+.profile-btn:active, .alerts-btn:active { transform: scale(0.96); }
 .profile-badge { position:absolute; top:-8px; right:-8px; min-width:20px; height:20px; padding:0 5px; border-radius:10px; background:var(--volt); color:#0a0d0a; font:700 .8rem var(--sans); display:grid; place-items:center; border:2px solid #0a0d0a; }
 .best-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; margin:12px 0 20px; }
 .best-card { display:grid; gap:4px; padding:16px; border:2px solid var(--ink); background:var(--hi); color:var(--ink); text-decoration:none; }
@@ -1560,3 +1571,20 @@ a.old-hero { text-decoration: none; color: inherit; }
   .exp-body { animation:exp-open .18s ease-out; }
   @keyframes exp-open { from { opacity:.4; } to { opacity:1; } }
 }
+
+/* ---------- Dialogue « Personnaliser le suivi » ----------
+ * Sur le fond noir du dialogue existant : listes et segments reprennent
+ * ses couleurs (clair sur noir), zones tactiles 44px. */
+.follow-head-actions { display:inline-flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.follow-dialog-title { font:800 italic 1.15rem var(--serif); text-transform:uppercase; letter-spacing:.03em; overflow-wrap:anywhere; margin:0 0 8px; }
+.follow-field { display:flex; flex-direction:column; gap:6px; margin:12px 0; }
+.follow-field label, .follow-label { font:800 italic .95rem var(--serif); text-transform:uppercase; letter-spacing:.06em; color:#a3ad9b; }
+.follow-label { margin:18px 0 8px; }
+.follow-select { font:800 italic 1rem var(--serif); text-transform:none; color:#f2f5ee; background:#0a0d0a; border:2px solid #f2f5ee; border-radius:0; padding:9px 12px; min-height:44px; max-width:100%; width:100%; }
+.follow-select:focus-visible { outline:3px solid var(--volt); outline-offset:2px; }
+.dialog .seg { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 4px; }
+.dialog .seg button { min-height:44px; padding:9px 14px; border:2px solid #f2f5ee; background:transparent; color:#f2f5ee; font:800 italic .95rem var(--serif); text-transform:uppercase; letter-spacing:.04em; cursor:pointer; transition:background .15s ease-out, color .15s ease-out, transform .12s ease-out; }
+.dialog .seg button:active { transform:scale(.96); }
+.dialog .seg button.on { background:var(--volt); border-color:var(--volt); color:#0a0d0a; }
+.follow-dialog-actions { display:flex; flex-wrap:wrap; gap:8px; margin:20px 0 4px; }
+.follow-dialog-actions .btn { min-height:44px; }

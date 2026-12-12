@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './lib/browserless.mjs';
 import { createApp } from '../server.js';
 import { CalibrationStore } from '../src/calibration.js';
 
@@ -60,7 +60,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const shots = '/tmp/opencode';
 fs.mkdirSync(shots, { recursive: true });
 
-const browser = await chromium.launch();
+// Navigateur distant Browserless si BROWSERLESS_TOKEN est défini, sinon local.
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 // Vérification en français : langue par défaut (navigateur) forcée via les préférences.
 await page.addInitScript(() => window.localStorage.setItem('tv_pref2', JSON.stringify({ lang: 'fr' })));
@@ -93,6 +94,7 @@ try {
   check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
   check('navigation à 2 onglets seulement', (await page.locator('#nav a').count()) === 2);
   check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
+  check('icône Alertes (cloche) en haut à droite', (await page.locator('#alerts-btn').count()) === 1 && await page.locator('#alerts-btn').getAttribute('href') === '#/alertes');
   const navText = await page.locator('#nav').innerText();
   check('navigation Accueil / Explorer', ci(navText, 'Accueil') && ci(navText, 'Explorer') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
@@ -166,6 +168,32 @@ try {
     }
   }
 
+  // Bouton « Suivre » : ouvre la carte de personnalisation (périmètre libre combiné).
+  {
+    await page.goto(`${base}/#/marche/btts`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Suivre', exact: true }).first().waitFor({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Suivre', exact: true }).first().click();
+    await page.locator('.dialog').waitFor({ timeout: 5000 });
+    const dialogText = await page.locator('.dialog').innerText();
+    check('Dialogue personnaliser : listes configuration/marché/ligue/zone présentes',
+      ci(dialogText, 'Configuration') && ci(dialogText, 'Marché') && ci(dialogText, 'Ligue') && ci(dialogText, 'Zone') && (await page.locator('.follow-select').count()) >= 4);
+    // Choisir une ligue en plus du marché pré-rempli par la fiche.
+    const lgSelect = page.locator('[data-follow-field="follow-lg"]');
+    const lgValue = await lgSelect.locator('option').nth(1).getAttribute('value');
+    if (lgValue) await lgSelect.selectOption(lgValue);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(shots, 'tv-personnaliser-dialogue.png'), fullPage: false });
+    await page.locator('[data-action="follow-save"]').click();
+    await page.waitForTimeout(600);
+    check('Dialogue personnaliser : suivi combiné enregistré et fermé', (await page.locator('.dialog').count()) === 0);
+    await page.locator('#profile-btn').click();
+    await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });
+    await page.waitForTimeout(500);
+    const profil = await text();
+    check('Profil : suivi combiné visible (marché + ligue)', ci(profil, 'BTTS'));
+    check('Profil : aucun bouton d’alerte par suivi', (await page.locator('[data-action="follow-edit"][data-k]').count()) === 0 && !ci(profil, 'Alertes Telegram') && !ci(profil, 'alertes coupées') && !ci(profil, 'int. forte+'));
+  }
+
   await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
   check('ancienne page Matchs : alias vers l’accueil Accueil', ci(await text(), 'Motifs statistiquement solides'));
@@ -174,7 +202,15 @@ try {
   await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });
   await page.waitForTimeout(300);
   const espace = await text();
-  check('Profil : suivis et réglages réunis', ci(espace, 'Commencer à suivre') && ci(espace, 'Alertes Telegram') && ci(espace, 'Apparence'));
+  check('Profil : suivis et réglages réunis', (ci(espace, 'Commencer à suivre') || ci(espace, 'Prochains matchs de vos suivis')) && ci(espace, 'Apparence'));
+  await page.locator('#alerts-btn').click();
+  await page.getByRole('heading', { name: 'Alertes', exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(300);
+  check('Alertes : panneau Telegram et suivis sur la page dédiée', ci(await text(), 'Alertes Telegram'));
+  check('Alertes : bouton Modifier par suivi présent', (await page.locator('[data-action="follow-edit"][data-k]').count()) > 0);
+  await page.locator('#profile-btn').click();
+  await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(300);
   check('Profil : pages légales présentes', (await page.locator('a[href="/about"]').count()) >= 1 && (await page.locator('a[href="/privacy"]').count()) >= 1 && (await page.locator('a[href="/terms"]').count()) >= 1);
   check('Pied de page : aucun lien légal', (await page.locator('.legal-footer a').count()) === 0);
   await page.locator('[data-action="theme"][data-value="dark"]').waitFor();
@@ -187,6 +223,7 @@ try {
   const gl = await text();
   check('Glossaire : termes expliqués', ci(gl, 'Comprendre les chiffres') && ci(gl, 'Brier'));
   await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
   check('Dialogue fermé avec Échap', (await page.locator('#sheet-root').innerText()).trim() === '');
 
   // Ancienne adresse : elle doit aboutir sur l'écran Découvrir, groupé par ligue.

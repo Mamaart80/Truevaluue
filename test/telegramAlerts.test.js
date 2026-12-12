@@ -121,6 +121,62 @@ test('suivi de zone : les alertes ne partent que pour les ligues de la zone suiv
   }
 });
 
+test('suivi combiné : configuration + marché + ligue doivent tous correspondre', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', {
+      onlyFollowedObservatoire: true,
+      followedObservatoire: [{ cfg: '1 | Oui | ? | G2', mk: 'btts', lg: 'Ligue A', min: 'all' }],
+    });
+    const mkObs = (fix, over = {}) => labObs({
+      fixtureId: fix,
+      markets: { btts: [{ label: 'Oui', probPct: 65 }, { label: 'Non', probPct: 35 }] },
+      ...over,
+    });
+    const ok = await a.evaluateLabAndSend({ observations: [mkObs(61)], nowMs: NOW });
+    assert.equal(ok.envoyees, 1, 'les trois critères correspondent : alerte envoyée');
+    const wrongLeague = await a.evaluateLabAndSend({ observations: [mkObs(62, { league: 'Ligue B' })], nowMs: NOW });
+    assert.equal(wrongLeague.envoyees, 0, 'mauvaise ligue : aucune alerte');
+    const noMarket = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 63 })], nowMs: NOW });
+    assert.equal(noMarket.envoyees, 0, 'marché suivi absent de l’observation : aucune alerte');
+    assert.equal(sent.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('seuil d’intensité par suivi : modérée/faible ne déclenchent que sur leur périmètre', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', {
+      onlyFollowedObservatoire: true,
+      followedObservatoire: [{ lg: 'Ligue A', min: 'mid' }],
+    });
+    const mod = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 71, intensity: 'moderee' })], nowMs: NOW });
+    assert.equal(mod.envoyees, 1, 'suivi modérée et + : une modérée déclenche');
+    const faible = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 72, intensity: 'faible' })], nowMs: NOW });
+    assert.equal(faible.envoyees, 0, 'une faible reste sous le seuil modérée');
+    a.updateRules('u1', {
+      onlyFollowedObservatoire: true,
+      followedObservatoire: [{ lg: 'Ligue A', min: 'low' }],
+    });
+    const low = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 72, intensity: 'faible' })], nowMs: NOW });
+    assert.equal(low.envoyees, 1, 'suivi faible et + : la même faible déclenche');
+    a.updateRules('u1', { onlyFollowedObservatoire: false, followedObservatoire: [] });
+    const libre = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 73, intensity: 'moderee' })], nowMs: NOW });
+    assert.equal(libre.envoyees, 0, 'sans périmètre suivi, une modérée ne déclenche toujours pas');
+    assert.equal(sent.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('commandes webhook avec secret, désabonnement immédiat', async () => {
   const { dir, calibration } = makeCalibration();
   const messages = [];

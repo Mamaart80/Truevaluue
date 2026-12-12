@@ -5,15 +5,15 @@
 import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
-  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage, marketLabel, followTitle,
+  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, marketLabel, followTitle,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarketDetail, renderLeagueDetail,
-  renderMatchDetail, renderEspace, renderExplorer, renderZoneDetail,
+  renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
-  explorerListHtml,
+  explorerListHtml, followDialogHtml,
 } from './modules/views.js';
 
 // Deux onglets : Accueil (vitrine des meilleurs résultats) et Explorer (registre complet).
@@ -26,6 +26,7 @@ const NAV = Object.freeze([
 const TITLES = {
   home: 'Truevalue — Accueil',
   espace: 'Profil — Observatoire',
+  alertes: 'Alertes — Observatoire',
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
   configuration: 'Configuration — Observatoire',
@@ -71,7 +72,7 @@ function parseRoute() {
   // suivis, reglages) restent acceptées comme alias des trois ecrans.
   const aliases = {
     '': 'home', configuration: 'configuration', marche: 'marche', ligue: 'ligue',
-    match: 'match', espace: 'espace', explorer: 'explorer', matchs: 'home', zone: 'zone',
+    match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
   };
@@ -184,6 +185,18 @@ function renderNav() {
     `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
       <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span>
     </a>`).join(''));
+  const alertsBtn = document.getElementById('alerts-btn');
+  if (alertsBtn) {
+    const onAlerts = active === 'alertes';
+    alertsBtn.classList.toggle('on', onAlerts);
+    if (onAlerts) alertsBtn.setAttribute('aria-current', 'page');
+    else alertsBtn.removeAttribute('aria-current');
+  }
+  const alertsBadge = document.getElementById('alerts-badge');
+  if (alertsBadge) {
+    alertsBadge.textContent = state.follows.length ? String(state.follows.length) : '';
+    alertsBadge.hidden = !state.follows.length;
+  }
   const profileBtn = document.getElementById('profile-btn');
   if (profileBtn) {
     const onProfile = active === 'espace';
@@ -362,6 +375,7 @@ function renderPage(preserveScroll = false) {
       case 'match': html = param ? renderMatchDetail(data, param) : notFoundHtml('Ce match'); break;
       case 'explorer': html = renderExplorer(data); break;
       case 'espace': html = renderEspace(data); break;
+      case 'alertes': html = renderAlerts(data); break;
       case 'introuvable': html = notFoundHtml('Cette page'); break;
       default: html = renderHome(data);
     }
@@ -417,9 +431,9 @@ function renderPage(preserveScroll = false) {
     state.matchMore = false;
   }
   syncTelegramBackButton();
-  if ((name === 'espace' || name === 'home') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
+  if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
   if ((name === 'home' || name === 'explorer') && !state.proInfo && !state._proLoading) loadProInfo();
-  if (name === 'espace') ensureFollowPages();
+  if (name === 'espace' || name === 'alertes') ensureFollowPages();
   if (name === 'espace') ensureAdmin();
 }
 
@@ -517,8 +531,40 @@ async function loadAlerts() {
     state.alertsError = Boolean(getToken());
   } finally {
     state._alertsLoading = false;
-    if (state.route.name === 'espace' || state.route.name === 'home') renderPage(true);
+    if (state.route.name === 'espace' || state.route.name === 'home' || state.route.name === 'alertes') renderPage(true);
   }
+}
+
+// Brouillon du dialogue « Personnaliser le suivi » (state.followDraft).
+// Depuis Profil (data-k) : on édite le suivi existant (périmètre, mode,
+// intensité). Depuis une fiche ou une ligne Explorer : le périmètre de
+// la fiche/ligne pré-remplit le choix, modifiable avant enregistrement.
+function draftFromFollow(f) {
+  return {
+    oldKey: f.k, cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null,
+    zone: f.zone || null, mode: f.mode === 'none' ? 'none' : 'all',
+    min: ['all', 'mid', 'low', 'high'].includes(f.min) ? f.min : 'all',
+  };
+}
+
+function draftFromDataset(el) {
+  return {
+    oldKey: null, cfg: el.dataset.cfg || null, mk: el.dataset.mk || null,
+    lg: el.dataset.lg || null, zone: el.dataset.zone || null,
+    mode: 'all', min: 'all',
+  };
+}
+
+function openFollowDialog() {
+  if (!state.data) return;
+  openDialog(followDialogHtml(state.data, state.followDraft), 'Personnaliser le suivi');
+}
+
+function refreshFollowDialog() {
+  openFollowDialog();
+  const root = document.getElementById('sheet-root');
+  const field = root?.querySelector(`[data-follow-field="${document.activeElement?.dataset?.followField || ''}"]`);
+  field?.focus({ preventScroll: true });
 }
 
 function toastRemovedWithUndo(removed, index) {
@@ -742,26 +788,52 @@ document.addEventListener('click', async (e) => {
     return ensureMatchDetail(state.route.param);
   }
 
-  if (action === 'follow') {
-    const beforeFollows = [...state.follows];
+// Le bouton « Suivre » (data-action="follow-edit") ouvre toujours la
+  // carte : périmètre de la fiche/ligne pré-rempli (data-cfg/mk/lg/zone),
+  // ou suivi existant édité (data-k, depuis Profil).
+  if (action === 'follow-edit') {
     haptic('light');
-    const added = toggleFollow({
-      cfg: el.dataset.cfg || null,
-      mk: el.dataset.mk || null,
-      lg: el.dataset.lg || null,
-      zone: el.dataset.zone || null,
-    });
-    if (added && !state.alertsInfo && !state._alertsLoading) await loadAlerts();
-    if (!added) {
-      const removed = beforeFollows.find((f) => !state.follows.includes(f));
-      toastRemovedWithUndo(removed, beforeFollows.indexOf(removed));
+    const existing = el.dataset.k ? state.follows.find((f) => f.k === el.dataset.k) : null;
+    state.followDraft = existing ? draftFromFollow(existing) : draftFromDataset(el);
+    if (!state.alertsInfo && !state._alertsLoading) await loadAlerts();
+    const hadFocus = dialogOpen();
+    if (hadFocus) refreshFollowDialog(); else openFollowDialog();
+    return;
+  }
+  if (action === 'follow-draft-mode') {
+    if (state.followDraft) state.followDraft.mode = value;
+    return refreshFollowDialog();
+  }
+  if (action === 'follow-draft-min') {
+    if (state.followDraft) state.followDraft.min = value;
+    return refreshFollowDialog();
+  }
+  if (action === 'follow-save') {
+    const saved = saveFollowDraft(state.followDraft);
+    if (!saved) {
+      toast('Choisissez au moins un critère (configuration, marché, ligue ou zone).', 'error');
+      return;
     }
-    else if (state.alertsInfo && state.alertsInfo.chat_id_connu === false) {
-      toast('Suivi ajouté. Pour être notifié : envoyez /alertes au bot, revenez ici, actualisez le statut, puis activez les alertes dans Profil.', 'info',
-        state.alertsInfo.bot_url ? { label: 'Ouvrir le bot', href: state.alertsInfo.bot_url } : null);
+    const wasEdit = Boolean(state.followDraft?.oldKey);
+    state.followDraft = null;
+    closeDialog();
+    if (saved.mode === 'none') toast(`Suivi enregistré sans alerte : ${followTitle(saved)}.`);
+    else if (state.alertsInfo?.actif) toast(`Suivi enregistré : ${followTitle(saved)}. Vos alertes sont actives.`);
+    else if (state.alertsInfo?.chat_id_connu === false) toast('Suivi enregistré. Pour être notifié : envoyez /alertes au bot, revenez dans Alertes, actualisez le statut, puis activez les alertes.', 'info', state.alertsInfo.bot_url ? { label: 'Ouvrir le bot', href: state.alertsInfo.bot_url } : null);
+    else toast(wasEdit ? 'Suivi mis à jour.' : 'Suivi ajouté. Activez les alertes dans la page Alertes pour être notifié.', 'info', { label: 'Ouvrir Alertes', href: '#/alertes' });
+    return renderPage(true);
+  }
+  if (action === 'follow-delete') {
+    const removed = state.follows.find((f) => f.k === state.followDraft?.oldKey);
+    const removedIndex = removed ? state.follows.indexOf(removed) : -1;
+    if (removed) {
+      state.follows = state.follows.filter((f) => f.k !== removed.k);
+      saveFollows();
+      syncFollows();
     }
-    else if (state.alertsInfo?.actif) toast('Suivi ajouté — vos alertes sont actives.');
-    else toast('Suivi ajouté. Activez les alertes dans Profil pour être notifié.', 'info', { label: 'Ouvrir Profil', href: '#/espace' });
+    state.followDraft = null;
+    closeDialog();
+    if (removed) toastRemovedWithUndo(removed, removedIndex);
     return renderPage(true);
   }
   if (action === 'follow-remove') {
@@ -773,28 +845,6 @@ document.addEventListener('click', async (e) => {
     toastRemovedWithUndo(removed, removedIndex);
     return renderPage(true);
   }
-  if (action === 'follow-mode') {
-    const f = state.follows.find((x) => x.k === el.dataset.k);
-    if (!f) return;
-    if (!getToken()) {
-      toast('Activez Telegram dans le panneau Alertes Telegram ci-dessous pour régler les alertes de ce suivi.', 'error');
-      return renderPage(true);
-    }
-    const previousMode = f.mode;
-    f.mode = f.mode === 'none' ? 'all' : 'none';
-    saveFollows();
-    const res = await syncFollows();
-    if (res == null) {
-      f.mode = previousMode;
-      saveFollows();
-      toast('Réglage non enregistré (réseau ou serveur).', 'error');
-    } else {
-      toast(f.mode === 'none' ? 'Alertes désactivées pour ce suivi.' : 'Alertes activées pour ce suivi.');
-    }
-    renderPage(true);
-    return;
-  }
-
   if (action === 'theme') {
     state.prefs.theme = value;
     savePrefs();
@@ -890,22 +940,8 @@ document.addEventListener('click', async (e) => {
     return renderPage(true);
   }
   if (action === 'clear-start') { state.confirmClear = true; return renderPage(true); }
-  if (action === 'clear-cancel') { state.confirmClear = false; state.clearError = false; return renderPage(true); }
+  if (action === 'clear-cancel') { state.confirmClear = false; return renderPage(true); }
   if (action === 'clear-confirm') {
-    // Avec une session Telegram, l'arrêt des alertes serveur doit réussir
-    // avant tout effacement local : sinon l'utilisateur croirait ses
-    // alertes coupées alors qu'elles restent actives côté serveur.
-    if (getToken()) {
-      try {
-        await api.setAlertes(false);
-        if (state.alertsInfo) state.alertsInfo = { ...state.alertsInfo, actif: false };
-      } catch {
-        state.clearError = true;
-        toast('Alertes serveur non désactivées : données locales conservées.', 'error');
-        return renderPage(true);
-      }
-    }
-    state.clearError = false;
     state.follows = [];
     state.prefs = { ...state.prefs, theme: 'auto', cap: 10, quiet: false };
     state.confirmClear = false;
@@ -938,6 +974,17 @@ document.addEventListener('change', (e) => {
     state.detailLeague = e.target.value || 'all';
     state.detailPage = null;
     renderPage(true);
+    return;
+  }
+  // Listes du dialogue « Personnaliser le suivi » : le brouillon suit le
+  // choix, puis le dialogue se redessine (compteur de matchs à venir).
+  const field = e.target?.dataset?.followField;
+  if (field && state.followDraft) {
+    const key = { 'follow-cfg': 'cfg', 'follow-mk': 'mk', 'follow-lg': 'lg', 'follow-zone': 'zone' }[field];
+    if (key) {
+      state.followDraft[key] = e.target.value || null;
+      refreshFollowDialog();
+    }
   }
 });
 
