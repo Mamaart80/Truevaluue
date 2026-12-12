@@ -31,6 +31,7 @@ export const state = {
   follows: read(FOLLOW_KEY, []),
   prefs: { theme: 'auto', lang: 'auto', cap: 10, quiet: false, ...read(PREF_KEY, {}) },
   alertsInfo: null,
+  alertsError: false,
   isTelegram: false,
   // Réglages d'écran (non persistés)
   cfgSort: 't',
@@ -38,7 +39,10 @@ export const state = {
   cfgSample: 'all',
   expGroup: 'cfg', // cfg | mk | lg | mk-lg | cfg-mk | cfg-lg
   expSort: 't',
-  expMin: '0',
+  expMin: '20',
+  expQuery: '',
+  homeMore: false,
+  expMore: false,
   matchWhen: 'up',
   matchLeague: 'all',
   matchQuery: '',
@@ -48,15 +52,24 @@ export const state = {
   detailWhen: 'past',
   detailLeague: 'all',
   confirmClear: false,
+  clearError: false,
   detailPage: null,
   followPages: {},
   matchMissing: {},
+  matchFailed: {},
   matchDetailLoading: null,
   followPagesFailed: {},
   adminInfo: null,
   adminOverview: null,
   adminBusy: false,
+  adminPasscodeDraft: '',
+  adminError: null,
+  adminOpen: false,
   adminDate: '',
+  // Abonnement Pro (/api/auth/status) : null tant que non chargé.
+  proInfo: null,
+  proBusy: false,
+  expUpcoming: false,
   configMovements: null,
   matchMovements: null,
   oldSeg: 'cfg',
@@ -66,14 +79,26 @@ export const state = {
 export const saveFollows = () => write(FOLLOW_KEY, state.follows);
 export const savePrefs = () => write(PREF_KEY, state.prefs);
 
+const TELEGRAM_THEME_VARS = ['--bg', '--card', '--ink', '--muted', '--accent', '--accent-ink', '--header-bg'];
+
+export function clearTelegramTheme() {
+  const style = document.documentElement.style;
+  for (const v of TELEGRAM_THEME_VARS) style.removeProperty(v);
+}
+
 export function applyTheme() {
+  clearTelegramTheme();
   const theme = state.prefs.theme;
   if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = theme;
+  const dark = theme === 'dark'
+    || (theme === 'auto' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#0f172a' : '#ffffff');
 }
 
-// Clé d'un suivi : configuration | marché | ligue, « * » = critère libre.
-export const followKey = (cfg, mk, lg) => `${cfg ?? '*'}|${mk ?? '*'}|${lg ?? '*'}`;
+// Clé d'un suivi : configuration | marché | ligue | zone, « * » = critère libre.
+export const followKey = (cfg, mk, lg, zone) => `${cfg ?? '*'}|${mk ?? '*'}|${lg ?? '*'}|${zone ?? '*'}`;
 
-export const isFollowing = (cfg, mk, lg) =>
-  state.follows.some((f) => f.k === followKey(cfg, mk, lg));
+export const isFollowing = (cfg, mk, lg, zone) =>
+  state.follows.some((f) => f.k === followKey(cfg, mk, lg, zone));

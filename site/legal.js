@@ -84,7 +84,7 @@ const PAGES = {
       {
         h: 'Sources de données et mesures',
         p: [
-          'La source de données est Flashscore, récupérée côté serveur. Aucun script d’analytics ni de suivi publicitaire tiers n’est intégré à l’interface.',
+          'La source de données est Flashscore, récupérée côté serveur. Aucun script d’analytics ni de suivi publicitaire tiers n’est intégré à l’interface. Le serveur conserve uniquement des compteurs agrégés d’usage (authentifications Telegram réussies, suivis configurés, alertes activées et envoyées, par jour, purgés après 90 jours) pour mesurer l’usage du service ; aucun identifiant nouveau n’est créé pour ces compteurs.',
         ],
       },
       {

@@ -1,12 +1,25 @@
-// Alertes Telegram : nouveautés Observatoire (nouvelles signatures
-// complètes fortes), règle par abonné
-// validée, anti-spam par abonné et par jour, commandes /start /alertes /stop.
-// Aucun langage de promesse de gain. Les abonnements vivent dans
-// SubscriptionStore via CalibrationStore (persistance avant chaque envoi).
+// Alertes Telegram — module reconstruit de zéro.
 //
-// Le chat_id d'un abonné ne vient QUE d'une commande reçue par le bot
-// (msg.chat.id) : jamais du client (Mini App), qui ne peut pas le connaître
-// de façon fiable et ne doit pas pouvoir le forger.
+// Responsabilités (une seule porte d'entrée, petit contrat) :
+//   - commandes bot : /start (lie le chat, n'active pas), /alertes (lie +
+//     active), /stop (désabonne immédiatement) ;
+//   - abonnements et règles par abonné, validés et bornés côté serveur ;
+//   - envoi des nouveautés Observatoire par tick, filtrées par les suivis
+//     synchronisés depuis la Mini App ;
+//   - anti-spam : une fois par (abonné, fixture, jour), plafond quotidien,
+//     heures calmes par fuseau, budget de tentatives par tick ;
+//   - persistance dans le CalibrationStore (clé telegram_alerts_state),
+//     flush par l'appelant (worker/server) avant retour HTTP.
+//
+// Invariants conservés :
+//   - le chat_id ne vient QUE d'une commande reçue par le bot (msg.chat.id),
+//     jamais du client Mini App ;
+//   - aucun langage de promesse de gain (18+, analyse statistique) ;
+//   - un échec 403/400 Telegram désactive l'abonné sans bloquer les autres ;
+//   - la sauvegarde d'un tick ne réécrase jamais un /stop du webhook.
+//
+// Le format d'état persisté est inchangé : les abonnements existants
+// survivent à la reconstruction.
 
 export const ALERT_RULE_DEFAULTS = Object.freeze({
   dailyCap: 10,
@@ -17,6 +30,9 @@ export const ALERT_RULE_DEFAULTS = Object.freeze({
 });
 
 const STATE_KEY = 'telegram_alerts_state';
+const MAX_FOLLOWS = 100;
+const MAX_CANDIDATES = 100;
+const FRESH_WINDOW_MS = 6 * 3_600_000;
 
 const STR = {
   fr: {
@@ -67,6 +83,11 @@ const numIn = (v, min, max) => {
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 };
 
+const strField = (v, max) => {
+  const s = typeof v === 'string' ? v.trim().slice(0, max) : '';
+  return s || null;
+};
+
 /**
  * Valide et borne les règles d'alerte reçues (client ou configuration).
  * Toute valeur hors bornes ou d'un mauvais type est ignorée au profit de
@@ -85,18 +106,15 @@ export function sanitizeRules(input, base = ALERT_RULE_DEFAULTS) {
     const list = [];
     for (const f of input.followedObservatoire) {
       if (!f || typeof f !== 'object') continue;
-      const str = (v, max) => {
-        const s = typeof v === 'string' ? v.trim().slice(0, max) : '';
-        return s || null;
-      };
       const item = {
-        cfg: str(f.cfg, 40),
-        mk: str(f.mk, 60),
-        lg: str(f.lg, 120),
+        cfg: strField(f.cfg, 40),
+        mk: strField(f.mk, 60),
+        lg: strField(f.lg, 120),
+        zone: strField(f.zone, 60),
         min: ['all', 'mid', 'high'].includes(f.min) ? f.min : 'all',
       };
-      if (item.cfg || item.mk || item.lg) list.push(item);
-      if (list.length >= 100) break;
+      if (item.cfg || item.mk || item.lg || item.zone) list.push(item);
+      if (list.length >= MAX_FOLLOWS) break;
     }
     out.followedObservatoire = list;
   }
@@ -111,13 +129,13 @@ function esc(text) {
   return String(text ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
+const INTENSITY_LEVEL = { equilibre: 0, faible: 1, moderee: 2, forte: 3, extreme: 4 };
+
 export class TelegramAlerts {
   constructor({ cfg = {}, calibration = null, sendMessage = null } = {}) {
     this.cfg = cfg;
     this.calibration = calibration;
-    this.rules = sanitizeRules({
-      dailyCap: cfg.alertDailyCap,
-    });
+    this.rules = sanitizeRules({ dailyCap: cfg.alertDailyCap });
     this.sendMessage = typeof sendMessage === 'function' ? sendMessage : null;
     this._queue = Promise.resolve();
   }
@@ -130,6 +148,8 @@ export class TelegramAlerts {
     return run;
   }
 
+  // ---- État persisté ----
+
   _state() {
     try {
       const raw = this.calibration?.getSetting?.(STATE_KEY);
@@ -138,7 +158,7 @@ export class TelegramAlerts {
         return { subs: parsed.subs || {}, sent: parsed.sent || {}, daily: parsed.daily || {} };
       }
     } catch {
-      // État absent = état vide, jamais une valeur inventée.
+      // État absent ou illisible = état vide, jamais une valeur inventée.
     }
     return { subs: {}, sent: {}, daily: {} };
   }
@@ -179,6 +199,8 @@ export class TelegramAlerts {
     return fresh;
   }
 
+  // ---- Abonnements et règles ----
+
   rulesFor(sub) {
     return sanitizeRules(sub?.rules, this.rules);
   }
@@ -201,23 +223,29 @@ export class TelegramAlerts {
     return this._state().subs[id] || null;
   }
 
-  subscribe(userId, chatId = null, rules = {}, lang = null) {
-    const id = String(userId || '');
-    if (!id) return null;
+  _writeSub(id, mutate) {
     const state = this._state();
     const previous = state.subs[id];
     state.subs[id] = {
-      actif: true,
-      // Le chat_id ne vient que d'une commande bot ; un appelant sans
-      // chat_id (Mini App) conserve celui déjà connu, sans en inventer.
-      chat_id: chatId === null || chatId === undefined ? (previous?.chat_id ?? null) : String(chatId),
-      lang: sanitizeLang(lang) || previous?.lang || null,
       created_at: previous?.created_at || new Date().toISOString(),
-      rules: sanitizeRules(rules, sanitizeRules(previous?.rules, this.rules)),
       updated_at: new Date().toISOString(),
+      ...mutate(previous || {}),
     };
     this._save(state);
     return state.subs[id];
+  }
+
+  subscribe(userId, chatId = null, rules = {}, lang = null) {
+    const id = String(userId || '');
+    if (!id) return null;
+    return this._writeSub(id, (prev) => ({
+      actif: true,
+      // Le chat_id ne vient que d'une commande bot ; un appelant sans
+      // chat_id (Mini App) conserve celui déjà connu, sans en inventer.
+      chat_id: chatId === null || chatId === undefined ? (prev.chat_id ?? null) : String(chatId),
+      lang: sanitizeLang(lang) || prev.lang || null,
+      rules: sanitizeRules(rules, sanitizeRules(prev.rules, this.rules)),
+    }));
   }
 
   // Enregistre le chat d'un utilisateur qui a parlé au bot, sans activer
@@ -225,36 +253,24 @@ export class TelegramAlerts {
   rememberChat(userId, chatId, lang = null) {
     const id = String(userId || '');
     if (!id || chatId === null || chatId === undefined) return null;
-    const state = this._state();
-    const previous = state.subs[id];
-    state.subs[id] = {
-      actif: Boolean(previous?.actif),
+    return this._writeSub(id, (prev) => ({
+      actif: Boolean(prev.actif),
       chat_id: String(chatId),
-      lang: sanitizeLang(lang) || previous?.lang || null,
-      created_at: previous?.created_at || new Date().toISOString(),
-      rules: sanitizeRules(previous?.rules, this.rules),
-      updated_at: new Date().toISOString(),
-    };
-    this._save(state);
-    return state.subs[id];
+      lang: sanitizeLang(lang) || prev.lang || null,
+      rules: sanitizeRules(prev.rules, this.rules),
+    }));
   }
 
   // Met à jour les réglages sans changer l'activation ni le chat.
   updateRules(userId, rules = {}, lang = null) {
     const id = String(userId || '');
     if (!id) return null;
-    const state = this._state();
-    const previous = state.subs[id];
-    state.subs[id] = {
-      actif: Boolean(previous?.actif),
-      chat_id: previous?.chat_id ?? null,
-      lang: sanitizeLang(lang) || previous?.lang || null,
-      created_at: previous?.created_at || new Date().toISOString(),
-      rules: sanitizeRules(rules, sanitizeRules(previous?.rules, this.rules)),
-      updated_at: new Date().toISOString(),
-    };
-    this._save(state);
-    return state.subs[id];
+    return this._writeSub(id, (prev) => ({
+      actif: Boolean(prev.actif),
+      chat_id: prev.chat_id ?? null,
+      lang: sanitizeLang(lang) || prev.lang || null,
+      rules: sanitizeRules(rules, sanitizeRules(prev.rules, this.rules)),
+    }));
   }
 
   unsubscribe(userId) {
@@ -269,16 +285,10 @@ export class TelegramAlerts {
   listActive() {
     return Object.entries(this._state().subs)
       .filter(([, s]) => s?.actif)
-      .map(([userId, s]) => ({ telegram_user_id: userId, ...s }));
+      .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
   }
 
-  // Notification ponctuelle à l'administrateur (santé de la collecte) :
-  // jamais configurée par le client, jamais journalisée avec le chat_id.
-  async notifyAdmin(text) {
-    const chatId = this.cfg.telegramAdminChatId;
-    if (!chatId) return { sent: false, reason: 'TELEGRAM_ADMIN_CHAT_ID non configuré' };
-    return this._deliver(String(chatId), text);
-  }
+  // ---- Divers ----
 
   _str(sub) {
     return STR[sanitizeLang(sub?.lang) || 'fr'];
@@ -294,8 +304,18 @@ export class TelegramAlerts {
     return link ? `${text}\n${link}` : text;
   }
 
-  // Alertes Observatoire : nouveauté = observation jamais signalée, signature
-  // complète, intensité forte/extrême, match pas terminé, découverte récente.
+  // Notification ponctuelle à l'administrateur (santé de la collecte) :
+  // jamais configurée par le client, jamais journalisée avec le chat_id.
+  async notifyAdmin(text) {
+    const chatId = this.cfg.telegramAdminChatId;
+    if (!chatId) return { sent: false, reason: 'TELEGRAM_ADMIN_CHAT_ID non configuré' };
+    return this._deliver(String(chatId), text);
+  }
+
+  // ---- Évaluation des nouveautés (tick) ----
+
+  // Nouveauté = observation jamais signalée, signature complète,
+  // intensité forte/extrême, match pas terminé, découverte récente.
   // Les observations anciennes ou simplement rafraîchies ne déclenchent rien.
   async evaluateLabAndSend(args = {}) {
     return this._exclusive(() => this._evaluateLab(args));
@@ -309,16 +329,17 @@ export class TelegramAlerts {
     if (Number.isFinite(obs.results?.homeScore)) return false;
     const firstSeen = Date.parse(obs.firstCapturedAt || '');
     if (!Number.isFinite(firstSeen)) return false;
-    return nowMs - firstSeen <= 6 * 3_600_000 && firstSeen <= nowMs + 300_000;
+    return nowMs - firstSeen <= FRESH_WINDOW_MS && firstSeen <= nowMs + 300_000;
   }
 
   _labFollowsMatch(rules, obs) {
     if (!rules.onlyFollowedObservatoire) return true;
-    const level = { equilibre: 0, faible: 1, moderee: 2, forte: 3, extreme: 4 }[obs.intensity] ?? 0;
+    const level = INTENSITY_LEVEL[obs.intensity] ?? 0;
     return (rules.followedObservatoire || []).some((f) => {
       if (f.cfg && obs.signature?.code !== f.cfg) return false;
       if (f.mk && !(obs.markets?.[f.mk] || []).length) return false;
       if (f.lg && obs.league !== f.lg) return false;
+      if (f.zone && String(obs.league || '').split(':')[0].trim().toUpperCase() !== String(f.zone).toUpperCase()) return false;
       if (f.min === 'high') return level >= 3;
       if (f.min === 'mid') return level >= 1;
       return true;
@@ -326,10 +347,10 @@ export class TelegramAlerts {
   }
 
   async _evaluateLab({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
-    // Budget de tentatives d'envoi pour ce tick (defaut : illimite). Le
+    // Budget de tentatives d'envoi pour ce tick (défaut : illimité). Le
     // Worker borne ce budget pour garder de la marge sous la limite de
     // subrequests par invocation ; le solde est repris au tick suivant,
-    // l'etat envoye etant persiste en fin de passe reussie.
+    // l'état envoyé étant persisté en fin de passe réussie.
     const cap = Number.isFinite(maxAttempts) ? Math.max(0, Math.trunc(maxAttempts)) : Infinity;
     const state = this._prune(this._state(), nowMs);
     const day = dateKey(nowMs);
@@ -342,7 +363,7 @@ export class TelegramAlerts {
     const candidates = (observations || [])
       .filter((o) => this._labEligible(o, nowMs))
       .sort((a, b) => String(a.firstCapturedAt).localeCompare(String(b.firstCapturedAt)))
-      .slice(-100);
+      .slice(-MAX_CANDIDATES);
 
     let envoyees = 0;
     let attempts = 0;
@@ -387,6 +408,8 @@ export class TelegramAlerts {
     return { envoyees, compared: candidates.length };
   }
 
+  // ---- Envoi bas niveau ----
+
   async _deliver(chatId, text) {
     if (this.sendMessage) {
       try {
@@ -429,7 +452,8 @@ export class TelegramAlerts {
     return { ok: false, status: 0 };
   }
 
-  // Commandes du bot. Le webhook est déjà authentifié par secret partagé.
+  // ---- Commandes du bot ----
+  // Le webhook est déjà authentifié par secret partagé en amont.
   async handleUpdate(update = {}) {
     const msg = update.message || update.edited_message || {};
     const text = typeof msg.text === 'string' ? msg.text.trim() : '';
@@ -443,20 +467,17 @@ export class TelegramAlerts {
 
     if (command === '/start') {
       this.rememberChat(userId, chatId, lang);
-      const t = STR[lang || 'fr'];
-      await this._deliver(chatId, t.start(t.disclaimer));
+      await this._deliver(chatId, STR[lang || 'fr'].start(STR[lang || 'fr'].disclaimer));
       return { handled: true, command };
     }
     if (command === '/alertes') {
       const sub = this.subscribe(userId, chatId, {}, lang);
-      const r = this.rulesFor(sub);
       const t = this._str(sub);
-      await this._deliver(chatId, t.activated(r, t.disclaimer));
+      await this._deliver(chatId, t.activated(this.rulesFor(sub), t.disclaimer));
       return { handled: true, command };
     }
     this.unsubscribe(userId);
-    const t = STR[lang || 'fr'];
-    await this._deliver(chatId, t.deactivated(t.disclaimer));
+    await this._deliver(chatId, STR[lang || 'fr'].deactivated(STR[lang || 'fr'].disclaimer));
     return { handled: true, command };
   }
 }

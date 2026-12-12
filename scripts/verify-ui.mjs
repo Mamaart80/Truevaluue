@@ -44,6 +44,10 @@ page.on('console', (msg) => {
 page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
 
 const text = () => page.locator('body').innerText();
+// Le design v5 affiche les titres en capitales (text-transform) : innerText
+// renvoie le texte transformé. Les contrôles de présence restent sensibles
+// au wording, insensibles à la casse d'affichage.
+const ci = (hay, needle) => String(hay).toLocaleLowerCase('fr-FR').includes(String(needle).toLocaleLowerCase('fr-FR'));
 const check = (label, ok) => {
   assert.ok(ok, label);
   console.log(`✓ ${label}`);
@@ -59,30 +63,38 @@ try {
   await page.locator('#nav a').first().waitFor();
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
-  check('marque Truevalue visible', (await page.locator('.brand').innerText()).includes('Truevalue'));
-  check('navigation à 3 écrans seulement', (await page.locator('#nav a').count()) === 3);
+  check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
+  check('navigation à 2 onglets seulement', (await page.locator('#nav a').count()) === 2);
+  check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
   const navText = await page.locator('#nav').innerText();
-  check('navigation Observatoire / Explorer / Profil', navText.includes('Observatoire') && navText.includes('Explorer') && navText.includes('Profil'));
+  check('navigation Accueil / Explorer', ci(navText, 'Accueil') && ci(navText, 'Explorer') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
   const home = await text();
-  check('accueil : héros ou état vide explicite', home.includes('Meilleure configuration') || home.includes('Aucun élément pour le moment'));
-  check('accueil : pas de doublon explorateur sur l’accueil', !home.includes('Regrouper par'));
-  check('accueil : segments et motifs', home.includes('Motifs statistiquement solides') && home.includes('Marchés') && home.includes('Matchs'));
-  check('mention 18+ et aucun gain garanti', home.includes('18+') && home.includes('Aucun gain garanti'));
+  check('accueil : héros ou état vide explicite', ci(home, 'Meilleure configuration') || ci(home, 'Aucun élément pour le moment'));
+  check('accueil : pas de doublon explorateur sur l’accueil', !ci(home, 'Regrouper par'));
+  check('accueil : motifs sans segments doublon', ci(home, 'Motifs statistiquement solides') && !ci(home, 'Explorer les preuves') && (await page.locator('#home-list').count()) === 0);
+  check('accueil : meilleurs résultats', ci(home, 'Meilleurs résultats'));
+  check('accueil : prochains matchs des meilleurs résultats', ci(home, 'Prochains matchs des meilleurs résultats'));
+  check('mention 18+ et aucun gain garanti', ci(home, '18+') && ci(home, 'Aucun gain garanti'));
   await page.screenshot({ path: path.join(shots, 'truevalue-decouvrir.png'), fullPage: true });
 
   await navTo('#/explorer', 'Explorer');
   const expText = await text();
-  check('Explorer : regroupements croisés', expText.includes('Filtres') && (await page.locator('#exp-filters .chip').count()) > 0);
+  check('Explorer : regroupements croisés', ci(expText, 'Filtres') && (await page.locator('#exp-filters .chip').count()) > 0);
+  check('Explorer : registre complet sans vitrine Pro', ci(expText, 'tout le registre') && !ci(expText, 'Truevalue Pro') && (await page.locator('[data-action="exp-shortcut"]').count()) === 0);
   await page.screenshot({ path: path.join(shots, 'truevalue-explorer.png'), fullPage: true });
 
   await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
-  check('ancienne page Matchs : alias vers l’accueil Observatoire', (await text()).includes('Motifs statistiquement solides'));
+  check('ancienne page Matchs : alias vers l’accueil Accueil', ci(await text(), 'Motifs statistiquement solides'));
 
-  await navTo('#/espace', 'Profil');
+  await page.locator('#profile-btn').click();
+  await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(300);
   const espace = await text();
-  check('Profil : suivis et réglages réunis', espace.includes('Commencer à suivre') && espace.includes('Alertes Telegram') && espace.includes('Apparence'));
+  check('Profil : suivis et réglages réunis', ci(espace, 'Commencer à suivre') && ci(espace, 'Alertes Telegram') && ci(espace, 'Apparence'));
+  check('Profil : pages légales présentes', (await page.locator('a[href="/about"]').count()) >= 1 && (await page.locator('a[href="/privacy"]').count()) >= 1 && (await page.locator('a[href="/terms"]').count()) >= 1);
+  check('Pied de page : aucun lien légal', (await page.locator('.legal-footer a').count()) === 0);
   await page.locator('[data-action="theme"][data-value="dark"]').waitFor();
   await page.locator('[data-action="theme"][data-value="dark"]').click();
   check('Profil : thème sombre appliqué', (await page.locator('html').getAttribute('data-theme')) === 'dark');
@@ -91,14 +103,14 @@ try {
 
   await page.locator('[data-action="glossary"]').click();
   const gl = await text();
-  check('Glossaire : termes expliqués', gl.includes('Comprendre les chiffres') && gl.includes('Brier'));
+  check('Glossaire : termes expliqués', ci(gl, 'Comprendre les chiffres') && ci(gl, 'Brier'));
   await page.keyboard.press('Escape');
   check('Dialogue fermé avec Échap', (await page.locator('#sheet-root').innerText()).trim() === '');
 
   // Ancienne adresse : elle doit aboutir sur l'écran Découvrir, groupé par ligue.
   await page.goto(`${base}/#/ligues`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
-  check('anciennes routes : alias vers Explorer', (await text()).includes('Filtres'));
+  check('anciennes routes : alias vers Explorer', ci(await text(), 'Filtres'));
 
   check('aucune erreur JavaScript / console', problems.length === 0);
   console.log(`Captures : ${shots}/truevalue-*.png`);

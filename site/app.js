@@ -3,28 +3,28 @@
 // le bouton retour du navigateur fonctionne.
 
 import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
-import { api, authenticateTelegram, getAdminToken } from './modules/api.js';
+import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
-  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage, marketLabel,
+  loadObservatoire, toggleFollow, syncFollows, loadMatchesPage, loadFollowPage, marketLabel, followTitle,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
-import { currentLang, setLang, translateHtml } from './modules/i18n.js';
+import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderExplorer, renderZoneDetail,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
+  explorerListHtml,
 } from './modules/views.js';
 
-// Trois onglets : Observatoire (accueil façon ancien design), Explorer
-// (regroupements dynamiques) et Profil (langue, suivis, alertes, admin).
+// Deux onglets : Accueil (vitrine des meilleurs résultats) et Explorer (registre complet).
+// Le Profil (#/espace) est accessible par l'icône en haut à droite.
 const NAV = Object.freeze([
-  ['home', 'Observatoire', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
+  ['home', 'Accueil', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
   ['explorer', 'Explorer', '#/explorer', '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5-2z"/>'],
-  ['espace', 'Profil', '#/espace', '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/>'],
 ]);
 
 const TITLES = {
-  home: 'Truevalue — Observatoire des marchés',
+  home: 'Truevalue — Accueil',
   espace: 'Profil — Observatoire',
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
@@ -61,8 +61,12 @@ function parseRoute() {
   // Telegram tombait sur la page Introuvable.
   const raw = String(location.hash || '#/').replace(/^#\/?/, '')
     .split('&').filter((part) => !/^tgWebApp\w*=/.test(part)).join('&');
-  const [head, ...rest] = raw.split('/');
+  const [pathPart, queryPart] = raw.split('?');
+  const [head, ...rest] = pathPart.split('/');
   const param = rest.length ? decodeURIComponent(rest.join('/')) : null;
+  let query = {};
+  try { query = Object.fromEntries(new URLSearchParams(queryPart || '')); } catch { query = {}; }
+  const pick = (v, allowed) => (allowed.includes(v) ? v : null);
   // Les anciennes routes (configurations, marches, ligues, explorer,
   // suivis, reglages) restent acceptées comme alias des trois ecrans.
   const aliases = {
@@ -74,7 +78,59 @@ function parseRoute() {
   const presets = { configurations: 'cfg', marches: 'mk', ligues: 'lg' };
   // Route inconnue : page explicite, pas de repli silencieux sur l'accueil.
   const name = aliases[head] || 'introuvable';
-  return { name, param, expGroup: presets[head] || null };
+  return {
+    name,
+    param,
+    expGroup: presets[head] || pick(query.group, ['cfg', 'cfg3', 'cfg2', 'cfg1', 'mk', 'lg', 'zone', 'zone-mk', 'mk-lg', 'cfg-mk', 'cfg-lg']),
+    expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
+    expMin: pick(query.min, ['0', '10', '20', '100']),
+    seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
+    tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements']),
+    q: query.q != null ? String(query.q).slice(0, 100) : null,
+  };
+}
+
+function applyRouteState() {
+  const r = state.route || {};
+  if (r.expGroup) state.expGroup = r.expGroup;
+  if (r.expSort) state.expSort = r.expSort;
+  if (r.expMin) state.expMin = r.expMin;
+  if (r.tab) state.detailTab = r.tab;
+  if (r.q != null) {
+    if (r.name === 'explorer') state.expQuery = r.q;
+  } else if (r.name === 'explorer') {
+    state.expQuery = '';
+  }
+}
+
+function syncHashQuery(patch) {
+  try {
+    const hash = window.location.hash || '#/';
+    const [path, qs] = hash.split('?');
+    const params = new URLSearchParams(qs || '');
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null || v === '') params.delete(k);
+      else params.set(k, v);
+    }
+    const str = params.toString();
+    window.history.replaceState(null, '', `${path}${str ? `?${str}` : ''}`);
+    lastHash = window.location.hash || '#/';
+  } catch { /* historique indisponible : l'état reste en mémoire */ }
+}
+
+function saveExplorerPrefs() {
+  try {
+    localStorage.setItem('tv_exp2', JSON.stringify({ expGroup: state.expGroup, expSort: state.expSort, expMin: state.expMin }));
+  } catch { /* stockage refusé : préférences de session seulement */ }
+}
+
+function loadExplorerPrefs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('tv_exp2') || '{}');
+    if (saved.expGroup) state.expGroup = saved.expGroup;
+    if (saved.expSort) state.expSort = saved.expSort;
+    if (saved.expMin) state.expMin = saved.expMin;
+  } catch { /* préférences illisibles : valeurs par défaut */ }
 }
 
 let lastRouteKey = '';
@@ -82,7 +138,30 @@ let lastRouteKey = '';
 // en lien direct retombent sur leur page parente logique, data-href).
 let lastHash = typeof window !== 'undefined' ? window.location.hash || '#/' : '#/';
 let backInProgress = false;
+const scrollStore = new Map();
 
+function chromeDate() {
+  const el = document.getElementById('ui-date');
+  if (!el) return;
+  const d = new Date();
+  try { el.textContent = new Intl.DateTimeFormat(locale(), { weekday: 'short', day: 'numeric', month: 'short' }).format(d); }
+  catch { el.textContent = d.toLocaleDateString(); }
+  el.removeAttribute('aria-hidden');
+}
+function chromeTicker(data) {
+  const a = document.getElementById('tick-a'); const b = document.getElementById('tick-b');
+  if (!a || !b) return;
+  const cfg = [...(data?.configurations || [])].filter((c) => c.taux != null && (c.joues || 0) >= 20).sort((x, y) => y.taux - x.taux)[0];
+  const motifs = (data?.patterns?.motifs || []).filter((m) => m.significant).length;
+  const obs = data?.overview?.observations;
+  const parts = ['Truevalue — Accueil', '18+ · Aucun gain garanti'];
+  if (obs != null) parts.push(`${obs} matchs observés`);
+  if (cfg) parts.push(`Meilleure configuration ${cfg.code} · ${cfg.taux}% (${cfg.joues} joués)`);
+  if (motifs) parts.push(`${motifs} motif${motifs > 1 ? 's' : ''} significatif${motifs > 1 ? 's' : ''}`);
+  parts.push('Résultats vérifiés, échantillons affichés');
+  const txt = parts.join('  ✦  ') + '  ✦  ';
+  if (a.textContent !== txt) { a.textContent = txt; b.textContent = txt; }
+}
 function renderNav() {
   const nav = document.getElementById('nav');
   if (!nav) return;
@@ -91,8 +170,19 @@ function renderNav() {
   nav.innerHTML = translateHtml(NAV.map(([id, label, href, icon]) =>
     `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
       <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span>
-      ${id === 'espace' && state.follows.length ? `<span class="nav-badge">${state.follows.length}</span>` : ''}
     </a>`).join(''));
+  const profileBtn = document.getElementById('profile-btn');
+  if (profileBtn) {
+    const onProfile = active === 'espace';
+    profileBtn.classList.toggle('on', onProfile);
+    if (onProfile) profileBtn.setAttribute('aria-current', 'page');
+    else profileBtn.removeAttribute('aria-current');
+  }
+  const profileBadge = document.getElementById('profile-badge');
+  if (profileBadge) {
+    profileBadge.textContent = state.follows.length ? String(state.follows.length) : '';
+    profileBadge.hidden = !state.follows.length;
+  }
   const badge = document.getElementById('follow-count');
   if (badge) badge.textContent = state.follows.length ? String(state.follows.length) : '';
   // Chrome statique (index.html) : marque et pied légal suivent la langue.
@@ -101,10 +191,12 @@ function renderNav() {
     if (!brandSub.dataset.fr) brandSub.dataset.fr = brandSub.textContent;
     brandSub.textContent = translateHtml(brandSub.dataset.fr);
   }
-  document.querySelectorAll('.legal-footer a').forEach((a) => {
-    if (!a.dataset.fr) a.dataset.fr = a.textContent;
-    a.textContent = translateHtml(a.dataset.fr);
+  document.querySelectorAll('.topbar [aria-label]').forEach((el) => {
+    if (!el.dataset.frLabel) el.dataset.frLabel = el.getAttribute('aria-label');
+    el.setAttribute('aria-label', t(el.dataset.frLabel));
   });
+  chromeDate();
+  chromeTicker(state.data);
 }
 
 /* ---------- Chargements à la demande (pages serveur) ---------- */
@@ -116,7 +208,7 @@ async function ensureDetailPage(kind, param, append = false) {
   const league = kind === 'cfg' ? (state.detailLeague || 'all') : 'all';
   const key = `${kind}:${param}|${when}|${league}`;
   const current = state.detailPage;
-  if (!append && current?.key === key) return;
+  if (!append && current?.key === key && !current.error) return;
   const offset = append && current?.key === key ? current.matchs.length : 0;
   const inflightKey = `${key}|${offset}`;
   if (detailPageInflight === inflightKey) return;
@@ -146,7 +238,9 @@ async function ensureDetailPage(kind, param, append = false) {
       loading: false,
     };
   } catch {
-    if (state.detailPage?.key === key) state.detailPage.loading = false;
+    if (state.detailPage?.key === key) {
+      state.detailPage = { ...state.detailPage, loading: false, error: true };
+    }
   } finally {
     if (detailPageInflight === inflightKey) detailPageInflight = null;
   }
@@ -165,7 +259,7 @@ async function ensureConfigMovements(code) {
       loading: false,
     };
   } catch {
-    state.configMovements = { code, items: [], total: 0, loading: false };
+    state.configMovements = { code, items: [], total: 0, loading: false, error: true };
   }
   if (state.route.name === 'configuration' && state.route.param === code && state.detailTab === 'mouvements') {
     renderPage(true);
@@ -179,25 +273,27 @@ async function ensureMatchMovements(id) {
     const payload = await api.movements({ fixtureId: id, limit: 20 });
     state.matchMovements = { fixtureId: id, items: Array.isArray(payload?.items) ? payload.items : [], loading: false };
   } catch {
-    state.matchMovements = { fixtureId: id, items: [], loading: false };
+    state.matchMovements = { fixtureId: id, items: [], loading: false, error: true };
   }
   if (state.route.name === 'match' && state.route.param === id) renderPage(true);
 }
 
 async function ensureMatchDetail(id) {
-  if (!id || state.matchDetailLoading === id || state.matchMissing?.[id]) return;
+  if (!id || state.matchDetailLoading === id || state.matchMissing?.[id] || state.matchFailed?.[id]) return;
   state.matchDetailLoading = id;
   try {
     const page = await loadMatchesPage({ fixtureId: id, limit: 1 });
     if (page.matchs[0] && state.data) {
+      state.matchFailed = { ...(state.matchFailed || {}), [id]: false };
       state.data.matches = [page.matchs[0], ...state.data.matches.filter((x) => x.id !== page.matchs[0].id)];
     } else if (state.data) {
       state.matchMissing = { ...(state.matchMissing || {}), [id]: true };
     }
   } catch {
-    // Échec réseau : marquer introuvable pour cette session (pas de boucle
-    // de réessais à chaque rendu) ; un rechargement retentera.
-    state.matchMissing = { ...(state.matchMissing || {}), [id]: true };
+    // Échec réseau : pas de boucle de réessais à chaque rendu, mais ne pas
+    // déclarer le match introuvable — un échec de chargement n'est pas un
+    // résultat vide. Le bouton « Réessayer » relance la demande.
+    state.matchFailed = { ...(state.matchFailed || {}), [id]: true };
   } finally {
     if (state.matchDetailLoading === id) state.matchDetailLoading = null;
   }
@@ -256,6 +352,26 @@ function renderPage(preserveScroll = false) {
     }
   }
   document.documentElement.lang = currentLang();
+  // Restauration du focus clavier après re-render en place (preserveScroll) :
+  // capturer le contrôle activé avant remplacement du DOM, le refocaliser
+  // sur son équivalent après rendu plutôt que de retomber sur <body>.
+  let focusCapture = null;
+  if (preserveScroll) {
+    const ae = document.activeElement;
+    if (ae && app.contains(ae) && ae.dataset?.action) {
+      focusCapture = {
+        action: ae.dataset.action,
+        value: ae.dataset.value || '',
+        tab: ae.dataset.tab || '',
+        k: ae.dataset.k || '',
+        cfg: ae.dataset.cfg || '',
+        mk: ae.dataset.mk || '',
+        lg: ae.dataset.lg || '',
+        zone: ae.dataset.zone || '',
+        text: (ae.textContent || '').trim(),
+      };
+    }
+  }
   app.innerHTML = translateHtml(html);
   renderNav();
   document.title = translateHtml(titleFor(name, param, state.data));
@@ -265,22 +381,65 @@ function renderPage(preserveScroll = false) {
     app.querySelector('h1')?.focus({ preventScroll: true });
   } else {
     window.scrollTo(0, scrollY);
+    if (focusCapture) {
+      const candidates = [...app.querySelectorAll(`[data-action="${CSS.escape(focusCapture.action)}"]`)]
+        .filter((el) => (el.dataset.value || '') === focusCapture.value
+          && (el.dataset.tab || '') === focusCapture.tab
+          && (el.dataset.k || '') === focusCapture.k
+          && (el.dataset.cfg || '') === focusCapture.cfg
+          && (el.dataset.mk || '') === focusCapture.mk
+          && (el.dataset.lg || '') === focusCapture.lg
+          && (el.dataset.zone || '') === focusCapture.zone);
+      const byText = candidates.length > 1 ? candidates.find((el) => (el.textContent || '').trim() === focusCapture.text) : null;
+      (byText || candidates[0])?.focus({ preventScroll: true });
+    }
   }
   if (routeKey !== lastRouteKey) {
     lastRouteKey = routeKey;
-    state.detailTab = 'marches';
+    state.detailTab = state.route.tab || 'marches';
     state.detailWhen = 'past';
     state.detailLeague = 'all';
     state.matchMore = false;
   }
+  syncTelegramBackButton();
   if ((name === 'espace' || name === 'home') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
+  if ((name === 'home' || name === 'explorer') && !state.proInfo && !state._proLoading) loadProInfo();
   if (name === 'espace') ensureFollowPages();
   if (name === 'espace') ensureAdmin();
 }
 
+function setRefreshBusy(busy) {
+  const btn = document.getElementById('refresh-btn');
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.setAttribute('aria-busy', String(busy));
+}
+
+async function loadProInfo() {
+  state._proLoading = true;
+  try {
+    const info = await api.authStatus();
+    const prev = state.proInfo?.is_pro;
+    state.proInfo = {
+      isPro: info?.is_pro !== false,
+      paymentsEnabled: Boolean(info?.payments_enabled),
+      billingConfigured: Boolean(info?.billing_configured),
+      priceStars: Number(info?.pro_price_stars) || 1500,
+      expiresAt: info?.subscription_expires_at || null,
+      authenticated: Boolean(info?.authenticated),
+    };
+    if (state.proInfo.isPro !== prev && ['home', 'explorer'].includes(state.route.name)) renderPage(true);
+  } catch {
+    state.proInfo = null;
+  } finally {
+    state._proLoading = false;
+  }
+}
+
 async function ensureData(force = false) {
-  if (state.loading) return;
+  if (state.loading) return false;
   state.loading = true;
+  setRefreshBusy(true);
   if (force) state.error = null;
   try {
     state.data = await loadObservatoire(force);
@@ -290,8 +449,10 @@ async function ensureData(force = false) {
     state.error = err?.message || 'Données indisponibles.';
   } finally {
     state.loading = false;
+    setRefreshBusy(false);
     renderPage(true);
   }
+  return !state.error;
 }
 
 async function refreshAdminOverview() {
@@ -332,15 +493,97 @@ async function loadAlerts() {
   state._alertsLoading = true;
   try {
     state.alertsInfo = await api.alertes();
+    state.alertsError = false;
   } catch {
     state.alertsInfo = null;
+    // Sans session Telegram (navigateur), /alertes répond 401 : ce n'est
+    // pas une panne, c'est l'état « Mini App requise ». Avec un token,
+    // l'échec est un vrai échec de chargement à signaler comme tel.
+    state.alertsError = Boolean(getToken());
   } finally {
     state._alertsLoading = false;
     if (state.route.name === 'espace' || state.route.name === 'home') renderPage(true);
   }
 }
 
+function toastRemovedWithUndo(removed, index) {
+  toast(removed ? `Suivi retiré : ${followTitle(removed)}.` : 'Suivi retiré.', 'info', {
+    label: 'Annuler',
+    fn: () => {
+      if (!removed || state.follows.some((f) => f.k === removed.k)) return;
+      const at = Math.max(0, Math.min(index, state.follows.length));
+      state.follows.splice(at, 0, removed);
+      saveFollows();
+      syncFollows();
+      toast('Suivi restauré.');
+      renderPage(true);
+    },
+  });
+}
+
+async function doAdminLogin() {
+  if (state.adminBusy) return;
+  const passcode = document.getElementById('admin-passcode')?.value || '';
+  if (!passcode) {
+    state.adminPasscodeDraft = '';
+    state.adminError = 'Saisissez le code administrateur.';
+    renderPage(true);
+    document.getElementById('admin-passcode')?.focus();
+    return;
+  }
+  state.adminPasscodeDraft = passcode;
+  state.adminError = null;
+  state.adminBusy = true;
+  renderPage(true);
+  try {
+    if (state.adminInfo?.admin_configured === false) await api.adminClaim(passcode);
+    else await api.adminLogin(passcode);
+    state.adminInfo = { isAdmin: true, admin_configured: true };
+    state._adminOverviewTried = false;
+    state.adminPasscodeDraft = '';
+    state.adminError = null;
+    await refreshAdminOverview();
+    toast('Session administrateur ouverte.');
+  } catch (err) {
+    state.adminError = err?.message || 'Connexion administrateur impossible.';
+    toast(state.adminError, 'error');
+  } finally {
+    state.adminBusy = false;
+    renderPage(true);
+    if (state.adminError) document.getElementById('admin-passcode')?.focus();
+  }
+}
+
 /* ---------- Actions ---------- */
+
+document.addEventListener('submit', (e) => {
+  if (e.target?.id === 'admin-login-form') {
+    e.preventDefault();
+    doAdminLogin();
+  }
+});
+
+function toggleSigBlock(block) {
+  const wrap = block.closest('.sig-blocks');
+  const detail = wrap?.querySelector('.sig-block-detail');
+  if (!wrap || !detail) return;
+  const label = block.dataset.sigLabel || '';
+  if (!detail.hidden && detail.textContent === label) {
+    detail.hidden = true;
+    detail.textContent = '';
+  } else {
+    detail.textContent = label;
+    detail.hidden = false;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const block = e.target.closest?.('.sig-block');
+  if (block) {
+    e.preventDefault();
+    toggleSigBlock(block);
+  }
+});
 
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-action]');
@@ -348,8 +591,12 @@ document.addEventListener('click', async (e) => {
   const { action, value } = el.dataset;
 
   if (action === 'refresh') {
+    if (state.loading) {
+      toast('Actualisation déjà en cours…');
+      return;
+    }
     await ensureData(true);
-    toast(state.error ? 'Actualisation impossible.' : 'Données actualisées.');
+    toast(state.error ? 'Actualisation impossible.' : 'Données actualisées.', state.error ? 'error' : 'info');
     return;
   }
   if (action === 'back') {
@@ -360,21 +607,81 @@ document.addEventListener('click', async (e) => {
     window.location.hash = prev && prev !== window.location.hash ? prev : fallback;
     return;
   }
-  if (action === 'old-seg') { state.oldSeg = value; return renderPage(true); }
+  if (action === 'exp-more') {
+    state.expMore = true;
+    renderPage(true);
+    document.querySelectorAll('#exp-list .grow-row')[30]?.focus({ preventScroll: true });
+    return;
+  }
   if (action === 'lang') { setLang(value); return renderPage(true); }
   if (action === 'close-dialog') return closeDialog();
-  if (action === 'glossary') return openDialog(glossaryHtml(), 'Comprendre les chiffres');
+  if (action === 'glossary') {
+    openDialog(glossaryHtml(), 'Comprendre les chiffres');
+    const term = el.dataset.term;
+    if (term) {
+      requestAnimationFrame(() => {
+        const target = document.getElementById(`gloss-${term}`);
+        target?.scrollIntoView({ block: 'start' });
+        target?.focus({ preventScroll: true });
+      });
+    }
+    return;
+  }
 
   if (action === 'exp-reset') {
-    state.expMin = '0';
+    state.expGroup = 'cfg';
+    state.expMin = '20';
     state.expSort = 't';
+    state.expQuery = '';
+    state.expUpcoming = false;
+    state.expMore = false;
+    syncHashQuery({ group: 'cfg', sort: 't', min: '20', q: null });
+    saveExplorerPrefs();
     return renderPage(true);
   }
   if (action === 'exp-toggle') { state.expOpen = !state.expOpen; return renderPage(true); }
-  if (action === 'exp-group') { state.expGroup = value; return renderPage(true); }
-  if (action === 'exp-sort') { state.expSort = value; return renderPage(true); }
-  if (action === 'exp-min') { state.expMin = value; return renderPage(true); }
-  if (action === 'tab') { state.detailTab = el.dataset.tab || value; return renderPage(true); }
+  if (action === 'exp-shortcut') {
+    if (value === 'upcoming') {
+      state.expUpcoming = !state.expUpcoming;
+    } else if (value === 'taux') {
+      state.expSort = 't'; state.expMin = state.expMin === '100' ? '100' : '20'; state.expUpcoming = false;
+    } else if (value === 'roi') {
+      state.expSort = 'roi'; state.expMin = '20'; state.expUpcoming = false;
+    } else if (value === 'solide') {
+      state.expMin = '100'; state.expSort = 't'; state.expUpcoming = false;
+    }
+    state.expMore = false;
+    syncHashQuery({ sort: state.expSort, min: state.expMin });
+    saveExplorerPrefs();
+    return renderPage(true);
+  }
+  if (action === 'pro-subscribe') {
+    if (state.proBusy) return;
+    state.proBusy = true;
+    if (state.route.name === 'home' || state.route.name === 'explorer') renderPage(true);
+    try {
+      const body = await api.checkout();
+      state.proInfo = null;
+      state._proLoading = false;
+      if (!body?.invoice_url) throw new Error('Facture indisponible.');
+      const tgWa = window.Telegram?.WebApp;
+      if (tgWa?.openInvoice) tgWa.openInvoice(body.invoice_url, (status) => {
+        if (status === 'paid') { toast('Paiement reçu. Activez Pro après actualisation du statut.'); loadProInfo(); }
+      });
+      else window.location.href = body.invoice_url;
+      toast('Ouverture du paiement Telegram Stars…', 'info');
+    } catch (err) {
+      toast(err?.message || 'Abonnement indisponible pour le moment.', 'error');
+    } finally {
+      state.proBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'exp-group') { state.expGroup = value; state.expMore = false; syncHashQuery({ group: value }); saveExplorerPrefs(); return renderPage(true); }
+  if (action === 'exp-sort') { state.expSort = value; state.expMore = false; syncHashQuery({ sort: value }); saveExplorerPrefs(); return renderPage(true); }
+  if (action === 'exp-min') { state.expMin = value; state.expMore = false; syncHashQuery({ min: value }); saveExplorerPrefs(); return renderPage(true); }
+  if (action === 'tab') { state.detailTab = el.dataset.tab || value; syncHashQuery({ tab: state.detailTab }); return renderPage(true); }
   if (action === 'detail-when') { state.detailWhen = value; state.detailPage = null; return renderPage(true); }
   if (action === 'detail-league') { state.detailLeague = value; state.detailPage = null; return renderPage(true); }
   if (action === 'match-when') { state.matchWhen = value; state.matchMore = false; return renderPage(true); }
@@ -384,35 +691,89 @@ document.addEventListener('click', async (e) => {
     ensureDetailPage(kind, state.route.param, true);
     return;
   }
+  if (action === 'detail-retry') {
+    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : 'cfg';
+    // Échec sur « Afficher plus » : conserver les matchs déjà affichés et
+    // retenter l'append ; échec sur la première page : repartir de zéro.
+    if (state.detailPage?.error && state.detailPage.matchs?.length) {
+      return ensureDetailPage(kind, state.route.param, true);
+    }
+    state.detailPage = null;
+    return ensureDetailPage(kind, state.route.param);
+  }
+  if (action === 'detail-reset') {
+    state.detailWhen = 'past';
+    state.detailLeague = 'all';
+    state.detailPage = null;
+    return renderPage(true);
+  }
+  if (action === 'movements-retry') {
+    if (state.route.name === 'configuration') {
+      state.configMovements = null;
+      return ensureConfigMovements(state.route.param);
+    }
+    if (state.route.name === 'match') {
+      state.matchMovements = null;
+      return ensureMatchMovements(state.route.param);
+    }
+    return;
+  }
+  if (action === 'match-retry') {
+    state.matchFailed = { ...(state.matchFailed || {}), [state.route.param]: false };
+    state.matchMissing = { ...(state.matchMissing || {}), [state.route.param]: false };
+    return ensureMatchDetail(state.route.param);
+  }
 
   if (action === 'follow') {
+    const beforeFollows = [...state.follows];
+    haptic('light');
     const added = toggleFollow({
       cfg: el.dataset.cfg || null,
       mk: el.dataset.mk || null,
       lg: el.dataset.lg || null,
+      zone: el.dataset.zone || null,
     });
     if (added && !state.alertsInfo && !state._alertsLoading) await loadAlerts();
-    if (!added) toast('Suivi retiré.');
-    else if (state.alertsInfo && state.alertsInfo.chat_id_connu === false) toast('Suivi ajouté. Pour être notifié : envoyez /alertes au bot Telegram, puis activez les alertes dans Profil.');
+    if (!added) {
+      const removed = beforeFollows.find((f) => !state.follows.includes(f));
+      toastRemovedWithUndo(removed, beforeFollows.indexOf(removed));
+    }
+    else if (state.alertsInfo && state.alertsInfo.chat_id_connu === false) {
+      toast('Suivi ajouté. Pour être notifié : envoyez /alertes au bot, revenez ici, actualisez le statut, puis activez les alertes dans Profil.', 'info',
+        state.alertsInfo.bot_url ? { label: 'Ouvrir le bot', href: state.alertsInfo.bot_url } : null);
+    }
     else if (state.alertsInfo?.actif) toast('Suivi ajouté — vos alertes sont actives.');
-    else toast('Suivi ajouté. Activez les alertes dans Profil pour être notifié.');
+    else toast('Suivi ajouté. Activez les alertes dans Profil pour être notifié.', 'info', { label: 'Ouvrir Profil', href: '#/espace' });
     return renderPage(true);
   }
   if (action === 'follow-remove') {
+    const removed = state.follows.find((f) => f.k === el.dataset.k);
+    const removedIndex = state.follows.indexOf(removed);
     state.follows = state.follows.filter((f) => f.k !== el.dataset.k);
     saveFollows();
     syncFollows();
-    toast('Suivi retiré.');
+    toastRemovedWithUndo(removed, removedIndex);
     return renderPage(true);
   }
   if (action === 'follow-mode') {
     const f = state.follows.find((x) => x.k === el.dataset.k);
-    if (f) {
-      f.mode = f.mode === 'none' ? 'all' : 'none';
-      saveFollows();
-      syncFollows();
-      renderPage(true);
+    if (!f) return;
+    if (!getToken()) {
+      toast('Activez Telegram dans le panneau Alertes Telegram ci-dessous pour régler les alertes de ce suivi.', 'error');
+      return renderPage(true);
     }
+    const previousMode = f.mode;
+    f.mode = f.mode === 'none' ? 'all' : 'none';
+    saveFollows();
+    const res = await syncFollows();
+    if (res == null) {
+      f.mode = previousMode;
+      saveFollows();
+      toast('Réglage non enregistré (réseau ou serveur).', 'error');
+    } else {
+      toast(f.mode === 'none' ? 'Alertes désactivées pour ce suivi.' : 'Alertes activées pour ce suivi.');
+    }
+    renderPage(true);
     return;
   }
 
@@ -423,24 +784,14 @@ document.addEventListener('click', async (e) => {
     return renderPage(true);
   }
   if (action === 'admin-login') {
-    const passcode = document.getElementById('admin-passcode')?.value || '';
-    if (!passcode) { toast('Saisissez le code administrateur.'); return; }
-    state.adminBusy = true;
-    renderPage(true);
-    try {
-      if (state.adminInfo?.admin_configured === false) await api.adminClaim(passcode);
-      else await api.adminLogin(passcode);
-      state.adminInfo = { isAdmin: true, admin_configured: true };
-      state._adminOverviewTried = false;
-      await refreshAdminOverview();
-      toast('Session administrateur ouverte.');
-    } catch (err) {
-      toast(err?.message || 'Connexion administrateur impossible.');
-    } finally {
-      state.adminBusy = false;
-      renderPage(true);
-    }
-    return;
+    // Bouton de type submit : le listener submit ci-dessous pilote la
+    // tentative (clic + Entrée passent par le même chemin).
+    if (el.type === 'submit') return;
+    return doAdminLogin();
+  }
+  if (action === 'admin-disclosure-toggle') {
+    state.adminOpen = !state.adminOpen;
+    return renderPage(true);
   }
   if (action === 'admin-logout') {
     api.adminLogout();
@@ -468,7 +819,7 @@ document.addEventListener('click', async (e) => {
       await refreshAdminOverview();
       await ensureData(true);
     } catch (err) {
-      toast(err?.message || 'Collecte impossible.');
+      toast(err?.message || 'Collecte impossible.', 'error');
     } finally {
       state.adminBusy = false;
       renderPage(true);
@@ -485,9 +836,10 @@ document.addEventListener('click', async (e) => {
         state.prefs.quiet = Boolean(r.regles.quietHours);
         savePrefs();
       }
+      haptic('light');
       toast(r.actif ? 'Alertes activées.' : 'Alertes désactivées.');
     } catch (err) {
-      toast(err?.message || 'Action indisponible hors Telegram.');
+      toast(err?.message || 'Action indisponible hors Telegram.', 'error');
     }
     return renderPage(true);
   }
@@ -501,7 +853,7 @@ document.addEventListener('click', async (e) => {
     } catch {
       state.prefs.cap = previous;
       savePrefs();
-      toast('Plafond non enregistré.');
+      toast('Plafond non enregistré.', 'error');
     }
     return renderPage(true);
   }
@@ -515,16 +867,29 @@ document.addEventListener('click', async (e) => {
     } catch {
       state.prefs.quiet = previous;
       savePrefs();
-      toast('Réglage non enregistré.');
+      toast('Réglage non enregistré.', 'error');
     }
     return renderPage(true);
   }
   if (action === 'clear-start') { state.confirmClear = true; return renderPage(true); }
-  if (action === 'clear-cancel') { state.confirmClear = false; return renderPage(true); }
+  if (action === 'clear-cancel') { state.confirmClear = false; state.clearError = false; return renderPage(true); }
   if (action === 'clear-confirm') {
-    api.setAlertes(false).catch(() => null);
+    // Avec une session Telegram, l'arrêt des alertes serveur doit réussir
+    // avant tout effacement local : sinon l'utilisateur croirait ses
+    // alertes coupées alors qu'elles restent actives côté serveur.
+    if (getToken()) {
+      try {
+        await api.setAlertes(false);
+        if (state.alertsInfo) state.alertsInfo = { ...state.alertsInfo, actif: false };
+      } catch {
+        state.clearError = true;
+        toast('Alertes serveur non désactivées : données locales conservées.', 'error');
+        return renderPage(true);
+      }
+    }
+    state.clearError = false;
     state.follows = [];
-    state.prefs = { theme: 'auto', cap: 10, quiet: false };
+    state.prefs = { ...state.prefs, theme: 'auto', cap: 10, quiet: false };
     state.confirmClear = false;
     saveFollows();
     savePrefs();
@@ -535,37 +900,118 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+document.addEventListener('input', (e) => {
+  const id = e.target?.id;
+  if (id === 'exp-search') {
+    state.expQuery = e.target.value;
+    state.expMore = false;
+    syncHashQuery({ q: e.target.value || null });
+    const list = document.getElementById('exp-list');
+    if (list && state.data) {
+      list.innerHTML = translateHtml(explorerListHtml(state.data));
+      const live = document.getElementById('exp-count-live');
+      if (live) live.textContent = list.querySelector('.result-count')?.textContent || '';
+    }
+  }
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target?.id === 'detail-league-select') {
+    state.detailLeague = e.target.value || 'all';
+    state.detailPage = null;
+    renderPage(true);
+  }
+});
+
 window.addEventListener('hashchange', () => {
   const newHash = window.location.hash || '#/';
-  if (!backInProgress && newHash !== lastHash) state._prevHash = lastHash;
+  let restoreY = null;
+  if (newHash !== lastHash) {
+    scrollStore.set(lastHash, window.scrollY);
+    if (scrollStore.has(newHash)) restoreY = scrollStore.get(newHash);
+    if (!backInProgress) {
+      state._prevHash = lastHash;
+      try { sessionStorage.setItem('tv_prev_hash', lastHash); } catch { /* session non persistée */ }
+    }
+  }
   backInProgress = false;
   lastHash = newHash;
   state.route = parseRoute();
-  if (state.route.expGroup) state.expGroup = state.route.expGroup;
+  applyRouteState();
   renderPage(false);
+  if (restoreY != null) window.scrollTo(0, restoreY);
 });
 
 /* ---------- Démarrage ---------- */
 
+let telegramWebApp = null;
+let telegramBackButton = null;
+
+function syncTelegramBackButton() {
+  if (!telegramBackButton) return;
+  const mainTabs = ['home', 'explorer', 'espace'];
+  if (mainTabs.includes(state.route.name)) telegramBackButton.hide?.();
+  else telegramBackButton.show?.();
+}
+
+function haptic(kind = 'light') {
+  try { telegramWebApp?.HapticFeedback?.impactOccurred(kind); } catch { /* vibrations indisponibles */ }
+}
+
+function applyTelegramTheme() {
+  const tp = telegramWebApp?.themeParams || {};
+  const rootStyle = document.documentElement.style;
+  if (tp.bg_color) rootStyle.setProperty('--bg', tp.bg_color);
+  if (tp.secondary_bg_color) rootStyle.setProperty('--card', tp.secondary_bg_color);
+  else if (tp.section_bg_color) rootStyle.setProperty('--card', tp.section_bg_color);
+  if (tp.text_color) rootStyle.setProperty('--ink', tp.text_color);
+  if (tp.hint_color) rootStyle.setProperty('--muted', tp.hint_color);
+  if (tp.button_color) rootStyle.setProperty('--accent', tp.button_color);
+  else if (tp.link_color) rootStyle.setProperty('--accent', tp.link_color);
+  if (tp.button_text_color) rootStyle.setProperty('--accent-ink', tp.button_text_color);
+  if (tp.header_bg_color) rootStyle.setProperty('--header-bg', tp.header_bg_color);
+  if (telegramWebApp?.colorScheme) document.documentElement.dataset.theme = telegramWebApp.colorScheme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && tp.bg_color) meta.setAttribute('content', tp.bg_color);
+}
+
 async function initTelegram() {
   const tg = window.Telegram?.WebApp;
   applyTheme();
-  if (!tg) return;
+  // Hors vraie Mini App (script Telegram chargé dans un navigateur sans
+  // initData), son thème par défaut ne doit pas écraser la préférence.
+  if (!tg?.initData) return;
   state.isTelegram = true;
+  telegramWebApp = tg;
   try {
     tg.ready();
     tg.expand();
-    if (tg.themeParams?.bg_color) document.documentElement.style.setProperty('--bg', tg.themeParams.bg_color);
-    if (tg.themeParams?.text_color) document.documentElement.style.setProperty('--tx', tg.themeParams.text_color);
-    if (tg.colorScheme) document.documentElement.dataset.theme = tg.colorScheme;
-    await authenticateTelegram(tg.initData);
+    // Thème Telegram appliqué seulement en préférence auto : un choix
+    // explicite clair/sombre prime sur le schéma du client Telegram.
+    // applyTheme (state.js) retire ces variables inline à chaque bascule.
+    if (state.prefs.theme === 'auto') applyTelegramTheme();
+    if (tg.BackButton) {
+      telegramBackButton = tg.BackButton;
+      tg.BackButton.onClick?.(() => {
+        const fallbacks = { configuration: '#/', match: '#/', marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
+        const prev = state._prevHash;
+        backInProgress = true;
+        window.location.hash = prev && prev !== window.location.hash ? prev : (fallbacks[state.route.name] || '#/');
+      });
+      syncTelegramBackButton();
+    }
+    const auth = await authenticateTelegram(tg.initData);
+    if (auth) state.proInfo = { isPro: auth.is_pro !== false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 1500, expiresAt: auth.subscription_expires_at || null, authenticated: true };
+    loadProInfo();
   } catch {
     // Mini App indisponible : l'interface reste utilisable dans le navigateur.
   }
 }
 
 initKeyboard();
+try { state._prevHash = sessionStorage.getItem('tv_prev_hash') || null; } catch { state._prevHash = null; }
+loadExplorerPrefs();
 state.route = parseRoute();
-if (state.route.expGroup) state.expGroup = state.route.expGroup;
+applyRouteState();
 renderPage(false);
 initTelegram().finally(() => ensureData(false));

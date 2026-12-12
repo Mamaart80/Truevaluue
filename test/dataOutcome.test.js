@@ -81,6 +81,24 @@ test('goalMarketLabel : la direction du favori est explicite, la clé reste stab
 });
 
 import { buildExplorerRows, clearMatchesPages, loadMatchesPage } from '../site/modules/core.js';
+import { renderHome } from '../site/modules/views.js';
+
+test('renderHome : la configuration mise en avant est un échantillon exploitable (≥100 joués)', () => {
+  const cfg = (code, taux, joues) => ({
+    code, taux, joues, n: joues + 1, brier: 0.2, roi: null, bestRoi: null,
+    label: code, favori_confirmations: Math.round(taux * joues / 100), marches: {}, recent: null,
+  });
+  const html = renderHome({
+    overview: {},
+    configurations: [cfg('1 | Oui | 1 | G4', 90.9, 11), cfg('1 | Non | 1 | G3', 78.3, 46), cfg('2 | Non | X | G2', 60, 120)],
+    markets: [], leagues: [], matches: [], marges: [], zones: [], cells: [],
+    patterns: { motifs: [], testsExplored: 0 },
+    totalEvaluable: { evaluable: 177 },
+  });
+  assert.ok(html.includes('Sur 120 matchs joués'), 'la config exploitable (120 joués) prime malgré un taux moindre');
+  assert.ok(!html.includes('Sur 46 matchs joués'));
+  assert.ok(!html.includes('Sur 11 matchs joués'));
+});
 
 test('buildExplorerRows : regroupements simples et croisés avec échantillon explicite', () => {
   const data = {

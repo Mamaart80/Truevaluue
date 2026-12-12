@@ -43,6 +43,7 @@ import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 
 import { TelegramAlerts } from './src/telegramAlerts.js';
+import { bumpUsageSetting } from './src/usageCounters.js';
 import { evaluateCollectionHealth } from './src/collectionHealth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -271,6 +272,7 @@ export function createApp(sourcesOrCfg = null) {
   const runAlertTick = async () => {
     try {
       const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      if (labResult.envoyees > 0) bumpUsageSetting(calibration, 'alert_sent', { by: labResult.envoyees });
       return { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
       console.error('Tick alertes Observatoire impossible:', err?.message || err);
@@ -466,6 +468,7 @@ export function createApp(sourcesOrCfg = null) {
       firstName: verified.user.first_name,
       lang: verified.user.language_code || null,
     });
+    bumpUsageSetting(calibration, 'auth_ok');
 
     return sendJson(req, res, 200, {
       ok: true,
@@ -830,6 +833,7 @@ export function createApp(sourcesOrCfg = null) {
     // Réglages seuls (Profil/Suivis) : aucun changement d'activation.
     if (req.body?.actif === undefined && req.body?.regles && typeof req.body.regles === 'object') {
       const sub = alerts.updateRules(userId, req.body.regles, req.auth.lang);
+      bumpUsageSetting(calibration, 'follows_sync');
       return sendJson(req, res, 200, {
         ok: true,
         actif: Boolean(sub?.actif),
@@ -851,6 +855,7 @@ export function createApp(sourcesOrCfg = null) {
         );
       }
       const sub = alerts.subscribe(userId, null, req.body?.regles || {}, req.auth.lang);
+      bumpUsageSetting(calibration, 'alert_activated');
       return sendJson(req, res, 200, {
         ok: true,
         actif: true,
@@ -2246,6 +2251,10 @@ export function createApp(sourcesOrCfg = null) {
   app.get('/style.css', (req, res) => {
     const file = prodAsset('style.css', 'style.min.css');
     return sendAsset(req, res, 'text/css; charset=utf-8', getStaticAsset(path.join(SITE_DIR, file)));
+  });
+
+  app.get('/lang-init.js', (req, res) => {
+    return sendAsset(req, res, 'application/javascript; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'lang-init.js')));
   });
 
   const serveJsModule = (dir, file, req, res) => {

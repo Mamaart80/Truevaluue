@@ -50,17 +50,30 @@ Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
 ligue, zone), parmi ceux cotés au moins 10 fois. C'est lui qui est mis
 en avant à la place du ROI global tous marchés confondus.
 
+**ROI du marché (tous matchs)**
+ROI simulé du marché lui-même, sur tous les matchs (fiche d'un marché).
+À ne pas confondre avec le meilleur marché d'une configuration.
+
+**Meilleure configuration**
+Configuration au taux de confirmation le plus élevé parmi celles d'au
+moins 20 matchs joués évaluables (jamais un petit échantillon quand une
+configuration plus étoffée existe), mise en avant sur l'accueil.
+
 **Confirmé / Infirmé**
 Issue du favori 1X2 après le score final. « Non évaluable » = favori absent
 ou score manquant : le match ne pèse pas dans le taux.
 
 **Petit échantillon**
-Moins de 30 matchs joués évaluables : le taux peut varier fortement d'un
+Moins de 20 matchs joués évaluables : le taux peut varier fortement d'un
 match à l'autre. À interpréter avec prudence.
 
 **Échantillon exploitable**
 Au moins 100 matchs joués évaluables sur la configuration. En dessous,
 les classements sont des tendances à confirmer, pas des recommandations.
+
+**Tendance à confirmer**
+20 à 99 matchs joués évaluables : au-dessus du petit échantillon, sous le
+seuil exploitable. Un signal à confirmer, pas une recommandation.
 
 **Couverture**
 Part des matchs d'une configuration pour lesquels les six marchés sont
@@ -74,6 +87,11 @@ l'ouverture et la clôture.
 **Zone**
 Regroupement géographique des ligues par préfixe avant « : » (« ENGLAND: … »).
 Une ligue sans préfixe est sa propre zone.
+
+**Suivi**
+Périmètre choisi par un utilisateur (configuration, marché, ligue ou
+zone) dont il veut voir les prochains matchs et recevoir les alertes.
+Un suivi de zone couvre toutes les ligues de la zone.
 
 **Motif**
 Configuration dont le taux de confirmation s'écarte du reste des matchs

@@ -98,6 +98,29 @@ test('anti-spam par abonné : chaque destinataire reçoit la même alerte Observ
   }
 });
 
+test('suivi de zone : les alertes ne partent que pour les ligues de la zone suivie', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', { onlyFollowedObservatoire: true, followedObservatoire: [{ zone: 'FRANCE' }] });
+    const fr = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 51, league: 'FRANCE: Ligue 1' })],
+      nowMs: NOW,
+    });
+    assert.equal(fr.envoyees, 1, 'ligue de la zone suivie : alerte envoyée');
+    const es = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 52, league: 'SPAIN: LaLiga' })],
+      nowMs: NOW,
+    });
+    assert.equal(es.envoyees, 0, 'hors zone suivie : aucune alerte');
+    assert.equal(sent.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('commandes webhook avec secret, désabonnement immédiat', async () => {
   const { dir, calibration } = makeCalibration();
   const messages = [];

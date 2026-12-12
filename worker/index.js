@@ -33,6 +33,7 @@ import {
   verifyTelegramInitData,
 } from '../src/auth.js';
 import { TelegramAlerts } from '../src/telegramAlerts.js';
+import { bumpUsageSetting } from '../src/usageCounters.js';
 import { evaluateCollectionHealth } from '../src/collectionHealth.js';
 import { renderLegalPage } from '../site/legal.js';
 import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
@@ -1132,6 +1133,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     let alertes = null;
     try {
       const labResult = await alerts.evaluateLabAndSend({ observations: alertObservations, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
+      if (labResult.envoyees > 0) bumpUsageSetting(settings, 'alert_sent', { by: labResult.envoyees });
       alertes = { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
       alertes = { envoyees: 0, erreur: err?.message || String(err) };
@@ -1436,6 +1438,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         firstName: verified.user.first_name,
         lang: verified.user.language_code || null,
       });
+      bumpUsageSetting(settings, 'auth_ok');
       return jsonRes({
         ok: true, token,
         auth: {
@@ -1576,6 +1579,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       if (!userId) return errRes(401, 'Authentification Telegram requise.');
       if (body?.actif === undefined && body?.regles && typeof body.regles === 'object') {
         const sub = alerts.updateRules(userId, body.regles, auth.lang);
+        bumpUsageSetting(settings, 'follows_sync');
         await flushState(ctx);
         return jsonRes({
           ok: true,
@@ -1589,6 +1593,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         const existing = alerts.getSubscription(userId);
         if (!existing?.chat_id) return errRes(409, 'Ouvrez le bot Telegram et envoyez /alertes pour activer vos alertes.');
         const sub = alerts.subscribe(userId, null, body?.regles || {}, auth.lang);
+        bumpUsageSetting(settings, 'alert_activated');
         await flushState(ctx);
         return jsonRes({
           ok: true, actif: true,

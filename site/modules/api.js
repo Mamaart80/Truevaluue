@@ -140,6 +140,7 @@ export const api = {
   patterns: () => requestLab('/patterns'),
   movements: (params = {}) => requestLab(`/movements?${new URLSearchParams(params)}`),
   authStatus: () => fetchJson('/api', '/auth/status'),
+  checkout: () => fetchJson('/api', '/billing/checkout', jsonPost({})),
   adminStatus: () => fetchAdminJson('/api/auth/status'),
   adminLogin: async (passcode) => {
     const body = await fetchAdminJson('/api/auth/admin/login', jsonPost({ passcode }));

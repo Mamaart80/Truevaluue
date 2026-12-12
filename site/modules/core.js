@@ -19,7 +19,7 @@ export const num = (v) => (isNum(v) ? +v : null);
 export const txt = (v) => (v == null ? '' : String(v));
 
 export const fmtPct = (v) => (isNum(v) ? `${Math.round(+v)}\u00a0%` : '—');
-export const fmt1 = (v) => (isNum(v) ? (+v).toFixed(1).replace('.', ',') : '—');
+export const fmt1 = (v) => (isNum(v) ? new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(+v) : '—');
 export const fmtInt = (v) => (isNum(v) ? new Intl.NumberFormat(locale()).format(+v) : '—');
 // Accord du singulier : « 1 match », « 2 matchs », « 0 match » au pluriel en français d’usage courant des listes.
 export const plur = (n, sing, plurForm) => `${fmtInt(n) ?? n} ${n === 1 ? sing : plurForm}`;
@@ -33,7 +33,7 @@ export function favoriteLabel(key, fav) {
   }
   return String(fav);
 }
-export const fmtBrier = (v) => (isNum(v) ? (+v).toFixed(3).replace('.', ',') : '—');
+export const fmtBrier = (v) => (isNum(v) ? new Intl.NumberFormat(locale(), { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(+v) : '—');
 export const fmtRoi = (v) => (isNum(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)}\u00a0%` : '—');
 
 // Un ROI calculé sur moins de 10 paris cotés est trop instable pour être montré.
@@ -156,12 +156,87 @@ export const signatureLabel = (code) => decodeSignature(code).join(' · ');
 
 const KNOWN_LEAGUES = Object.freeze({
   ligue1: ['#2f6bd6', 'L1'],
-  ligue2: ['#4a7dd6', 'L2'],
+  ligue2: ['#4473c5', 'L2'],
   premierleague: ['#8e44ad', 'PL'],
-  seriea: ['#1e8e5a', 'SA'],
+  seriea: ['#1c8555', 'SA'],
   laliga: ['#e0912a', 'LL'],
-  bundesliga: ['#d6423a', 'BL'],
+  bundesliga: ['#d24139', 'BL'],
 });
+
+const AVATAR_INK = '#2b2118';
+const AVATAR_WHITE = '#ffffff';
+
+function colorToRgb(color) {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color || '');
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const hsl = /^hsl\((\d+) (\d+)% (\d+)%\)$/.exec(color || '');
+  if (!hsl) return [255, 255, 255];
+  const h = Number(hsl[1]) / 360;
+  const s = Number(hsl[2]) / 100;
+  const l = Number(hsl[3]) / 100;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const chan = (t) => {
+    let x = t;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  return [Math.round(chan(h + 1 / 3) * 255), Math.round(chan(h) * 255), Math.round(chan(h - 1 / 3) * 255)];
+}
+
+function luminance([r, g, b]) {
+  const f = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrastRatio(colorA, colorB) {
+  const relA = luminance(colorToRgb(colorA));
+  const relB = luminance(colorToRgb(colorB));
+  const [hi, lo] = relA >= relB ? [relA, relB] : [relB, relA];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function inkForColor(color) {
+  const rel = luminance(colorToRgb(color));
+  const inkRel = luminance(colorToRgb(AVATAR_INK));
+  const onWhite = 1.05 / (rel + 0.05);
+  const onInk = (rel + 0.05) / (inkRel + 0.05);
+  return onWhite >= onInk ? AVATAR_WHITE : AVATAR_INK;
+}
+
+function shadeForInk(color, ink) {
+  const darken = ink === AVATAR_WHITE;
+  const hsl = /^hsl\((\d+) (\d+)% (\d+)%\)$/.exec(color || '');
+  if (hsl) {
+    const l = Math.max(12, Math.min(88, Number(hsl[3]) + (darken ? -3 : 3)));
+    return `hsl(${hsl[1]} ${hsl[2]}% ${l}%)`;
+  }
+  const [r, g, b] = colorToRgb(color);
+  const mix = (c) => Math.round(darken ? c * 0.94 : c + (255 - c) * 0.06);
+  return `#${[mix(r), mix(g), mix(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// Palette d'avatar lisible : encre au meilleur contraste, fond ajusté
+// par paliers jusqu'à ≥4,5:1 si la couleur d'origine n'y arrive pas.
+function avatarPalette(color) {
+  let current = color;
+  for (let i = 0; i < 24; i += 1) {
+    const ink = inkForColor(current);
+    if (contrastRatio(current, ink) >= 4.5) return { color: current, ink };
+    current = shadeForInk(current, ink);
+  }
+  return { color: current, ink: inkForColor(current) };
+}
 
 export function leagueStyle(name) {
   const key = txt(name)
@@ -169,11 +244,16 @@ export function leagueStyle(name) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
-  if (KNOWN_LEAGUES[key]) return { color: KNOWN_LEAGUES[key][0], short: KNOWN_LEAGUES[key][1] };
+  if (KNOWN_LEAGUES[key]) {
+    const { color, ink } = avatarPalette(KNOWN_LEAGUES[key][0]);
+    return { color, short: KNOWN_LEAGUES[key][1], ink };
+  }
   let h = 0;
   for (const ch of key) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0;
+  const { color, ink } = avatarPalette(`hsl(${Math.abs(h) % 360} 52% 42%)`);
   return {
-    color: `hsl(${Math.abs(h) % 360} 52% 42%)`,
+    color,
+    ink,
     short: (txt(name).match(/[A-Za-zÀ-ÿ]/g) || []).slice(0, 2).join('').toUpperCase() || 'LG',
   };
 }
@@ -289,6 +369,20 @@ export async function loadObservatoire(force = false) {
     loadMatchesPage({ when: 'up', tri: 'date-asc', limit: 5 }).catch(() => emptyPage),
     loadMatchesPage({ when: 'past', tri: 'date-desc', limit: 5 }).catch(() => emptyPage),
   ]);
+
+  // Échec total des sources cœur : ne pas maquiller une panne réseau en
+  // Observatoire vide. ensureData transforme cette erreur en écran
+  // « Données indisponibles » avec réessai ; les échecs partiels restent
+  // dégradés par bloc et signalés via loadIssues.
+  const loadIssues = [];
+  if (!cfgRes) loadIssues.push('configurations');
+  if (!perfRes) loadIssues.push('performance');
+  if (!matchRes) loadIssues.push('matches');
+  if (!overview) loadIssues.push('overview');
+  if (!patterns) loadIssues.push('patterns');
+  if (!cfgRes && !perfRes && !matchRes) {
+    throw new Error('Données indisponibles : vérifiez votre connexion puis réessayez.');
+  }
 
   const matches = (Array.isArray(matchRes?.matchs) ? matchRes.matchs : []).map(normalizeMatch);
   const byCode = new Map();
@@ -414,6 +508,7 @@ export async function loadObservatoire(force = false) {
     marges,
     zones,
     patterns,
+    loadIssues,
     upcomingMatches: upPage.matchs,
     latestMatches: pastPage.matchs,
     totalEvaluable: upPage.counts
@@ -454,7 +549,7 @@ function migrateFollows(data) {
       f.mk = LABEL_TO_MARKET_KEY[f.mk];
       changed = true;
     }
-    const k = followKey(f.cfg ?? null, f.mk ?? null, f.lg ?? null);
+    const k = followKey(f.cfg ?? null, f.mk ?? null, f.lg ?? null, f.zone ?? null);
     if (f.k !== k) {
       f.k = k;
       changed = true;
@@ -470,19 +565,19 @@ export function syncFollows() {
   if (!getToken()) return Promise.resolve(null);
   const followedObservatoire = state.follows
     .filter((f) => f.mode !== 'none')
-    .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, min: f.min || 'all' }));
+    .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, zone: f.zone || null, min: f.min || 'all' }));
   return api
     .setAlertRules({ onlyFollowedObservatoire: true, followedObservatoire })
     .catch(() => null);
 }
 
-export function toggleFollow({ cfg = null, mk = null, lg = null }) {
-  const k = followKey(cfg, mk, lg);
+export function toggleFollow({ cfg = null, mk = null, lg = null, zone = null }) {
+  const k = followKey(cfg, mk, lg, zone);
   const existing = state.follows.find((f) => f.k === k);
   if (existing) {
     state.follows = state.follows.filter((f) => f.k !== k);
   } else {
-    state.follows.push({ k, cfg, mk, lg, mode: 'all', ev: { up: true, res: true, rem: false }, min: 'all' });
+    state.follows.push({ k, cfg, mk, lg, zone, mode: 'all', ev: { up: true, res: true, rem: false }, min: 'all' });
   }
   saveFollows();
   syncFollows();
@@ -496,7 +591,8 @@ export function followMatches(f) {
     (m) =>
       (!f.cfg || m.signature === f.cfg) &&
       (!f.mk || m.signature && configurationHasMarket(m.signature, f.mk, data)) &&
-      (!f.lg || m.league === f.lg)
+      (!f.lg || m.league === f.lg) &&
+      (!f.zone || zoneOfLeagueName(m.league) === f.zone)
   );
 }
 
@@ -505,6 +601,7 @@ export async function loadFollowPage(f, fetcher) {
     {
       signature: f.cfg || undefined,
       market: f.mk || undefined,
+      zone: f.zone || undefined,
       league: f.lg || 'all',
       when: 'up',
       tri: 'date-asc',
@@ -544,6 +641,10 @@ export function followBestRoi(f) {
     const l = data.leagues.find((x) => x.name === f.lg);
     return l?.bestRoi ?? (l ? bestMarketRoiFromCells(data.cells, (cell) => cell.league === f.lg) : null);
   }
+  if (f.zone) {
+    const z = (data.zones || []).find((x) => x.name === f.zone);
+    return bestMarketRoiFromCells(data.cells, (cell) => zoneOfLeagueName(cell.league) === f.zone) ?? z?.bestRoi ?? null;
+  }
   return null;
 }
 
@@ -556,6 +657,7 @@ export function followTitle(f) {
   if (f.cfg) parts.push(`Configuration ${f.cfg}`);
   if (f.mk) parts.push(marketLabel(f.mk));
   if (f.lg) parts.push(f.lg);
+  if (f.zone) parts.push(`Zone ${f.zone}`);
   return parts.join(' · ') || 'Suivi';
 }
 

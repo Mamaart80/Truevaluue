@@ -49,7 +49,7 @@ test('Nouvelle interface : servie sans données d’exemple, Observatoire unique
     assert.ok(html.includes('aria-label'));
     assert.ok(html.includes('viewport-fit=cover'));
 
-    for (const p of ['/app.js', '/style.css', '/modules/api.js', '/modules/core.js', '/modules/state.js', '/modules/ui.js', '/modules/views.js', '/modules/i18n.js']) {
+    for (const p of ['/app.js', '/style.css', '/lang-init.js', '/modules/api.js', '/modules/core.js', '/modules/state.js', '/modules/ui.js', '/modules/views.js', '/modules/i18n.js']) {
       const r = await fetch(`${base}${p}`);
       assert.equal(r.status, 200, `${p} introuvable`);
     }
@@ -76,7 +76,7 @@ test('Nouvelle interface : navigation par routes et aucun appel Écarts', () => 
     'site/modules/ui.js', 'site/modules/views.js', 'site/modules/i18n.js',
   ];
   const all = files.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
-  for (const marker of ['#/explorer', '#/espace', 'Regrouper par', 'plus confirmées', 'Profil']) {
+  for (const marker of ['#/explorer', '#/espace', 'Regrouper par', 'Accueil', 'Meilleurs résultats', 'Profil', 'href="/about"', 'href="/terms"']) {
     assert.ok(all.includes(marker), `${marker} absent de la nouvelle interface`);
   }
   for (const banned of ['/api/v2/ecarts', 'Betfair', 'Polymarket', 'Flashscore', 'flashscore', 'data-es=', 'Données d’exemple']) {
@@ -105,8 +105,7 @@ test('Mini App : en-têtes privés, pages légales et fichiers de découverte', 
     assert.ok(!html.includes('onload='), 'aucun gestionnaire inline (bloqué par script-src)');
     assert.match(html, /<link rel="canonical" href="https:\/\/truevalue\.ratdepromo80\.workers\.dev\/"/);
     assert.match(html, /rel="icon"/);
-    assert.match(html, /href="\/about"/);
-    assert.match(html, /href="\/contact"/);
+    assert.ok(!html.includes('href="/about"') && !html.includes('href="/terms"'), 'les pages légales sont dans Profil, pas dans le pied de page de l’accueil');
 
     for (const slug of ['about', 'contact', 'privacy', 'terms']) {
       const res = await fetch(`${base}/${slug}`);
