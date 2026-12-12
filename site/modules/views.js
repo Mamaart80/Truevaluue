@@ -190,6 +190,23 @@ function matchGroups(list, emptyHtml) {
     .join('');
 }
 
+
+
+
+function detailSelectorHtml(items, current, label = 'Détail') {
+  return `<div class="seg detail-selector" role="group" aria-label="${esc(label)}">
+    ${items.map(([v, l]) => `<button type="button" aria-pressed="${current === v}" class="${current === v ? 'on' : ''}" data-action="tab" data-tab="${v}" data-value="${v}">${esc(l)}</button>`).join('')}
+  </div>`;
+}
+
+function detailMatchesSectionHtml(page, emptyLabel = 'Aucun match à afficher pour le moment.') {
+  const shown = page ? page.matchs : [];
+  const total = page ? page.total : 0;
+  return `${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : page?.error && !shown.length ? detailErrorHtml() : matchGroups(shown, `<p class="empty">${esc(emptyLabel)}</p>`)}
+  ${page?.error && shown.length ? detailErrorHtml() : ''}
+  ${page && !page.loading && !page.error && shown.length < total ? `<button type="button" class="btn btn-block" data-action="match-more">Afficher plus (${total - shown.length} autres)</button>` : ''}`;
+}
+
 /* ---------- Accueil : les bons résultats d'abord ---------- */
 
 
@@ -467,9 +484,7 @@ export function renderConfigurationDetail(data, code) {
     <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
     ${intensitesHtml(c)}
   </details>
-  <div class="seg" role="group" aria-label="Détail de la configuration">
-    ${[['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']].map(([v, l]) => `<button type="button" aria-pressed="${tab === v}" class="${tab === v ? 'on' : ''}" data-action="tab" data-tab="${v}" data-value="${v}">${l}</button>`).join('')}
-  </div>
+  ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration')}
   ${body}
   <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur.</p>
   <p class="foot">${FOOT}</p>`;
@@ -585,6 +600,8 @@ export function marketRow(m) {
 export function renderMarketDetail(data, key) {
   const m = data.markets.find((x) => x.key === key);
   if (!m) return notFoundHtml('Ce marché');
+  const tab = state.detailTab === 'matchs' ? 'matchs' : 'configurations';
+  const page = state.detailPage?.key === `market:${key}|all|all` ? state.detailPage : null;
   const ranked = data.configurations
     .map((c) => {
       const f = c.marches?.[key];
@@ -600,15 +617,17 @@ export function renderMarketDetail(data, key) {
   const htNote = key === 'half-time' && m.n < maxMarketN
     ? `<p class="note">Scores de mi-temps manquants pour ${plur(maxMarketN - m.n, 'match', 'matchs')} : ce marché est évalué sur ${plur(m.n, 'match', 'matchs')} seulement.</p>`
     : '';
+  const configsBody = `${!pool.length && ranked.length ? '<p class="note">Aucune configuration n’atteint 20 matchs évaluables sur ce marché : classement indicatif, à lire avec prudence.</p>' : ''}
+  ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}`;
+  const matchesBody = detailMatchesSectionHtml(page, 'Aucun match associé à ce marché pour le moment.');
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followButton({ mk: m.key })}</div>
   ${htNote}
-  ${statTiles([['Taux', fmtPct(m.taux), tauxClass(m.taux)], ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)], ['ROI du marché (tous matchs)', m.roi == null ? '—' : fmtRoi(m.roi), m.roi == null ? '' : m.roi >= 0 ? 'good' : 'bad']])}
+  ${statTiles([['Taux', fmtPct(m.taux), tauxClass(m.taux)], ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)], ['ROI du marché (tous matchs)', fmtRoi(m.roi), m.roi >= 0 ? 'good' : 'bad']])}
   ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'matchs', fullPeriod: recentIsFullPeriod(data, m.recent) })}
-  <section class="section"><h2>Configurations classées sur ce marché</h2>
-  ${!pool.length && ranked.length ? '<p class="note">Aucune configuration n’atteint 20 matchs évaluables sur ce marché : classement indicatif, à lire avec prudence.</p>' : ''}
-  ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}
-  </section><p class="foot">${FOOT}</p>`;
+  ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail du marché')}
+  ${tab === 'matchs' ? matchesBody : `<section class="section"><h2>Configurations classées sur ce marché</h2>${configsBody}</section>`}
+  <p class="foot">${FOOT}</p>`;
 }
 
 /* ---------- Ligues ---------- */
@@ -616,6 +635,7 @@ export function renderMarketDetail(data, key) {
 export function renderZoneDetail(data, name) {
   const z = (data.zones || []).find((x) => x.name === name);
   if (!z) return notFoundHtml('Cette zone');
+  const tab = state.detailTab === 'matchs' ? 'matchs' : 'configurations';
   const page = state.detailPage?.key === `zone:${name}|all|all` ? state.detailPage : null;
   const counts = page?.counts || null;
   const stats = counts
@@ -627,6 +647,7 @@ export function renderZoneDetail(data, name) {
     : { evaluable: null, taux: z.taux, brier: z.brier };
   const bestAll = data.configurations
     .map((c) => {
+      const bestRoi = bestMarketRoi(c.par_ligue_marche?.[name]);
       let evaluable = 0;
       let hits = 0;
       for (const [lg, r] of Object.entries(c.roi_par_ligue || {})) {
@@ -635,38 +656,34 @@ export function renderZoneDetail(data, name) {
       }
       if (!evaluable) {
         const local = evaluableStats((c.own || []).filter((m) => zoneOfLeague(m.league) === name));
-        return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux } : null;
+        return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux, bestRoi } : null;
       }
-      return { code: c.code, label: c.label, evaluable, taux: Math.round((hits / evaluable) * 1000) / 10 };
+      return { code: c.code, label: c.label, evaluable, taux: Math.round((hits / evaluable) * 1000) / 10, bestRoi };
     })
     .filter(Boolean)
     .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
   const bestPool = bestAll.filter((x) => x.evaluable >= 20);
   const bestQualified = bestPool.length > 0;
   const best = (bestQualified ? bestPool : bestAll).slice(0, 5);
-  const shown = page ? page.matchs : [];
-  const total = page ? page.total : 0;
   const sub = counts
     ? `${counts.evaluable} joués évaluables · ${counts.up} à venir`
     : 'Chargement des compteurs…';
+  const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette zone (échantillons ≥20)' : 'Configurations observées dans cette zone'}</h2>
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
+  </section>`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div>${followButton({ zone: z.name })}</div>
   ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(z.bestRoi)])}
   ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, z.recent) })}
-  <section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette zone (échantillons ≥20)' : 'Configurations observées dans cette zone'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
-  </section>
-  <section class="section"><h2>Matchs de cette zone</h2>
-  ${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : page?.error && !shown.length ? detailErrorHtml() : matchGroups(shown)}
-  ${page?.error && shown.length ? detailErrorHtml() : ''}
-  ${page && !page.loading && !page.error && shown.length < total ? `<button type="button" class="btn btn-block" data-action="match-more">Afficher plus (${total - shown.length} autres)</button>` : ''}
-  </section>
+  ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la zone')}
+  ${tab === 'matchs' ? detailMatchesSectionHtml(page, 'Aucun match dans cette zone.') : configsBody}
   <p class="foot">${FOOT}</p>`;
 }
 
 export function renderLeagueDetail(data, name) {
   const l = data.leagues.find((x) => x.name === name);
   if (!l) return notFoundHtml('Cette ligue');
+  const tab = state.detailTab === 'matchs' ? 'matchs' : 'configurations';
   const page = state.detailPage?.key === `league:${name}|all|all` ? state.detailPage : null;
   const counts = page?.counts || null;
   const stats = counts
@@ -679,32 +696,29 @@ export function renderLeagueDetail(data, name) {
   const upcomingCount = counts ? counts.up : l.upcoming;
   const bestAll = data.configurations
     .map((c) => {
+      const bestRoi = bestMarketRoi(c.par_ligue_marche?.[name]);
       const r = c.roi_par_ligue?.[name];
       if (r && Number.isFinite(r.taux)) {
-        return { code: c.code, label: c.label, evaluable: r.evaluable ?? 0, taux: r.taux };
+        return { code: c.code, label: c.label, evaluable: r.evaluable ?? 0, taux: r.taux, bestRoi };
       }
       const local = evaluableStats(c.own.filter((m) => m.league === name));
-      return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux } : null;
+      return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux, bestRoi } : null;
     })
     .filter(Boolean)
     .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
   const bestPool = bestAll.filter((x) => x.evaluable >= 20);
   const bestQualified = bestPool.length > 0;
   const best = (bestQualified ? bestPool : bestAll).slice(0, 5);
-  const shown = page ? page.matchs : [...l.matches].sort((a, b) => b.at - a.at).slice(0, 20);
-  const total = page ? page.total : shown.length;
+  const fallbackPage = page || { matchs: [...l.matches].sort((a, b) => b.at - a.at).slice(0, 20), total: l.matches.length };
+  const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette ligue (échantillons ≥20)' : 'Configurations observées dans cette ligue'}</h2>
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
+  </section>`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followButton({ lg: l.name })}</div>
   ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(l.bestRoi)])}
   ${trendNoteHtml({ recent: l.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, l.recent) })}
-  <section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette ligue (échantillons ≥20)' : 'Configurations observées dans cette ligue'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
-  </section>
-  <section class="section"><h2>Matchs de cette ligue</h2>
-  ${page?.loading && !shown.length ? '<p class="empty">Chargement des matchs…</p>' : page?.error && !shown.length ? detailErrorHtml() : matchGroups(shown)}
-  ${page?.error && shown.length ? detailErrorHtml() : ''}
-  ${page && !page.loading && !page.error && shown.length < total ? `<button type="button" class="btn btn-block" data-action="match-more">Afficher plus (${total - shown.length} autres)</button>` : ''}
-  </section>
+  ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la ligue')}
+  ${tab === 'matchs' ? detailMatchesSectionHtml(fallbackPage, 'Aucun match dans cette ligue.') : configsBody}
   <p class="foot">${FOOT}</p>`;
 }
 

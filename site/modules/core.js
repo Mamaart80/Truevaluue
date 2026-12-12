@@ -456,16 +456,16 @@ export async function loadObservatoire(force = false) {
   const perMarket = perfRes?.par_marche || {};
   const markets = Object.entries(perMarket)
     .map(([key, m]) => ({
-      key,
-      label: goalMarketLabel(key, txt(m.favorite) || null),
-      short: marketLabel(key),
-      n: num(m.n) ?? 0,
-      taux: num(m.taux),
-      brier: num(m.brier),
-      roi: roiFrom(m.roi_indicatif),
-      recent: m.recent || null,
-      favorite: txt(m.favorite) || null,
-    }))
+        key,
+        label: goalMarketLabel(key, txt(m.favorite) || null),
+        short: marketLabel(key),
+        n: num(m.n) ?? 0,
+        taux: num(m.taux),
+        brier: num(m.brier),
+        roi: roiFrom(m.roi_indicatif),
+        recent: m.recent || null,
+        favorite: txt(m.favorite) || null,
+      }))
     .filter((m) => m.n > 0)
     .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
 
@@ -673,10 +673,10 @@ export function buildExplorerRows(data, group = 'cfg') {
   if (!data) return [];
   if (group === 'mk') {
     return data.markets.map((m) => ({
-      label: m.label,
-      detail: `${m.favorite ? `Favori le plus fréquent : ${favoriteLabel(m.key, m.favorite)} · ` : ''}${m.n} matchs évaluables`,
-      taux: m.taux, brier: m.brier, roi: m.roi, n: m.n, mk: m.key, lg: null, cfg: null,
-    }));
+        label: m.label,
+        detail: `${m.favorite ? `Favori le plus fréquent : ${favoriteLabel(m.key, m.favorite)} · ` : ''}${m.n} matchs évaluables`,
+        taux: m.taux, brier: m.brier, roi: m.roi ?? null, n: m.n, mk: m.key, lg: null, cfg: null,
+      }));
   }
   if (group === 'lg') {
     return data.leagues.map((l) => {

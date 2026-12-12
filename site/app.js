@@ -85,7 +85,7 @@ function parseRoute() {
     expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
-    tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements']),
+    tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
     q: query.q != null ? String(query.q).slice(0, 100) : null,
   };
 }
@@ -235,6 +235,7 @@ async function ensureDetailPage(kind, param, append = false) {
       // lui, la page servie etait la page globale (compteurs et matchs
       // de toutes les ligues sur la fiche ligue).
       league: kind === 'league' ? param : league === 'all' ? undefined : league,
+      market: kind === 'market' ? param : undefined,
       when,
       tri: when === 'up' ? 'date-asc' : 'date-desc',
       limit: 20,
@@ -348,6 +349,7 @@ function renderPage(preserveScroll = false) {
     const data = state.data;
     if (name === 'configuration' && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
     if (name === 'configuration' && state.detailTab === 'mouvements') ensureConfigMovements(param);
+    if (name === 'marche' && state.detailTab === 'matchs') ensureDetailPage('market', param);
     if (name === 'ligue') ensureDetailPage('league', param);
     if (name === 'zone') ensureDetailPage('zone', param);
     if (name === 'match' && param && !data.matches.find((x) => x.id === param)) ensureMatchDetail(param);
@@ -701,12 +703,12 @@ document.addEventListener('click', async (e) => {
   if (action === 'match-when') { state.matchWhen = value; state.matchMore = false; return renderPage(true); }
   if (action === 'match-league') { state.matchLeague = value; state.matchMore = false; return renderPage(true); }
   if (action === 'match-more') {
-    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : 'cfg';
+    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : state.route.name === 'marche' ? 'market' : 'cfg';
     ensureDetailPage(kind, state.route.param, true);
     return;
   }
   if (action === 'detail-retry') {
-    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : 'cfg';
+    const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : state.route.name === 'marche' ? 'market' : 'cfg';
     // Échec sur « Afficher plus » : conserver les matchs déjà affichés et
     // retenter l'append ; échec sur la première page : repartir de zéro.
     if (state.detailPage?.error && state.detailPage.matchs?.length) {

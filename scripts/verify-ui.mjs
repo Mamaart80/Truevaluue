@@ -18,9 +18,36 @@ const cfg = {
   paymentsEnabled: 0,
   telegramWebhookSecret: 'secret',
 };
+// Jeu de donnees de test minimal : deux matchs joues avec tous les marches
+// du 1X2, pour prouver les fiches Marche/Ligue/Zone (selecteur + matchs).
+const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
+const labObs = (fixtureId, home, away) => ({
+  fixtureId, date: '2026-11-20', league: 'Ligue A', home, away,
+  results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0 },
+  markets: {
+    '1x2': [side('1', 60, 1.7), side('X', 25, 4), side('2', 15, 6)],
+    btts: [side('Oui', 65, 1.6), side('Non', 35, 2.2)],
+    'half-time': [side('1', 50, 2), side('X', 30, 3.2), side('2', 20, 5)],
+    'over-under-1-5': [side('Over', 70, 1.4), side('Under', 30, 3)],
+    'over-under-2-5': [side('Under', 55, 1.9), side('Over', 45, 1.95)],
+    'over-under-3-5': [side('Under', 75, 1.3), side('Over', 25, 3.8)],
+  },
+  signature: { code: '1 | Oui | 1 | G2', complet: true, coherent: true, flags: { ft: true, btts: true, ht: true, goals: true }, version: 'verify-ui' },
+  intensity: 'forte',
+  concordance: { convergences: 2, neutrals: 1, contradictions: 0, unavailable: 0 },
+  source: 'flashscore',
+  capturedAt: new Date().toISOString(),
+});
+const labStore = {
+  observationsPath: path.join(dir, 'lab-observations.json'),
+  metaPath: path.join(dir, 'lab-meta.json'),
+  observations: [labObs(101, 'Home', 'Away'), labObs(102, 'Home2', 'Away2')],
+  meta: {},
+};
 const app = createApp({
   cfg,
   calibration: new CalibrationStore(path.join(dir, 'observations.json')),
+  labStore,
   scraper: { fetch: async () => ({ rows: [], error: null, ageSeconds: 0 }), cached: () => null },
   polymarket: { quote: async () => null, cache: new Map() },
   espn: { many: async () => ({ events: [] }) },
@@ -111,6 +138,31 @@ try {
       await page.goto(`${base}/#/configuration/2%7CNO%7CX%7CG2`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1800);
     }
     check('Fiche ouverte depuis Accueil : onglet Accueil actif', (await page.locator('#nav a.on').getAttribute('href')) === '#/');
+  }
+
+  // Sélecteur des fiches : une seule vue à la fois, jamais de pile linéaire.
+  {
+    const marketKeys = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+    let marketOk = false;
+    for (const k of marketKeys) {
+      await page.goto(`${base}/#/marche/${k}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
+      if ((await page.locator('.detail-selector[data-action="tab"], .detail-selector button[data-tab="matchs"]').count()) > 0 || (await page.locator('[data-tab="matchs"]').count()) > 0) { marketOk = true; break; }
+    }
+    check('Fiche marché : sélecteur Configurations / Matchs présent', marketOk);
+    await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(2200);
+    const hasRows = (await page.locator('.mrow').count()) > 0;
+    const txtNow = await text();
+    check('Fiche marché onglet Matchs : matchs associés visibles, configurations masquées', hasRows && !ci(txtNow, 'Configurations classées sur ce marché'));
+    await page.locator('[data-tab="configurations"]').first().click(); await page.waitForTimeout(800);
+    check('Fiche marché onglet Configurations : retour aux configurations', ci(await text(), 'Configurations classées sur ce marché') || (await page.locator('[data-tab="configurations"][aria-pressed="true"]').count()) > 0);
+    // Ligue et zone : même sélecteur, une seule vue.
+    const leagueLink = page.locator('a[href^="#/ligue/"]').first();
+    if ((await leagueLink.count()) > 0) {
+      await leagueLink.click(); await page.waitForTimeout(1800);
+      check('Fiche ligue : sélecteur présent', (await page.locator('[data-tab="matchs"]').count()) > 0);
+      await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(1200);
+      check('Fiche ligue onglet Matchs : une seule vue', (await page.locator('[data-tab="matchs"][aria-pressed="true"]').count()) > 0);
+    }
   }
 
   await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });
