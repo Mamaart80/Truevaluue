@@ -890,7 +890,7 @@ export function explorerListHtml(data) {
   };
   rows = [...rows].sort(by[state.expSort] || by.t);
   const shownRows = state.expMore ? rows : rows.slice(0, 30);
-  if (!rows.length) return `<div class="empty"><p>Aucun résultat pour cette sélection.</p><p><button type="button" class="btn" data-action="exp-reset">Réinitialiser les filtres</button>${state.expOpen ? '' : ' <button type="button" class="btn" data-action="exp-toggle">Ouvrir les filtres</button>'}</p></div>`;
+  if (!rows.length) return `<div class="empty"><p>Aucun résultat pour cette sélection.</p><p><button type="button" class="btn" data-action="exp-reset">Réinitialiser les filtres</button>${state.expOpen === false ? ' <button type="button" class="btn" data-action="exp-toggle">Ouvrir les filtres</button>' : ''}</p></div>`;
   return `<p class="result-count" aria-live="polite">${rows.length} groupe${rows.length > 1 ? 's' : ''} · ${String(state.expMin) !== '0' ? `≥${state.expMin} joués · ` : ''}triés par ${{ t: 'taux', br: 'précision', roi: 'ROI', n: 'volume' }[state.expSort] || 'taux'}</p>
   <div class="led">${shownRows.map((r, idx) => {
     const context = r.cfg
@@ -925,45 +925,61 @@ export function explorerListHtml(data) {
   }).join('')}</div>${!state.expMore && rows.length > 30 ? `<button type="button" class="btn btn-block" data-action="exp-more">Afficher plus (${rows.length - 30} autres)</button>` : ''}`;
 }
 
-function explorerControlsHtml(data) {
+function fcell(action, value, label, current, sub = '') {
+  const on = current === value;
+  return `<button type="button" class="fcell ${on ? 'on' : ''}" data-action="${action}" data-value="${esc(value)}" aria-pressed="${on}"><span class="fcell-label">${esc(label)}</span>${sub ? `<span class="fcell-sub">${esc(sub)}</span>` : ''}</button>`;
+}
+
+function explorerControlsHtml(data, resultCount = null) {
   const counts = {};
   for (const [v] of EXP_GROUPS) {
     try { counts[v] = buildExplorerRows(data, v).length; } catch { counts[v] = 0; }
   }
-  const filtersActive = String(state.expMin) !== '0' || state.expSort !== 't';
-  const groupLabel = (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
-  const sortLabels = { t: 'taux', br: 'précision', roi: 'ROI', n: 'volume' };
-  const toggleParts = [];
-  if (state.expGroup !== 'cfg') toggleParts.push(groupLabel);
-  if (state.expSort !== 't') toggleParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
-  toggleParts.push(state.expMin === '0' ? 'tous échantillons' : `≥${state.expMin} joués`);
-  const toggleLabel = `Filtres · ${toggleParts.join(' · ')}`;
-  const open = Boolean(state.expOpen);
-  return `<div class="toolbar">
-    <div class="search"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="Rechercher dans les résultats" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
-    <div class="toolbar-row">
-      <button type="button" class="btn exp-toggle" data-action="exp-toggle" aria-expanded="${open}" aria-controls="exp-filters">${toggleLabel} ${open ? '▴' : '▾'}</button>
+  const groupOf = () => (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
+  const sortLabels = { t: 'Taux', br: 'Précision', roi: 'ROI', n: 'Volume' };
+  const isDefault = state.expGroup === 'cfg' && state.expSort === 't' && String(state.expMin) === '20' && !state.expQuery;
+  const summaryParts = [groupOf()];
+  if (state.expSort !== 't') summaryParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
+  summaryParts.push(state.expMin === '0' ? 'tous échantillons' : `≥${state.expMin} joués`);
+  if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
+  const advOpen = ADVANCED_GROUPS.some(([v]) => v === state.expGroup);
+  const panelOpen = state.expOpen !== false;
+  const grpCell = ([v, l]) => fcell('exp-group', v, l, state.expGroup, counts[v] ? `${counts[v]} groupes` : '');
+  return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="Filtres de l'Explorer">
+    <div class="search exp-searchrow"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="Rechercher dans les résultats" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
+    <div class="exp-summary">
+      <button type="button" class="exp-summary-toggle" data-action="exp-toggle" aria-expanded="${panelOpen}" aria-controls="exp-body">
+        <span class="exp-summary-text">${resultCount != null ? `<b>${resultCount}</b> résultat${resultCount > 1 ? 's' : ''} · ` : ''}${esc(summaryParts.join(' · '))}</span>
+        <span class="exp-chevron" aria-hidden="true">${panelOpen ? '▴' : '▾'}</span>
+      </button>
+      ${isDefault ? '' : `<button type="button" class="exp-reset" data-action="exp-reset">Réinitialiser</button>`}
     </div>
-    <div id="exp-filters" class="exp-filters" ${open ? '' : 'hidden'}>
-    <p class="chips-label">Regrouper par :</p>
-    <div class="chips exp-groups" role="group" aria-label="Regrouper par">
-      ${PRIMARY_GROUPS.map(([v, l]) => chip('exp-group', v, counts[v] ? `${l} (${counts[v]})` : l, state.expGroup)).join('')}
-    </div>
-    <details class="exp-advanced" ${ADVANCED_GROUPS.some(([v]) => v === state.expGroup) ? 'open' : ''}>
-      <summary>Combinaisons avancées</summary>
-      <div class="chips exp-groups" role="group" aria-label="Combinaisons avancées">
-        ${ADVANCED_GROUPS.map(([v, l]) => chip('exp-group', v, counts[v] ? `${l} (${counts[v]})` : l, state.expGroup)).join('')}
+    <div id="exp-body" class="exp-body" ${panelOpen ? '' : 'hidden'}>
+    <section class="exp-sec">
+      <h2 class="exp-sec-title"><span>01</span> Regrouper par</h2>
+      <div class="exp-grid" role="group" aria-label="Regrouper par">
+        ${PRIMARY_GROUPS.map(grpCell).join('')}
       </div>
-    </details>
-    <p class="chips-label">Trier par :</p>
-    <div class="chips" role="group" aria-label="Trier par">
-      ${chip('exp-sort', 't', 'Taux', state.expSort)}${chip('exp-sort', 'br', 'Précision', state.expSort)}${chip('exp-sort', 'roi', 'ROI', state.expSort)}${chip('exp-sort', 'n', 'Volume', state.expSort)}
-    </div>
-    <p class="chips-label">Échantillon min. :</p>
-    <div class="chips" role="group" aria-label="Échantillon minimal">
-      ${chip('exp-min', '0', 'Tous', state.expMin)}${chip('exp-min', '10', '≥ 10', state.expMin)}${chip('exp-min', '20', '≥ 20', state.expMin)}${chip('exp-min', '100', '≥ 100', state.expMin)}
-      ${filtersActive ? `<button type="button" class="chip" data-action="exp-reset">Réinitialiser</button>` : ''}
-    </div>
+      <details class="exp-advanced" ${advOpen ? 'open' : ''}>
+        <summary>Combinaisons avancées ${ADVANCED_GROUPS.some(([v]) => v === state.expGroup) ? `· ${esc(groupOf())}` : ''}</summary>
+        <div class="exp-grid" role="group" aria-label="Combinaisons avancées">
+          ${ADVANCED_GROUPS.map(grpCell).join('')}
+        </div>
+      </details>
+    </section>
+    <section class="exp-sec">
+      <h2 class="exp-sec-title"><span>02</span> Trier par</h2>
+      <div class="exp-grid exp-grid-4" role="group" aria-label="Trier par">
+        ${fcell('exp-sort', 't', 'Taux', state.expSort)}${fcell('exp-sort', 'br', 'Précision', state.expSort)}${fcell('exp-sort', 'roi', 'ROI', state.expSort)}${fcell('exp-sort', 'n', 'Volume', state.expSort)}
+      </div>
+    </section>
+    <section class="exp-sec">
+      <h2 class="exp-sec-title"><span>03</span> Échantillon minimum</h2>
+      <div class="exp-grid exp-grid-4" role="group" aria-label="Échantillon minimal">
+        ${fcell('exp-min', '0', 'Tous', state.expMin)}${fcell('exp-min', '10', '≥ 10 joués', state.expMin)}${fcell('exp-min', '20', '≥ 20 joués', state.expMin)}${fcell('exp-min', '100', '≥ 100 joués', state.expMin)}
+      </div>
+      <p class="exp-sec-note">Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.</p>
+    </section>
     </div>
   </div>`;
 }

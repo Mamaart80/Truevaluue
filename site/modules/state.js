@@ -70,10 +70,11 @@ export const state = {
   proInfo: null,
   proBusy: false,
   expUpcoming: false,
+  expOpen: true,
+  navSection: 'home',
   configMovements: null,
   matchMovements: null,
   oldSeg: 'cfg',
-  expOpen: false,
 };
 
 export const saveFollows = () => write(FOLLOW_KEY, state.follows);

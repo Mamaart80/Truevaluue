@@ -120,7 +120,7 @@ function syncHashQuery(patch) {
 
 function saveExplorerPrefs() {
   try {
-    localStorage.setItem('tv_exp2', JSON.stringify({ expGroup: state.expGroup, expSort: state.expSort, expMin: state.expMin }));
+    localStorage.setItem('tv_exp2', JSON.stringify({ expGroup: state.expGroup, expSort: state.expSort, expMin: state.expMin, expOpen: state.expOpen !== false }));
   } catch { /* stockage refusé : préférences de session seulement */ }
 }
 
@@ -130,6 +130,7 @@ function loadExplorerPrefs() {
     if (saved.expGroup) state.expGroup = saved.expGroup;
     if (saved.expSort) state.expSort = saved.expSort;
     if (saved.expMin) state.expMin = saved.expMin;
+    if (typeof saved.expOpen === 'boolean') state.expOpen = saved.expOpen;
   } catch { /* préférences illisibles : valeurs par défaut */ }
 }
 
@@ -166,7 +167,19 @@ function renderNav() {
   const nav = document.getElementById('nav');
   if (!nav) return;
   const active = state.route.name;
-  const activeTab = ['marche', 'ligue', 'zone'].includes(active) ? 'explorer' : ['configuration', 'match'].includes(active) ? 'home' : active;
+  // Les fiches n'ont pas d'onglet propre : l'onglet actif reste celui de
+  // la section d'ou l'on vient (Accueil ou Explorer). Sans visite
+  // anterieure, marche/ligue/zone tombent sur Explorer et
+  // configuration/match sur Accueil, comme avant.
+  if (active === 'home' || active === 'explorer') {
+    state.navSection = active;
+    try { sessionStorage.setItem('tv_nav_section', active); } catch { /* session non persistee */ }
+  }
+  const detailParent = ['marche', 'ligue', 'zone'].includes(active) ? 'explorer' : 'home';
+  const activeTab = ['home', 'explorer'].includes(active) ? active
+    : ['configuration', 'match', 'marche', 'ligue', 'zone'].includes(active)
+      ? (state.navSection === 'explorer' || state.navSection === 'home' ? state.navSection : detailParent)
+      : active;
   nav.innerHTML = translateHtml(NAV.map(([id, label, href, icon]) =>
     `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
       <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span>
@@ -628,6 +641,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'exp-toggle') { state.expOpen = state.expOpen === false; saveExplorerPrefs(); return renderPage(true); }
   if (action === 'exp-reset') {
     state.expGroup = 'cfg';
     state.expMin = '20';
@@ -635,11 +649,11 @@ document.addEventListener('click', async (e) => {
     state.expQuery = '';
     state.expUpcoming = false;
     state.expMore = false;
+    state.expOpen = true;
     syncHashQuery({ group: 'cfg', sort: 't', min: '20', q: null });
     saveExplorerPrefs();
     return renderPage(true);
   }
-  if (action === 'exp-toggle') { state.expOpen = !state.expOpen; return renderPage(true); }
   if (action === 'exp-shortcut') {
     if (value === 'upcoming') {
       state.expUpcoming = !state.expUpcoming;
@@ -993,7 +1007,8 @@ async function initTelegram() {
     if (tg.BackButton) {
       telegramBackButton = tg.BackButton;
       tg.BackButton.onClick?.(() => {
-        const fallbacks = { configuration: '#/', match: '#/', marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
+        const sectionFallback = state.navSection === 'explorer' ? '#/explorer' : '#/';
+        const fallbacks = { configuration: sectionFallback, match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
         const prev = state._prevHash;
         backInProgress = true;
         window.location.hash = prev && prev !== window.location.hash ? prev : (fallbacks[state.route.name] || '#/');
@@ -1010,6 +1025,7 @@ async function initTelegram() {
 
 initKeyboard();
 try { state._prevHash = sessionStorage.getItem('tv_prev_hash') || null; } catch { state._prevHash = null; }
+try { const ns = sessionStorage.getItem('tv_nav_section'); if (ns === 'home' || ns === 'explorer') state.navSection = ns; } catch { /* valeurs par defaut */ }
 loadExplorerPrefs();
 state.route = parseRoute();
 applyRouteState();

@@ -80,9 +80,38 @@ try {
 
   await navTo('#/explorer', 'Explorer');
   const expText = await text();
-  check('Explorer : regroupements croisés', ci(expText, 'Filtres') && (await page.locator('#exp-filters .chip').count()) > 0);
+  check('Explorer : filtre déroulé par défaut', ci(expText, 'Regrouper par') && ci(expText, 'Trier par') && ci(expText, 'Échantillon minimum') && (await page.locator('.fcell').count()) >= 10 && (await page.locator('[data-action="exp-toggle"]').getAttribute('aria-expanded')) === 'true');
+  await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
+  check('Filtre enroulé : corps caché, résumé toujours visible', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.fcell:visible').count()) === 0);
+  await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
+  check('Filtre déroulé : le corps revient', (await page.locator('#exp-body:visible').count()) === 1 && (await page.locator('.fcell:visible').count()) >= 10);
+  // interactions du nouveau filtre : tri ROI puis reset
+  await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);
+  check('Filtre : tri ROI appliqué et résumé visible', ci(await text(), 'tri ROI') && (await page.locator('.exp-reset').count()) === 1);
+  await page.locator('.exp-reset').click(); await page.waitForTimeout(400);
+  check('Filtre : réinitialiser revient au défaut', ci(await text(), '≥20 joués'));
   check('Explorer : registre complet sans vitrine Pro', ci(expText, 'tout le registre') && !ci(expText, 'Truevalue Pro') && (await page.locator('[data-action="exp-shortcut"]').count()) === 0);
   await page.screenshot({ path: path.join(shots, 'truevalue-explorer.png'), fullPage: true });
+  // Onglet actif sur une fiche : il doit suivre la section d'origine.
+  {
+    const firstRow = page.locator('#exp-list a[href^="#/configuration/"]').first();
+    if ((await firstRow.count()) === 0) {
+      // Donnees de test sans configuration : naviguer par lien direct
+      // apres une visite Explorer suffit a prouver l'onglet actif.
+      await page.goto(`${base}/#/configuration/2%7CNO%7CX%7CG2`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1800);
+    } else {
+      await firstRow.click(); await page.waitForTimeout(1800);
+    }
+    check('Fiche ouverte depuis Explorer : onglet Explorer actif', (await page.locator('#nav a.on').getAttribute('href')) === '#/explorer' && /configuration/i.test(page.url()));
+    await page.goto(`${base}/#/`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
+    const best = page.locator('a[href^="#/configuration/"]').first();
+    if ((await best.count()) > 0) {
+      await best.click(); await page.waitForTimeout(1800);
+    } else {
+      await page.goto(`${base}/#/configuration/2%7CNO%7CX%7CG2`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1800);
+    }
+    check('Fiche ouverte depuis Accueil : onglet Accueil actif', (await page.locator('#nav a.on').getAttribute('href')) === '#/');
+  }
 
   await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
@@ -110,7 +139,7 @@ try {
   // Ancienne adresse : elle doit aboutir sur l'écran Découvrir, groupé par ligue.
   await page.goto(`${base}/#/ligues`, { waitUntil: 'networkidle' });
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 }).catch(() => {});
-  check('anciennes routes : alias vers Explorer', ci(await text(), 'Filtres'));
+  check('anciennes routes : alias vers Explorer', ci(await text(), 'Regrouper par'));
 
   check('aucune erreur JavaScript / console', problems.length === 0);
   console.log(`Captures : ${shots}/truevalue-*.png`);
