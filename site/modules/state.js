@@ -81,15 +81,13 @@ export const state = {
 export const saveFollows = () => write(FOLLOW_KEY, state.follows);
 export const savePrefs = () => write(PREF_KEY, state.prefs);
 
-const TELEGRAM_THEME_VARS = ['--bg', '--card', '--ink', '--muted', '--accent', '--accent-ink', '--header-bg'];
-
-export function clearTelegramTheme() {
-  const style = document.documentElement.style;
-  for (const v of TELEGRAM_THEME_VARS) style.removeProperty(v);
-}
-
+// L'app garde son propre thème partout : les couleurs Telegram ne
+// sont jamais appliquées en variables inline (fond identique en
+// navigateur et dans Telegram).
 export function applyTheme() {
-  clearTelegramTheme();
+  for (const v of ['--bg', '--card', '--ink', '--muted', '--accent', '--accent-ink', '--header-bg']) {
+    document.documentElement.style.removeProperty(v);
+  }
   const theme = state.prefs.theme;
   if (theme === 'auto') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = theme;

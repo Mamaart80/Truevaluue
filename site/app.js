@@ -1023,23 +1023,6 @@ function haptic(kind = 'light') {
   try { telegramWebApp?.HapticFeedback?.impactOccurred(kind); } catch { /* vibrations indisponibles */ }
 }
 
-function applyTelegramTheme() {
-  const tp = telegramWebApp?.themeParams || {};
-  const rootStyle = document.documentElement.style;
-  if (tp.bg_color) rootStyle.setProperty('--bg', tp.bg_color);
-  if (tp.secondary_bg_color) rootStyle.setProperty('--card', tp.secondary_bg_color);
-  else if (tp.section_bg_color) rootStyle.setProperty('--card', tp.section_bg_color);
-  if (tp.text_color) rootStyle.setProperty('--ink', tp.text_color);
-  if (tp.hint_color) rootStyle.setProperty('--muted', tp.hint_color);
-  if (tp.button_color) rootStyle.setProperty('--accent', tp.button_color);
-  else if (tp.link_color) rootStyle.setProperty('--accent', tp.link_color);
-  if (tp.button_text_color) rootStyle.setProperty('--accent-ink', tp.button_text_color);
-  if (tp.header_bg_color) rootStyle.setProperty('--header-bg', tp.header_bg_color);
-  if (telegramWebApp?.colorScheme) document.documentElement.dataset.theme = telegramWebApp.colorScheme;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta && tp.bg_color) meta.setAttribute('content', tp.bg_color);
-}
-
 async function initTelegram() {
   const tg = window.Telegram?.WebApp;
   applyTheme();
@@ -1051,10 +1034,8 @@ async function initTelegram() {
   try {
     tg.ready();
     tg.expand();
-    // Thème Telegram appliqué seulement en préférence auto : un choix
-    // explicite clair/sombre prime sur le schéma du client Telegram.
-    // applyTheme (state.js) retire ces variables inline à chaque bascule.
-    if (state.prefs.theme === 'auto') applyTelegramTheme();
+    // Les couleurs Telegram ne s'appliquent pas : l'app garde son propre
+    // fond partout (navigateur et Telegram identiques).
     if (tg.BackButton) {
       telegramBackButton = tg.BackButton;
       tg.BackButton.onClick?.(() => {
