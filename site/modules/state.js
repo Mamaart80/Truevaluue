@@ -71,6 +71,7 @@ export const state = {
   // Abonnement Pro (/api/auth/status) : null tant que non chargé.
   proInfo: null,
   proBusy: false,
+  proPlan: 'monthly',
   expUpcoming: false,
   expOpen: true,
   navSection: 'home',

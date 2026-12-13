@@ -40,7 +40,7 @@ import {
 } from './src/auth.js';
 import { CalibrationStore } from './src/calibration.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
-import { loadConfig } from './src/config.js';
+import { buildProPlans, loadConfig, proPlanById } from './src/config.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 
@@ -415,6 +415,29 @@ export function createApp(sourcesOrCfg = null) {
     return next();
   });
 
+  // Verrouillage serveur de l'Observatoire : quand les paiements sont
+  // actifs, seuls les abonnés Pro (et l'admin) lisent les données.
+  // Les invités sont non-Pro par défaut (isPro=false ci-dessus).
+  // PAYMENTS_ENABLED=0 (défaut) : aucun blocage, comportement historique.
+  app.use((req, res, next) => {
+    // Express route en insensible à la casse : normaliser le chemin du
+    // gate (minuscules, décodé, slashs multiples) pour qu'aucune variante
+    // d'écriture d'une route Lab ne contourne le verrou.
+    let gatePath = String(req.path || '').toLowerCase();
+    try { gatePath = decodeURIComponent(gatePath); } catch { /* chemin mal formé : forme brute */ }
+    gatePath = gatePath.replace(/\/{2,}/g, '/');
+    if (
+      cfg.paymentsEnabled
+      && req.method === 'GET'
+      && gatePath.startsWith('/api/lab/v2/')
+      && !req.auth?.isPro
+      && !req.auth?.isAdmin
+    ) {
+      return sendError(req, res, 403, 'Abonnement Pro requis pour accéder aux données de l’Observatoire.');
+    }
+    return next();
+  });
+
   function isAdminConfigured() {
     return Boolean(cfg.adminPasscode) || Boolean(calibration.getSetting('admin_passcode_hash'));
   }
@@ -451,10 +474,12 @@ export function createApp(sourcesOrCfg = null) {
       username: req.auth.username,
       first_name: req.auth.firstName,
       subscription_expires_at: sub?.expires_at || null,
+      subscription_plan: sub?.plan || null,
       admin_configured: isAdminConfigured(),
       admin_claimed: isAdminClaimed(),
       billing_configured: paymentsEnabled ? Boolean(cfg.telegramBotToken) : false,
-      pro_price_stars: cfg.telegramProStarsPrice ?? 1500,
+      pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
+      pro_plans: buildProPlans(cfg),
     });
   });
 
@@ -491,6 +516,9 @@ export function createApp(sourcesOrCfg = null) {
         username: verified.user.username,
         first_name: verified.user.first_name,
         subscription_expires_at: sub?.expires_at || null,
+        subscription_plan: sub?.plan || null,
+        pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
+        pro_plans: buildProPlans(cfg),
       },
     });
   });
@@ -611,10 +639,15 @@ export function createApp(sourcesOrCfg = null) {
       );
     }
 
-    const amountStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
+    const requestedPlan = req.body?.plan;
+    const plan = !requestedPlan ? proPlanById(cfg, 'monthly') : proPlanById(cfg, requestedPlan);
+    if (!plan) {
+      return sendError(req, res, 400, 'Formule d’abonnement inconnue.');
+    }
+    const amountStars = plan.priceStars;
     const invoicePayload = JSON.stringify({
       telegramUserId: req.auth.telegramUserId,
-      plan: 'pro_monthly',
+      plan: plan.id,
       nonce: crypto.randomUUID(),
     });
 
@@ -625,12 +658,12 @@ export function createApp(sourcesOrCfg = null) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: 'Truevalue Pro · 30 jours',
+            title: `Truevalue Pro · ${plan.days} jours`,
             description:
               'Accès complet aux configurations, seuils ajustables et 72 signatures sans limite.',
             payload: invoicePayload,
             currency: 'XTR',
-            prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
+            prices: [{ label: `Abonnement Truevalue Pro (${plan.days} jours)`, amount: amountStars }],
           }),
           signal: AbortSignal.timeout(8_000),
         }
@@ -645,6 +678,8 @@ export function createApp(sourcesOrCfg = null) {
         invoice_url: body.result,
         currency: 'XTR',
         amount_stars: amountStars,
+        plan: plan.id,
+        days: plan.days,
       });
     } catch (err) {
       console.error('Erreur billing checkout:', err);
@@ -711,16 +746,40 @@ export function createApp(sourcesOrCfg = null) {
         parsedPayload = {};
       }
       const userId = parsedPayload.telegramUserId || update.message?.from?.id;
-      const minStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
-      if (userId && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= minStars) {
-        const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
-        calibration.upsertSubscription({
-          telegramUserId: String(userId),
-          status: 'active',
-          plan: parsedPayload.plan || 'pro_monthly',
-          expiresAt,
-          chargeId: sp.telegram_payment_charge_id || null,
-        });
+      const plan = proPlanById(cfg, parsedPayload.plan || 'monthly');
+      const chargeId = sp.telegram_payment_charge_id || null;
+      if (userId && plan && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= plan.priceStars) {
+        const existing = calibration.getSubscription(userId);
+        // Anti-rejeu : les identifiants des paiements déjà crédités sont
+        // conservés par utilisateur (liste dans les réglages) ;
+        // sans identifiant de paiement, aucun crédit (fail closed) —
+        // Telegram fournit toujours telegram_payment_charge_id.
+        const chargesKey = `processed_charges:${userId}`;
+        let processedCharges = [];
+        try { processedCharges = JSON.parse(calibration.getSetting(chargesKey) || '[]'); } catch { processedCharges = []; }
+        if (!Array.isArray(processedCharges)) processedCharges = [];
+        // existing.charge_id compte aussi comme traité : dernier paiement
+        // d'avant la liste (ou fenêtre de crash entre les deux écritures).
+        if (chargeId && !processedCharges.includes(chargeId) && existing?.charge_id !== chargeId) {
+          // Cumul : la nouvelle période s'ajoute au temps restant éventuel.
+          const now = Date.now();
+          const existingExpiry = existing?.active ? Date.parse(existing.expires_at || '') : NaN;
+          const base = Number.isFinite(existingExpiry) && existingExpiry > now ? existingExpiry : now;
+          const expiresAt = new Date(base + plan.days * 86_400_000).toISOString();
+          calibration.upsertSubscription({
+            telegramUserId: String(userId),
+            status: 'active',
+            plan: plan.id,
+            expiresAt,
+            chargeId,
+          });
+          const seeded = existing?.charge_id && !processedCharges.includes(existing.charge_id) ? [existing.charge_id] : [];
+          calibration.setSetting(chargesKey, JSON.stringify([...processedCharges, ...seeded, chargeId]));
+        } else if (chargeId && existing?.charge_id === chargeId && !processedCharges.includes(chargeId)) {
+          // Bloqué par le charge_id courant : le mémoriser dans la liste
+          // pour qu'un rejeu après un paiement ultérieur reste bloqué.
+          calibration.setSetting(chargesKey, JSON.stringify([...processedCharges, chargeId]));
+        }
       }
     }
 

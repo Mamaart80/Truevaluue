@@ -387,7 +387,7 @@ function isoDayLabel(iso) {
 
 const proInfo = () => state.proInfo || null;
 const isProUser = () => { const i = proInfo(); return !i || i.paymentsEnabled === false || i.isPro; };
-const PRO_PRICE = () => proInfo()?.priceStars || 1500;
+const PRO_PRICE = () => proInfo()?.priceStars || 2000;
 function proCtaHtml() {
   const i = proInfo();
   if (i?.paymentsEnabled) return `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(PRO_PRICE())} Stars / 30 j`}</button>`;
@@ -397,6 +397,53 @@ function proBlockHtml(note = 'Prochains matchs complets, alertes sur vos suivis 
   const i = proInfo();
   if (isProUser() && i?.paymentsEnabled) return `<p class="note pro-note"><b>Pro actif.</b> ${esc(note)}</p>`;
   return `<div class="pro-lock"><div><h2 class="pro-title">Truevalue Pro</h2><p>${esc(note)} Offre&nbsp;: ${fmtInt(PRO_PRICE())} Stars pour 30 jours.</p></div>${proCtaHtml()}</div>`;
+}
+
+// Formules Pro servies par /api/auth/status (pro_plans) ; replis alignés
+// sur les défauts serveur si l'API ne les expose pas encore.
+function proPlans() {
+  const fromApi = Array.isArray(proInfo()?.plans) ? proInfo().plans : [];
+  const clean = fromApi
+    .filter((p) => p && p.id && Number(p.priceStars) >= 1 && Number(p.days) >= 1)
+    .map((p) => ({ id: String(p.id), days: Number(p.days), priceStars: Number(p.priceStars) }));
+  if (clean.length) return clean;
+  return [
+    { id: 'weekly', days: 7, priceStars: 500 },
+    { id: 'monthly', days: 30, priceStars: PRO_PRICE() },
+    { id: 'annual', days: 365, priceStars: 20000 },
+  ];
+}
+function selectedProPlan() {
+  const plans = proPlans();
+  return plans.find((p) => p.id === state.proPlan) || plans.find((p) => p.id === 'monthly') || plans[0];
+}
+const PRO_PLAN_LABELS = { weekly: 'Hebdomadaire', monthly: 'Mensuel', annual: 'Annuel' };
+
+// Écran de verrouillage de l'app entière (paiements actifs, non-abonné) :
+// même principe que l'aperçu validé — 3 formules Stars, crypto annoncé
+// mais désactivé tant qu'aucun moyen de paiement crypto n'est arrêté.
+export function proLockScreenHtml() {
+  const i = proInfo();
+  const plans = proPlans();
+  const sel = selectedProPlan();
+  const planButtons = plans.map((p) => `<button type="button" class="btn pro-plan-btn" data-action="pro-plan" data-value="${esc(p.id)}" aria-pressed="${p.id === sel.id}"><b>${esc(PRO_PLAN_LABELS[p.id] || p.id)} · ${fmtInt(p.priceStars)} Stars</b><small>${p.days} jours</small></button>`).join('');
+  const subscribe = `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(sel.priceStars)} Stars / ${sel.days} jours`}</button>`;
+  return `<span class="kick">Truevalue Pro</span>
+  ${pageHead('Accès réservé aux abonnés', 'L’Observatoire complet est réservé aux abonnés Pro. Aucun gain garanti : outil d’analyse statistique, 18+.')}
+  <section class="pro-lock-screen">
+    <div class="pro-plans" role="group" aria-label="Choisir la formule">${planButtons}</div>
+    <div class="pro-lock-cta">${subscribe}<button type="button" class="btn" disabled title="Pas encore disponible">Payer en crypto — prochainement</button></div>
+    ${i?.authenticated ? '' : '<p class="note">Ouvrez Truevalue depuis Telegram pour souscrire : la session Telegram est requise pour le paiement Stars.</p>'}
+    <h2>Ce que l’abonnement débloque</h2>
+    <ul>
+      <li>Accès complet à l’Observatoire (Découvrir, Explorer, fiches)</li>
+      <li>Prochains matchs des meilleures configurations, sans limite</li>
+      <li>Détail des comptages : marchés, ligues, matchs</li>
+      <li>Alertes Telegram sur vos suivis</li>
+    </ul>
+    <p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto : pas encore disponible, aucun réseau ni prix arrêté.</p>
+    <p class="note"><b>18+</b> · Outil d’analyse statistique uniquement · <b>Aucun gain garanti</b>.</p>
+  </section>`;
 }
 function topScopes(data) {
   const cfgs = [...(data.configurations || [])].filter((c) => c.taux != null && c.joues >= 20).sort((a,b)=>(b.taux-a.taux)||(b.joues-a.joues)).slice(0,3);

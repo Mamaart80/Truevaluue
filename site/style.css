@@ -1535,6 +1535,13 @@ a.old-hero { text-decoration: none; color: inherit; }
 .pro-lock h3, .pro-title { margin:0 0 4px; font:800 italic 1.4rem var(--serif); text-transform:uppercase; color:var(--volt); }
 .pro-lock p { margin:0; color:#c9d2bd; max-width:52ch; }
 .pro-note { border-left-color:var(--volt); }
+.pro-plans { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:16px 0; }
+.pro-plan-btn { display:flex; flex-direction:column; gap:2px; align-items:center; padding:12px 8px; cursor:pointer; }
+.pro-plan-btn small { color:var(--muted); }
+.pro-plan-btn[aria-pressed="true"] { background:var(--ink); color:var(--bg); }
+.pro-plan-btn[aria-pressed="true"] small { color:inherit; opacity:.85; }
+.pro-lock-cta { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+@media (max-width:560px){ .pro-plans{grid-template-columns:1fr} }
 .exp-shortcuts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0; }
 @media (max-width:760px){ .pro-lock{flex-direction:column;align-items:flex-start} }
 

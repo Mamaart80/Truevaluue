@@ -62,7 +62,9 @@ export function loadConfig() {
     // Chat privé de l'administrateur avec le bot : alertes de santé de collecte.
     telegramAdminChatId: env('TELEGRAM_ADMIN_CHAT_ID'),
     alertQuietTz: env('ALERT_QUIET_TZ') || 'Europe/Paris',
-    telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 1500),
+    telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 2000),
+    telegramProStarsPriceWeek: envInt('TELEGRAM_PRO_STARS_PRICE_WEEK', 500),
+    telegramProStarsPriceYear: envInt('TELEGRAM_PRO_STARS_PRICE_YEAR', 20000),
   alertDailyCap: envInt('ALERT_DAILY_CAP', 10),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
@@ -117,4 +119,24 @@ export function loadConfig() {
   // Surchargeable via PUBLIC_BASE_URL.
   publicBaseUrl: (env('PUBLIC_BASE_URL') || 'https://truevalue.ratdepromo80.workers.dev').replace(/\/+$/, ''),
   };
+}
+
+// Formules d'abonnement Pro (Telegram Stars). Les prix viennent de la
+// configuration ; les durées sont fixes. `pro_monthly` est l'ancien nom
+// du plan mensuel (payloads de factures déjà émises) : alias accepté.
+export function buildProPlans(cfg = {}) {
+  const price = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+  };
+  return [
+    { id: 'weekly', days: 7, priceStars: price(cfg.telegramProStarsPriceWeek, 500) },
+    { id: 'monthly', days: 30, priceStars: price(cfg.telegramProStarsPrice, 2000) },
+    { id: 'annual', days: 365, priceStars: price(cfg.telegramProStarsPriceYear, 20000) },
+  ];
+}
+
+export function proPlanById(cfg, id) {
+  const key = id === 'pro_monthly' ? 'monthly' : String(id || '');
+  return buildProPlans(cfg).find((p) => p.id === key) || null;
 }

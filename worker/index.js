@@ -64,7 +64,9 @@ export function cfgFromEnv(env = {}) {
     telegramAdminChatId: str(env.TELEGRAM_ADMIN_CHAT_ID),
     alertQuietTz: str(env.ALERT_QUIET_TZ) || 'Europe/Paris',
     alertDailyCap: num(env.ALERT_DAILY_CAP, 10),
-    telegramProStarsPrice: num(env.TELEGRAM_PRO_STARS_PRICE, 1500),
+    telegramProStarsPrice: num(env.TELEGRAM_PRO_STARS_PRICE, 2000),
+    telegramProStarsPriceWeek: num(env.TELEGRAM_PRO_STARS_PRICE_WEEK, 500),
+    telegramProStarsPriceYear: num(env.TELEGRAM_PRO_STARS_PRICE_YEAR, 20000),
     cronSecret: str(env.CRON_SECRET),
     flashscoreEnabled: env.FLASHSCORE_ENABLED !== '0',
     flashscoreFeedHost: str(env.FLASHSCORE_FEED_HOST) || undefined,
@@ -89,6 +91,26 @@ export function cfgFromEnv(env = {}) {
     publicBaseUrl: (str(env.PUBLIC_BASE_URL) || PUBLIC_BASE_URL).replace(/\/+$/, ''),
     workerBatchSize: Math.max(1, Math.min(20, num(env.WORKER_BATCH_SIZE, 6))),
   };
+}
+
+// Formules d'abonnement Pro — même catalogue que src/config.js (parité
+// Express/Worker) : prix depuis la configuration, durées fixes.
+// `pro_monthly` = ancien nom du plan mensuel (factures déjà émises).
+export function buildProPlans(cfg = {}) {
+  const price = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+  };
+  return [
+    { id: 'weekly', days: 7, priceStars: price(cfg.telegramProStarsPriceWeek, 500) },
+    { id: 'monthly', days: 30, priceStars: price(cfg.telegramProStarsPrice, 2000) },
+    { id: 'annual', days: 365, priceStars: price(cfg.telegramProStarsPriceYear, 20000) },
+  ];
+}
+
+export function proPlanById(cfg, id) {
+  const key = id === 'pro_monthly' ? 'monthly' : String(id || '');
+  return buildProPlans(cfg).find((p) => p.id === key) || null;
 }
 
 const zoneOfLeague = (lg) => {
@@ -395,11 +417,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const claims = token ? verifySessionToken(token) : null;
     if (!claims) return guest;
     const sub = cfg.paymentsEnabled && claims.telegramUserId ? settings.getSubscription(claims.telegramUserId) : null;
+    const isAdmin = claims.role === 'admin';
     return {
       authenticated: true,
       role: claims.role || 'user',
-      isAdmin: claims.role === 'admin',
-      isPro: cfg.paymentsEnabled ? Boolean(sub?.active) : Boolean(claims.isPro),
+      isAdmin,
+      isPro: claims.proPreviewOff === true
+        ? false
+        : isAdmin || (cfg.paymentsEnabled ? Boolean(sub?.active) : Boolean(claims.isPro)),
       proPreviewOff: claims.proPreviewOff === true,
       telegramUserId: claims.telegramUserId || null,
       username: claims.username || null,
@@ -1373,6 +1398,11 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     // Les routes du Lab sont les seules à payer le parsing du fichier
     // d'observations sur un isolate froid.
     if (routePath.startsWith('/api/lab/v2/')) {
+      // Verrouillage serveur (parité Express) : paiements actifs + non-Pro
+      // non-admin => 403 avant tout chargement/cache. Invités = non-Pro.
+      if (cfg.paymentsEnabled && method === 'GET' && !auth.isPro && !auth.isAdmin) {
+        return errRes(403, 'Abonnement Pro requis pour accéder aux données de l’Observatoire.');
+      }
       // En mode jours, overview (compteurs), matches (tranches par jour,
       // repli complet gere dans le handler) et collecte manuelle (prepareTick
       // charge le seul jour vise) ne paient pas le chargement integral.
@@ -1454,10 +1484,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         username: auth.username,
         first_name: auth.firstName,
         subscription_expires_at: sub?.expires_at || null,
+        subscription_plan: sub?.plan || null,
         admin_configured: isAdminConfigured(),
         admin_claimed: isAdminClaimed(),
         billing_configured: paymentsEnabled ? Boolean(cfg.telegramBotToken) : false,
-        pro_price_stars: cfg.telegramProStarsPrice ?? 1500,
+        pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
+        pro_plans: buildProPlans(cfg),
       });
     }
     if (method === 'POST' && routePath === '/api/auth/telegram') {
@@ -1483,6 +1515,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           username: verified.user.username,
           first_name: verified.user.first_name,
           subscription_expires_at: sub?.expires_at || null,
+          subscription_plan: sub?.plan || null,
+          pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
+          pro_plans: buildProPlans(cfg),
         },
       });
     }
@@ -1527,24 +1562,27 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       if (!cfg.paymentsEnabled) return errRes(410, 'Le paiement est actuellement désactivé.');
       if (!cfg.telegramBotToken) return errRes(503, 'Paiement Telegram Stars non configuré sur ce serveur (TELEGRAM_BOT_TOKEN requis).');
       if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session avant de souscrire.');
-      const amountStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
-      const invoicePayload = JSON.stringify({ telegramUserId: auth.telegramUserId, plan: 'pro_monthly', nonce: crypto.randomUUID() });
+      const requestedPlan = body?.plan;
+      const plan = !requestedPlan ? proPlanById(cfg, 'monthly') : proPlanById(cfg, requestedPlan);
+      if (!plan) return errRes(400, 'Formule d’abonnement inconnue.');
+      const amountStars = plan.priceStars;
+      const invoicePayload = JSON.stringify({ telegramUserId: auth.telegramUserId, plan: plan.id, nonce: crypto.randomUUID() });
       try {
         const tgResp = await doFetch(`https://api.telegram.org/bot${cfg.telegramBotToken}/createInvoiceLink`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: 'Truevalue Pro · 30 jours',
+            title: `Truevalue Pro · ${plan.days} jours`,
             description: 'Accès complet à l’Observatoire, seuils ajustables et signatures sans limite.',
             payload: invoicePayload,
             currency: 'XTR',
-            prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
+            prices: [{ label: `Abonnement Truevalue Pro (${plan.days} jours)`, amount: amountStars }],
           }),
           signal: AbortSignal.timeout(8_000),
         });
         const tgBody = await tgResp.json().catch(() => null);
         if (!tgResp.ok || !tgBody?.ok || !tgBody?.result) return errRes(502, 'Impossible de générer la facture Telegram Stars.');
-        return jsonRes({ ok: true, invoice_url: tgBody.result, currency: 'XTR', amount_stars: amountStars });
+        return jsonRes({ ok: true, invoice_url: tgBody.result, currency: 'XTR', amount_stars: amountStars, plan: plan.id, days: plan.days });
       } catch {
         return errRes(502, 'Service de paiement Telegram temporairement indisponible.');
       }
@@ -1579,16 +1617,39 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         let parsedPayload = {};
         try { parsedPayload = JSON.parse(sp.invoice_payload || '{}'); } catch { parsedPayload = {}; }
         const userId = parsedPayload.telegramUserId || update.message?.from?.id;
-        const minStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
-        if (userId && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= minStars) {
-          const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
-          settings.upsertSubscription({
-            telegramUserId: String(userId),
-            status: 'active',
-            plan: parsedPayload.plan || 'pro_monthly',
-            expiresAt,
-            chargeId: sp.telegram_payment_charge_id || null,
-          });
+        const plan = proPlanById(cfg, parsedPayload.plan || 'monthly');
+        const chargeId = sp.telegram_payment_charge_id || null;
+        if (userId && plan && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= plan.priceStars) {
+          const existing = settings.getSubscription(userId);
+          // Anti-rejeu : paiements déjà crédités conservés par utilisateur
+          // (liste dans les réglages) ; sans identifiant, aucun
+          // crédit (fail closed) — parité Express.
+          const chargesKey = `processed_charges:${userId}`;
+          let processedCharges = [];
+          try { processedCharges = JSON.parse(settings.getSetting(chargesKey) || '[]'); } catch { processedCharges = []; }
+          if (!Array.isArray(processedCharges)) processedCharges = [];
+          // existing.charge_id compte aussi comme traité : dernier paiement
+          // d'avant la liste (ou fenêtre de crash entre les deux écritures).
+          if (chargeId && !processedCharges.includes(chargeId) && existing?.charge_id !== chargeId) {
+            // Cumul : la nouvelle période s'ajoute au temps restant éventuel.
+            const now = Date.now();
+            const existingExpiry = existing?.active ? Date.parse(existing.expires_at || '') : NaN;
+            const base = Number.isFinite(existingExpiry) && existingExpiry > now ? existingExpiry : now;
+            const expiresAt = new Date(base + plan.days * 86_400_000).toISOString();
+            settings.upsertSubscription({
+              telegramUserId: String(userId),
+              status: 'active',
+              plan: plan.id,
+              expiresAt,
+              chargeId,
+            });
+            const seeded = existing?.charge_id && !processedCharges.includes(existing.charge_id) ? [existing.charge_id] : [];
+            settings.setSetting(chargesKey, JSON.stringify([...processedCharges, ...seeded, chargeId]));
+          } else if (chargeId && existing?.charge_id === chargeId && !processedCharges.includes(chargeId)) {
+            // Bloqué par le charge_id courant : le mémoriser dans la liste
+            // pour qu'un rejeu après un paiement ultérieur reste bloqué.
+            settings.setSetting(chargesKey, JSON.stringify([...processedCharges, chargeId]));
+          }
         }
       }
       await flushState(ctx);

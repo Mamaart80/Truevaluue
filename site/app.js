@@ -13,6 +13,7 @@ import { currentLang, locale, setLang, translateHtml, translateText, t } from '.
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
+  proLockScreenHtml,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
@@ -451,7 +452,12 @@ function renderPage(preserveScroll = false) {
   const scrollY = preserveScroll ? window.scrollY : 0;
   const { name, param } = state.route;
   let html;
-  if (!state.data && !state.error) html = loadingHtml();
+  // Verrouillage app entière : paiements actifs et visiteur non-Pro
+  // (l'admin n'est jamais verrouillé). proInfo null = statut pas encore
+  // chargé : on laisse le chargement normal décider, pas de faux lock.
+  const appLocked = Boolean(state.proInfo?.paymentsEnabled && !state.proInfo.isPro && !state.proInfo.isAdmin);
+  if (appLocked) html = proLockScreenHtml();
+  else if (!state.data && !state.error) html = loadingHtml();
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
     const data = state.data;
@@ -534,7 +540,7 @@ function renderPage(preserveScroll = false) {
   }
   syncTelegramBackButton();
   if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
-  if ((name === 'home' || name === 'explorer') && !state.proInfo && !state._proLoading) loadProInfo();
+  if (!state.proInfo && !state._proLoading) loadProInfo();
   if (name === 'espace' || name === 'alertes') ensureFollowPages();
   if (name === 'espace' && state.route.adminMode) ensureAdmin();
 }
@@ -550,16 +556,32 @@ async function loadProInfo() {
   state._proLoading = true;
   try {
     const info = await api.authStatus();
-    const prev = state.proInfo?.is_pro;
+    const prev = state.proInfo?.isPro;
+    const monthlyFallback = Number(info?.pro_price_stars) || 2000;
+    const plans = Array.isArray(info?.pro_plans)
+      ? info.pro_plans.filter((p) => p && p.id && Number(p.priceStars) >= 1 && Number(p.days) >= 1)
+          .map((p) => ({ id: String(p.id), days: Number(p.days), priceStars: Number(p.priceStars) }))
+      : [];
     state.proInfo = {
       isPro: info?.is_pro !== false,
+      isAdmin: Boolean(info?.is_admin),
       paymentsEnabled: Boolean(info?.payments_enabled),
       billingConfigured: Boolean(info?.billing_configured),
-      priceStars: Number(info?.pro_price_stars) || 1500,
+      priceStars: monthlyFallback,
+      plans: plans.length ? plans : [
+        { id: 'weekly', days: 7, priceStars: 500 },
+        { id: 'monthly', days: 30, priceStars: monthlyFallback },
+        { id: 'annual', days: 365, priceStars: 20000 },
+      ],
       expiresAt: info?.subscription_expires_at || null,
       authenticated: Boolean(info?.authenticated),
     };
-    if (state.proInfo.isPro !== prev && ['home', 'explorer'].includes(state.route.name)) renderPage(true);
+    if (state.proInfo.isPro !== prev) {
+      // Statut Pro changé (paiement, expiration, preview admin) : si les
+      // données manquent (l'écran verrouillé venait d'un 403), les recharger.
+      if (!state.proInfo.isPro || state.data) renderPage(true);
+      else ensureData(true);
+    }
   } catch {
     state.proInfo = null;
   } finally {
@@ -843,12 +865,16 @@ document.addEventListener('click', async (e) => {
     saveExplorerPrefs();
     return renderPage(true);
   }
+  if (action === 'pro-plan') {
+    if (value) state.proPlan = value;
+    return renderPage(true);
+  }
   if (action === 'pro-subscribe') {
     if (state.proBusy) return;
     state.proBusy = true;
-    if (state.route.name === 'home' || state.route.name === 'explorer') renderPage(true);
+    renderPage(true);
     try {
-      const body = await api.checkout();
+      const body = await api.checkout(state.proPlan);
       state.proInfo = null;
       state._proLoading = false;
       if (!body?.invoice_url) throw new Error('Facture indisponible.');
@@ -1219,7 +1245,7 @@ async function initTelegram() {
       syncTelegramBackButton();
     }
     const auth = await authenticateTelegram(tg.initData);
-    if (auth) state.proInfo = { isPro: auth.is_pro !== false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 1500, expiresAt: auth.subscription_expires_at || null, authenticated: true };
+    if (auth) state.proInfo = { isPro: auth.is_pro !== false, isAdmin: false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 2000, plans: Array.isArray(auth.pro_plans) ? auth.pro_plans : undefined, expiresAt: auth.subscription_expires_at || null, authenticated: true };
     loadProInfo();
   } catch {
     // Mini App indisponible : l'interface reste utilisable dans le navigateur.
