@@ -253,11 +253,8 @@ function renderNav() {
     if (onProfile) profileBtn.setAttribute('aria-current', 'page');
     else profileBtn.removeAttribute('aria-current');
   }
-  const profileBadge = document.getElementById('profile-badge');
-  if (profileBadge) {
-    profileBadge.textContent = state.follows.length ? String(state.follows.length) : '';
-    profileBadge.hidden = !state.follows.length;
-  }
+  // La bulle du nombre de suivis ne vit que sur la cloche : la même bulle
+  // sur le profil doublait l'information sur deux icônes voisines.
   const badge = document.getElementById('follow-count');
   if (badge) badge.textContent = state.follows.length ? String(state.follows.length) : '';
   // Chrome statique (index.html) : marque et pied légal suivent la langue.

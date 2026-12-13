@@ -226,6 +226,7 @@ try {
     await page.waitForTimeout(500);
     const profil = await text();
     check('Profil : suivi combiné visible (marché + ligue)', ci(profil, 'BTTS'));
+    check('Bulle de suivi : uniquement sur la cloche, jamais sur le profil', (await page.locator('#profile-badge').count()) === 0 && (await page.locator('#alerts-badge:visible').count()) === 1 && (await page.locator('#alerts-badge').innerText()) !== '');
     check('Profil : aucun bouton d’alerte par suivi', (await page.locator('[data-action="follow-edit"][data-k]').count()) === 0 && !ci(profil, 'Alertes Telegram') && !ci(profil, 'alertes coupées') && !ci(profil, 'int. forte+'));
   }
 
