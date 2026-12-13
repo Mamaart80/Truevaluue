@@ -2,8 +2,8 @@
   "current_subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
   "diagnosis": "debug_outputs/DIAGNOSIS.md (section Audit systeme d'alerte Telegram)",
   "patch_plan": "debug_outputs/PATCH_PLAN.md (section correctif systeme d'alerte Telegram)",
-  "status": "implemented-locally-awaiting-commit-deploy-approval",
-  "approval": "Utilisateur : « en entier » le 2026-12-13, apres presentation de l'audit. Les 7 lots du plan sont implementes localement ; commit/push/deploiement en attente d'une demande separee.",
+  "status": "deployed-verified",
+  "approval": "Utilisateur : « en entier » le 2026-12-13, puis commit/push/deploiement autorises. Code commit 933dd41 pousse sur origin/main ; Worker deploye et verifie en prod.",
   "likely_cause_category": "Contrat client-serveur des perimetres suivis (motif jamais applique cote moteur, etat local/serveur non reconcilie, toggle destructeur) + moteur d'envoi (filtrage avant contexte par abonne, echecs mal classes, persistance en fin de tick seulement). Corrige par lots 1 a 7.",
   "evidence": [
     "simulation A : suivi cfg='* | Oui | * | *' et cfg+ligue marginaux -> 0 envoi avant correctif ; apres : 1 envoi chacun.",
@@ -31,14 +31,22 @@
     "verify_ui": "npm run verify:ui OK (dialogue suivre, page Alertes, suivis)"
   },
   "not_done": [
-    "Aucun commit/push/deploiement (demande separee requise)",
     "Deep-link Mini App dans les messages : aucune URL publique configuree (hors perimetre, note au plan)",
-    "Chaine de boutons inline Telegram : non implementee (le lien bot texte subsiste)"
+    "Chaine de boutons inline Telegram : non implementee (le lien bot texte subsiste)",
+    "Veritable envoi de bout en bout a verifier par un abonné reel via le bouton Message test"
   ],
   "previous_fix": {
     "subject": "Pages dediees marges et croisements Explorer",
     "status": "deployed-verified",
     "commit": "8753e04",
     "worker_version": "94073e09-54e9-49f4-9d4d-8b2913d835e8"
+  },
+  "deployment": {
+    "code_commit": "933dd41",
+    "origin": "origin/main",
+    "worker_version": "a1e2a440-febb-48be-ba63-48a011a24637",
+    "date": "2026-12-13",
+    "url": "https://truevalue.ratdepromo80.workers.dev",
+    "proof": "health 200 ; /api/v2/alertes anonyme 401 (attendu) ; navigateur prod 390px : accueil, page marge dediee depuis cfg3, page Alertes anonyme rendue, aucune erreur JS. Les envois Telegram reels ne sont pas verifies ici (aucun message envoye aux abonnes pendant le controle)."
   }
 }
