@@ -9,12 +9,20 @@ import {
   precisionBar, signatureLabel, marketLabel, goalMarketLabel, plur, favoriteLabel,
   evaluableStats, dayLabel, timeLabel, followMatches, followBestRoi, bestMarketRoi, configLeagueRoi, pooledRoi, followTitle, leagueStyle,
   buildExplorerRows, decodeSignature, zoneOfLeagueName,
+  marginalByCode, marginalBlocks, crossRow, crossPageKey,
 } from './core.js';
 
 const FOOT = 'Outil d’analyse statistique · Réservé aux 18+ · Aucun gain garanti · Informations indicatives, pas un conseil en paris.';
 const enc = encodeURIComponent;
 
-export const configHref = (code) => `#/configuration/${enc(code)}`;
+export const configHref = (code) => (String(code || '').includes('*')
+  ? margeHref(code)
+  : `#/configuration/${enc(code)}`);
+export const margeHref = (code) => `#/marge/${enc(code)}`;
+export const configLigueHref = (cfg, lg) => `#/config-ligue/${enc(cfg)}/${enc(lg)}`;
+export const configMarcheHref = (cfg, mk) => `#/config-marche/${enc(cfg)}/${enc(mk)}`;
+export const marcheLigueHref = (mk, lg) => `#/marche-ligue/${enc(mk)}/${enc(lg)}`;
+export const zoneMarcheHref = (zone, mk) => `#/zone-marche/${enc(zone)}/${enc(mk)}`;
 export const marketHref = (key) => `#/marche/${enc(key)}`;
 export const leagueHref = (name) => `#/ligue/${enc(name)}`;
 export const zoneHref = (name) => `#/zone/${enc(name)}`;
@@ -31,7 +39,8 @@ export const matchHref = (id) => `#/match/${enc(id)}`;
 const BACK_LABELS = {
   '': 'Accueil', home: 'Accueil', matchs: 'Accueil', explorer: 'Explorer',
   configurations: 'Explorer', marches: 'Explorer', ligues: 'Explorer',
-  configuration: 'Configuration', marche: 'Marché', ligue: 'Ligue', zone: 'Zone',
+  configuration: 'Configuration', marge: 'Configuration marginale', marche: 'Marché', ligue: 'Ligue', zone: 'Zone',
+  'config-ligue': 'Croisement', 'config-marche': 'Croisement', 'marche-ligue': 'Croisement', 'zone-marche': 'Croisement',
   match: 'Match', espace: 'Profil', suivis: 'Profil', reglages: 'Profil',
 };
 const backLink = (fallback) => {
@@ -518,19 +527,11 @@ function intensitesHtml(c) {
 }
 
 export function renderConfigurationDetail(data, code) {
-  // Fiche d'une configuration marginale (code avec `*`) : les marges sont
-  // chargées à la demande, la fiche affiche donc un état explicite plutôt
-  // qu'un « Introuvable » trompeur pendant le chargement.
-  const marginalCode = String(code || '').includes('*');
-  if (marginalCode && data && !data.margesLoaded) {
-    const body = state.margesError
-      ? `<p>Cette configuration marginale n’a pas pu être chargée.</p><p><button type="button" class="btn btn-primary" data-action="marges-retry">Réessayer</button></p>`
-      : `<p>Chargement de la configuration marginale…</p>`;
-    return `${backLink('#/')}
-  <section class="section" role="status" aria-live="polite">${body}</section>
-  <p class="foot">${FOOT}</p>`;
-  }
-  const c = data.configurations.find((x) => x.code === code) || (data.marges || []).find((x) => x.code === code);
+  // Une marge (code avec `*`) a sa page dédiée /marge/... : l'ancienne
+  // route configuration y est aussi aiguillée (voir parseRoute), et cet
+  // aiguillage reste valable pour tout appel direct.
+  if (String(code || '').includes('*')) return renderMarginalDetail(data, code);
+  const c = data.configurations.find((x) => x.code === code);
   if (!c) return notFoundHtml('Cette configuration');
   const tab = state.detailTab || 'marches';
   let body = '';
@@ -575,6 +576,209 @@ export function renderConfigurationDetail(data, code) {
   ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration')}
   ${body}
   <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur.</p>
+  <p class="foot">${FOOT}</p>`;
+}
+
+/* ---------- Fiche dédiée : configuration marginale (marge) ----------
+ * Route propre /marge/<code>. Une marge n'est pas une signature partielle :
+ * ses `*` sont des blocs volontairement libres (regroupement), ce que la
+ * fiche générique ne disait jamais. Même socle de chiffres, contexte dédié.
+ */
+export function renderMarginalDetail(data, code) {
+  const blocks = marginalBlocks(code);
+  const group = blocks.known === 3 ? 'cfg3' : blocks.known === 2 ? 'cfg2' : blocks.known === 1 ? 'cfg1' : 'cfg';
+  const back = `#/explorer?group=${group}`;
+  if (data && !data.margesLoaded) {
+    const body = state.margesError
+      ? `<p>Cette configuration marginale n’a pas pu être chargée.</p><p><button type="button" class="btn btn-primary" data-action="marges-retry">Réessayer</button></p>`
+      : `<p>Chargement de la configuration marginale…</p>`;
+    return `${backLink(back)}
+  <section class="section" role="status" aria-live="polite">${body}</section>
+  <p class="foot">${FOOT}</p>`;
+  }
+  const c = marginalByCode(data, code);
+  if (!c) return notFoundHtml('Cette configuration marginale');
+  const tab = state.detailTab || 'marches';
+  let body = '';
+  if (tab === 'ligues') body = configLeaguesHtml(data, c);
+  else if (tab === 'matchs') body = configMatchesHtml(data, c);
+  else if (tab === 'mouvements') body = configMovementsHtml(data, c);
+  else body = configMarketsHtml(c);
+  const datasetMin = data.overview?.periode?.min || null;
+  const recentFull = Boolean(c.recent?.depuis && datasetMin && c.recent.depuis <= datasetMin);
+  return `${backLink(back)}
+  <div class="detail-head">
+    <div>
+      <p class="eyebrow">Configuration marginale</p>
+      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}<span>${esc(c.code)}</span></h1>
+      <p class="page-sub">${esc(c.label)}</p>
+      <p>${sampleBadge(c.joues)}
+      <span class="badge muted">${plur(blocks.known, 'bloc connu', 'blocs connus')} · ${plur(blocks.libres, 'bloc libre', 'blocs libres')}</span></p>
+      <p class="note">Marge : seuls les blocs connus comptent ; un « * » inclut les matchs quel que soit ce bloc. Plus large qu’une configuration complète, mais moins précis. ${glossaryLink('Comprendre les marges', 'marge')}</p>
+    </div>
+    ${followHeadButtons({ cfg: c.code })}
+  </div>
+  ${statTiles([
+    ['Taux de confirmation Résultat (1X2)', fmtPct(c.taux), tauxClass(c.taux)],
+    ['Matchs joués évaluables', fmtInt(c.joues)],
+    bestTile(c.bestRoi ?? bestMarketRoi(c.marches)),
+    ['Précision (Brier ' + fmtBrier(c.brier) + ')', precisionLabel(c.brier)],
+  ], 'kpis-4')}
+  ${proofLineHtml(c.joues)}
+  ${recentPanelHtml(c, recentFull)}
+  <details class="comptages">
+    <summary>Détail des comptages</summary>
+    ${statTiles([
+      ['Confirmations du favori', fmtInt(c.favori_confirmations ?? c.ownStatsHits ?? '—')],
+      ['Résultats vérifiés', fmtInt(c.resultats_verifies ?? '—')],
+    ])}
+    <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
+    ${intensitesHtml(c)}
+  </details>
+  ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration marginale')}
+  ${body}
+  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur.</p>
+  <p class="foot">${FOOT}</p>`;
+}
+
+/* ---------- Fiche dédiée : croisement de deux dimensions ----------
+ * Route propre /config-ligue|config-marche|marche-ligue|zone-marche/<a>/<b>.
+ * Les chiffres sont ceux de la ligne Explorer cliquée (crossRow), jamais
+ * ceux de l'entité principale seule : le périmètre des deux dimensions
+ * reste visible dans le titre, les tuiles et les matchs paginés du périmètre.
+ */
+function crossRelatedRows(data, type, a, b) {
+  const linkRow = (href, label, sub, taux, roiBest) => `<a class="grow-row" href="${href}">
+    <span class="grow"><b>${esc(label)}</b><span class="muted">${esc(sub)}</span></span>
+    <span class="mrow-metric"><b class="${tauxClass(taux)}">${fmtPct(taux)}</b>${bestRoiHtml(roiBest)}</span>
+  </a>`;
+  const rowBest = (r) => (r.roiLabel ? { label: r.roiLabel, roiPct: r.roi } : r.roi != null ? { pooled: true, roiPct: r.roi } : null);
+  const section = (title, rows) => (rows.length
+    ? `<section class="section"><div class="sec-head"><h2>${esc(title)}</h2></div><div class="card-list">${rows.join('')}</div></section>`
+    : '');
+  const byVolume = (x, y) => y.n - x.n;
+  if (type === 'config-ligue') {
+    const c = data.configurations.find((x) => x.code === a);
+    const mkRows = Object.entries(c?.par_ligue_marche?.[b] || {}).slice(0, 6).map(([mk, m]) => linkRow(
+      marketHref(mk), marketLabel(mk),
+      `${plur(m.n, 'match évaluable', 'matchs évaluables')} dans cette ligue`,
+      m.taux, m.roi_indicatif ? { pooled: true, roiPct: roiFrom(m.roi_indicatif) } : null,
+    ));
+    const otherLg = buildExplorerRows(data, 'cfg-lg')
+      .filter((r) => r.cfg === a && r.lg !== b).sort(byVolume).slice(0, 5)
+      .map((r) => linkRow(configLigueHref(a, r.lg), r.lg, plur(r.n, 'match joué évaluable', 'matchs joués évaluables'), r.taux, rowBest(r)));
+    return section('Marchés dans cette ligue', mkRows) + section('Autres ligues de cette configuration', otherLg);
+  }
+  if (type === 'config-marche') {
+    const c = data.configurations.find((x) => x.code === a);
+    const lgRows = Object.entries(c?.par_ligue_marche || {})
+      .map(([lg, byMk]) => ({ lg, m: byMk?.[b] })).filter((x) => x.m)
+      .sort((x, y) => y.m.n - x.m.n).slice(0, 5)
+      .map(({ lg, m }) => linkRow(
+        configLigueHref(a, lg), lg,
+        `${marketLabel(b)} dans cette ligue · ${plur(m.n, 'match évaluable', 'matchs évaluables')}`,
+        m.taux, m.roi_indicatif ? { pooled: true, roiPct: roiFrom(m.roi_indicatif) } : null,
+      ));
+    const otherMk = buildExplorerRows(data, 'cfg-mk')
+      .filter((r) => r.cfg === a && r.mk !== b).sort(byVolume).slice(0, 5)
+      .map((r) => linkRow(configMarcheHref(a, r.mk), marketLabel(r.mk), plur(r.n, 'match évaluable', 'matchs évaluables'), r.taux, rowBest(r)));
+    return section('Par ligue, pour ce marché', lgRows) + section('Autres marchés de cette configuration', otherMk);
+  }
+  if (type === 'marche-ligue') {
+    const cfgRows = data.configurations
+      .map((c) => ({ c, m: c.par_ligue_marche?.[b]?.[a] })).filter((x) => x.m)
+      .sort((x, y) => y.m.n - x.m.n).slice(0, 5)
+      .map(({ c, m }) => linkRow(
+        configMarcheHref(c.code, a), c.label,
+        `${plur(m.n, 'match évaluable', 'matchs évaluables')} dans ce marché × ligue`,
+        m.taux, m.roi_indicatif ? { pooled: true, roiPct: roiFrom(m.roi_indicatif) } : null,
+      ));
+    const otherLg = buildExplorerRows(data, 'mk-lg')
+      .filter((r) => r.mk === a && r.lg !== b).sort(byVolume).slice(0, 5)
+      .map((r) => linkRow(marcheLigueHref(a, r.lg), r.lg, plur(r.n, 'match évaluable', 'matchs évaluables'), r.taux, rowBest(r)));
+    return section('Configurations dans ce marché × ligue', cfgRows) + section('Autres ligues pour ce marché', otherLg);
+  }
+  const lgRows = (data.cells || [])
+    .filter((cell) => zoneOfLeagueName(cell.league) === a && cell.market === b)
+    .sort((x, y) => y.n - x.n).slice(0, 5)
+    .map((cell) => linkRow(
+      marcheLigueHref(b, cell.league), cell.league,
+      `${plur(cell.n, 'match évaluable', 'matchs évaluables')} pour ${marketLabel(b)}`,
+      cell.taux, cell.roi_indicatif ? { pooled: true, roiPct: roiFrom(cell.roi_indicatif) } : null,
+    ));
+  const otherMk = buildExplorerRows(data, 'zone-mk')
+    .filter((r) => r.zone === a && r.mk !== b).sort(byVolume).slice(0, 5)
+    .map((r) => linkRow(zoneMarcheHref(a, r.mk), marketLabel(r.mk), plur(r.n, 'évaluation', 'évaluations'), r.taux, rowBest(r)));
+  return section('Ligues de la zone pour ce marché', lgRows) + section('Autres marchés de cette zone', otherMk);
+}
+
+export function renderCrossDetail(data, type, a, b) {
+  const groups = { 'config-ligue': 'cfg-lg', 'config-marche': 'cfg-mk', 'marche-ligue': 'mk-lg', 'zone-marche': 'zone-mk' };
+  const eyebrow = { 'config-ligue': 'Config. × Ligue', 'config-marche': 'Config. × Marché', 'marche-ligue': 'Marché × Ligue', 'zone-marche': 'Zone × Marché' }[type] || 'Croisement';
+  const back = `#/explorer?group=${groups[type] || 'cfg'}`;
+  const row = crossRow(data, type, a, b);
+  if (!row) return notFoundHtml('Ce croisement');
+  const cfgOf = (code) => data.configurations.find((x) => x.code === code);
+  let title = row.label;
+  let parents = [];
+  let scope = {};
+  let mkKey = null;
+  let tauxLabel = 'Taux de confirmation Résultat (1X2)';
+  if (type === 'config-ligue') {
+    title = `${cfgOf(a)?.label || signatureLabel(a)} · ${b}`;
+    parents = [[configHref(a), 'Configuration'], [leagueHref(b), 'Ligue']];
+    scope = { cfg: a, lg: b };
+  } else if (type === 'config-marche') {
+    title = `${cfgOf(a)?.label || signatureLabel(a)} · ${marketLabel(b)}`;
+    parents = [[configHref(a), 'Configuration'], [marketHref(b), 'Marché']];
+    scope = { cfg: a, mk: b };
+    mkKey = b;
+    tauxLabel = `Taux du marché ${marketLabel(b)}`;
+  } else if (type === 'marche-ligue') {
+    title = `${marketLabel(a)} · ${b}`;
+    parents = [[marketHref(a), 'Marché'], [leagueHref(b), 'Ligue']];
+    if (zoneOfLeague(b) !== b) parents.push([zoneHref(zoneOfLeague(b)), 'Zone']);
+    scope = { mk: a, lg: b };
+    mkKey = a;
+    tauxLabel = `Taux du marché ${marketLabel(a)}`;
+  } else {
+    title = `${a} · ${marketLabel(b)}`;
+    parents = [[zoneHref(a), 'Zone'], [marketHref(b), 'Marché']];
+    scope = { zone: a, mk: b };
+    mkKey = b;
+    tauxLabel = `Taux du marché ${marketLabel(b)}`;
+  }
+  const roiBest = row.roiLabel ? { label: row.roiLabel, roiPct: row.roi } : row.roi != null ? { pooled: true, roiPct: row.roi } : null;
+  const [roiTileLabel, roiTileValue, roiTileCls] = bestTile(roiBest);
+  const isZone = type === 'zone-marche';
+  const sample = isZone
+    ? (row.n < 20 ? '<span class="badge warn">Petit échantillon</span>' : row.n < 100 ? '<span class="badge">Tendance à confirmer</span>' : '<span class="badge good">Échantillon exploitable</span>')
+    : sampleBadge(row.n);
+  const page = state.detailPage?.key === crossPageKey(type, a, b) ? state.detailPage : null;
+  return `${backLink(back)}
+  <div class="detail-head">
+    <div>
+      <p class="eyebrow">${esc(eyebrow)}</p>
+      <h1 tabindex="-1">${esc(title)}</h1>
+      <p class="page-sub">${esc(row.detail || '')}</p>
+      <p>${sample}</p>
+      <p class="note">Périmètre parents : ${parents.map(([href, label]) => `<a href="${href}">${esc(label)} →</a>`).join(' · ')}</p>
+    </div>
+    ${followHeadButtons(scope)}
+  </div>
+  ${statTiles([
+    [tauxLabel, fmtPct(row.taux), tauxClass(row.taux)],
+    [isZone ? 'Évaluations (tous marchés)' : 'Matchs joués évaluables', fmtInt(row.n)],
+    [roiTileLabel, roiTileValue, roiTileCls],
+    ['Précision (Brier ' + fmtBrier(row.brier) + ')', precisionLabel(row.brier)],
+  ], 'kpis-4')}
+  ${isZone ? '' : proofLineHtml(row.n)}
+  ${crossRelatedRows(data, type, a, b)}
+  <section class="section">
+    <div class="sec-head"><h2>Matchs du périmètre</h2><span>${page && !page.loading ? plur(page.total, 'match joué', 'matchs joués') : ''}</span></div>
+    <p class="note">Matchs joués de ce croisement uniquement (${esc(eyebrow)}), paginés côté serveur.</p>
+    ${detailMatchesSectionHtml(page, 'Aucun match joué dans ce périmètre pour le moment.', mkKey)}
+  </section>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -937,7 +1141,11 @@ export function renderFollows(data, embedded = false) {
         ? { evaluable: fp.counts.evaluable, taux: fp.counts.evaluable ? Math.round((fp.counts.hits / fp.counts.evaluable) * 1000) / 10 : null }
         : evaluableStats(ms);
       const upcoming = fp?.counts ? fp.counts.up : ms.filter((m) => m.up).length;
-      const href = f.cfg ? configHref(f.cfg) : f.mk ? marketHref(f.mk) : f.lg ? leagueHref(f.lg) : f.zone ? zoneHref(f.zone) : '#/';
+      const href = f.cfg && !String(f.cfg).includes('*') && f.lg ? configLigueHref(f.cfg, f.lg)
+        : f.cfg && !String(f.cfg).includes('*') && f.mk ? configMarcheHref(f.cfg, f.mk)
+        : f.mk && f.lg ? marcheLigueHref(f.mk, f.lg)
+        : f.zone && f.mk ? zoneMarcheHref(f.zone, f.mk)
+        : f.cfg ? configHref(f.cfg) : f.mk ? marketHref(f.mk) : f.lg ? leagueHref(f.lg) : f.zone ? zoneHref(f.zone) : '#/';
       const alertState = f.mode === 'none' ? 'alertes coupées' : (minLabel[f.min] || 'int. forte+');
       const onAlertsPage = state.route?.name === 'alertes';
       return `<div class="grow-row follow-row">
@@ -984,7 +1192,12 @@ const PRIMARY_GROUPS = Object.freeze([
 const ADVANCED_GROUPS = Object.freeze(EXP_GROUPS.filter(([v]) => !PRIMARY_GROUPS.some(([pv]) => pv === v)));
 
 function explorerHref(r) {
-  // Lien direct vers la fiche de l'entité principale de la ligne.
+  // Lien direct vers la page dédiée du périmètre de la ligne : croisement
+  // (deux dimensions conservées), marge, sinon fiche de l'entité.
+  if (r.zoneMk) return zoneMarcheHref(r.zone, r.mk);
+  if (r.cfg && r.lg) return configLigueHref(r.cfg, r.lg);
+  if (r.cfg && r.mk) return configMarcheHref(r.cfg, r.mk);
+  if (r.mk && r.lg) return marcheLigueHref(r.mk, r.lg);
   if (r.zone) return zoneHref(r.zone);
   if (r.cfg) return configHref(r.cfg);
   if (r.mk) return marketHref(r.mk);
@@ -1151,6 +1364,7 @@ export function glossaryHtml() {
     ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché seulement à partir de 10 paris cotés. Ce n’est pas un gain garanti.'],
     ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi ceux cotés au moins 10 fois. C’est lui qui est mis en avant à la place du ROI global tous marchés.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non), Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur ce match.'],
+    ['Marge', 'Regroupement défini par 1 à 3 blocs connus de la signature, les autres restant libres (« * » : tous les matchs, quel que soit ce bloc). Plus large qu’une configuration, moins précis.'],
     ['Profil de buts (G1–G4)', 'Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts. G1 = moins de partout, G4 = plus de partout.'],
     ['Couverture', 'Part des matchs d’une configuration pour lesquels les six marchés sont observés ; se lit aussi marché par marché.'],
     ['Relevé (snapshot)', 'État des cotes d’un match à un passage de collecte. L’historique des relevés permet de suivre l’évolution des probabilités entre l’ouverture et la clôture (onglet Mouvements).'],

@@ -23,6 +23,12 @@ autres blocs restant libres (« * »). Plus large qu'une configuration, il
 rassemble plus de matchs mais décrit un profil moins précis. Dans
 l'interface : « Par bloc », « Config. 2 blocs », « Config. 3 blocs ».
 
+**Croisement**
+Périmètre défini par deux dimensions à la fois (configuration × ligue,
+configuration × marché, marché × ligue, zone × marché). Plus fin qu'une
+dimension seule, il contient donc moins de matchs joués évaluables et son
+taux est plus instable.
+
 **Profil de buts (G1–G4)**
 Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts.
 G1 = moins de partout, G4 = plus de partout.

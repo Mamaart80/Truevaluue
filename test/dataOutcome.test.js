@@ -141,8 +141,8 @@ test('goalMarketLabel : la direction du favori est explicite, la clé reste stab
   assert.equal(goalsProfileLabel('G2'), 'Plus de 1,5 · Moins de 2,5 · Moins de 3,5 buts');
 });
 
-import { buildExplorerRows, clearMatchesPages, loadMatchesPage } from '../site/modules/core.js';
-import { renderHome } from '../site/modules/views.js';
+import { buildExplorerRows, clearMatchesPages, loadMatchesPage, crossRow, crossMatchesParams, marginalByCode, marginalBlocks } from '../site/modules/core.js';
+import { renderHome, renderMarginalDetail, renderCrossDetail } from '../site/modules/views.js';
 
 test('renderHome : la configuration mise en avant est un échantillon exploitable (≥100 joués)', () => {
   const cfg = (code, taux, joues) => ({
@@ -286,4 +286,50 @@ test('loadMatchesPage : normalisation, paramètres propres et cache par page', a
   clearMatchesPages();
   await loadMatchesPage({ signature: 'SIG', when: 'past', limit: 20, offset: 0 }, fetcher);
   assert.equal(calls.length, 2, 'cache vidé = nouvel appel');
+});
+
+test('pages dédiées : marge et croisements retrouvent la ligne exacte de l’Explorer', () => {
+  const marge = {
+    code: '1 | Oui | * | G2', label: 'Résultat : 1 · BTTS : Oui · Mi-temps : tous · Buts : G2',
+    blocsConnus: 3, taux: 90, brier: 0.18, joues: 40, n: 44, complete: false, own: [],
+    favori_confirmations: 36, resultats_verifies: 44, six_marches: 30, couverture_marches: { '1x2': 44 },
+    recent: null, intensites: {}, roi_par_ligue: {},
+    marches: { '1x2': { n: 40, favorite: '1', taux: 90, brier: 0.18, roi_indicatif: { staked: 40, profitUnits: 4, roiPct: 10 } } },
+  };
+  const data = {
+    overview: {},
+    margesLoaded: true,
+    configurations: [{
+      code: '1 | Oui | 1 | G2', label: 'Résultat : 1 · BTTS : Oui · Mi-temps : 1 · Buts : G2',
+      taux: 80, brier: 0.2, joues: 25, n: 25, own: [],
+      marches: { btts: { n: 25, favorite: 'Oui', taux: 70, brier: 0.24, roi_indicatif: { staked: 25, profitUnits: 2, roiPct: 8 } } },
+      roi_par_ligue: { 'Ligue A': { staked: 12, profitUnits: 2.4, roiPct: 20, n: 25, taux: 80, evaluable: 25, hits: 20, brier: 0.2 } },
+      par_ligue_marche: { 'Ligue A': { btts: { n: 25, taux: 70, brier: 0.24, roi_indicatif: { staked: 25, profitUnits: 2, roiPct: 8 } } } },
+    }],
+    marges: [marge],
+    markets: [], leagues: [], zones: [], matches: [],
+    cells: [{ market: 'btts', league: 'Ligue A', n: 25, hits: 18, taux: 72, brier: 0.23, favorite: 'Oui', roi_indicatif: { staked: 25, profitUnits: -1, roiPct: -4 } }],
+  };
+
+  assert.equal(marginalByCode(data, '1 | Oui | * | G2'), marge);
+  assert.deepEqual(marginalBlocks('1 | * | * | G4'), { parts: ['1', '*', '*', 'G4'], known: 2, libres: 2 });
+
+  const margeHtml = renderMarginalDetail(data, '1 | Oui | * | G2');
+  assert.ok(margeHtml.includes('Configuration marginale'), 'eyebrow dédié, pas la fiche configuration générique');
+  assert.ok(margeHtml.includes('3 blocs connus') && margeHtml.includes('1 bloc libre'));
+  assert.ok(!margeHtml.includes('Signature partielle'), 'une marge n’est pas une signature partielle');
+
+  const cfgLg = crossRow(data, 'config-ligue', '1 | Oui | 1 | G2', 'Ligue A');
+  assert.equal(cfgLg.n, 25, 'la fiche croisée reprend le n de la cellule, pas celui de la configuration');
+  assert.equal(cfgLg.taux, 80);
+  assert.deepEqual(crossMatchesParams('config-ligue', '1 | Oui | 1 | G2', 'Ligue A'),
+    { signature: '1 | Oui | 1 | G2', league: 'Ligue A', when: 'past' });
+  assert.deepEqual(crossMatchesParams('zone-marche', 'ENGLAND', 'btts'),
+    { zone: 'ENGLAND', market: 'btts', when: 'past' });
+  assert.equal(crossRow(data, 'config-ligue', '1 | Oui | 1 | G2', 'Ligue B'), null);
+
+  const crossHtml = renderCrossDetail(data, 'config-ligue', '1 | Oui | 1 | G2', 'Ligue A');
+  assert.ok(crossHtml.includes('Config. × Ligue'));
+  assert.ok(crossHtml.includes('Ligue A'));
+  assert.ok(crossHtml.includes('Matchs du périmètre'));
 });

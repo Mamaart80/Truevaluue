@@ -136,6 +136,18 @@ try {
   check('Explorer : marges non téléchargées avant un groupe par bloc', !apiRequests.some((u) => u.includes('parts=marges')));
   await page.locator('[data-action="exp-group"][data-value="cfg3"]').click(); await page.waitForTimeout(1500);
   check('Explorer Par bloc : marges chargées à la demande puis lignes affichées', apiRequests.some((u) => u.includes('parts=marges') && u.includes('view=app')) && !ci(await text(), 'Chargement des combinaisons') && ci(await text(), 'groupe'));
+  await page.locator('#exp-list .led .r a.rm').first().click(); await page.waitForTimeout(1500);
+  const margeHash = await page.evaluate(() => window.location.hash);
+  const margeTxt = await text();
+  check('Page marge dédiée : route /marge/, blocs expliqués, jamais « Signature partielle »', margeHash.startsWith('#/marge/') && ci(margeTxt, 'Configuration marginale') && ci(margeTxt, 'blocs connus') && ci(margeTxt, 'bloc libre') && !ci(margeTxt, 'Signature partielle'));
+  await page.goBack(); await page.waitForTimeout(900);
+  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(600);
+  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  await page.locator('#exp-list .led .r a.rm').first().click(); await page.waitForTimeout(1800);
+  const crossHash = await page.evaluate(() => window.location.hash);
+  const crossTxt = await text();
+  check('Page Config. × Ligue dédiée : route propre, ligue et matchs du périmètre', crossHash.startsWith('#/config-ligue/') && ci(crossTxt, 'Config. × Ligue') && ci(crossTxt, 'Ligue A') && ci(crossTxt, 'Matchs du périmètre'));
+  await page.goBack(); await page.waitForTimeout(900);
   await page.locator('[data-action="exp-reset"]').click(); await page.waitForTimeout(400);
   // interactions du nouveau filtre : tri ROI puis reset
   await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);

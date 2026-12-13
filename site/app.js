@@ -6,11 +6,12 @@ import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
   loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, marketLabel, followTitle,
+  crossMatchesParams, crossPageKey,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
 import {
-  renderHome, renderConfigurationDetail, renderMarketDetail, renderLeagueDetail,
+  renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
@@ -30,6 +31,8 @@ const TITLES = {
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
   configuration: 'Configuration — Observatoire',
+  marge: 'Configuration marginale — Observatoire',
+  croisement: 'Croisement — Observatoire',
   marche: 'Marché — Observatoire',
   ligue: 'Ligue — Observatoire',
   match: 'Match — Observatoire',
@@ -37,9 +40,18 @@ const TITLES = {
 };
 
 // Titre propre par fiche (entité comprise quand elle est connue).
-function titleFor(name, param, data) {
+function titleFor(name, param, data, route = null) {
   const fallback = TITLES[name] || TITLES.home;
   if (!data) return fallback;
+  if (name === 'marge' && param) return `${param} — Configuration marginale`;
+  if (name === 'croisement' && route?.crossType) {
+    const { crossType, crossA, crossB } = route;
+    if (crossType === 'config-ligue') return `${crossA} × ${crossB} — Truevalue`;
+    if (crossType === 'config-marche') return `${crossA} × ${marketLabel(crossB)} — Truevalue`;
+    if (crossType === 'marche-ligue') return `${marketLabel(crossA)} × ${crossB} — Truevalue`;
+    if (crossType === 'zone-marche') return `${crossA} × ${marketLabel(crossB)} — Truevalue`;
+    return fallback;
+  }
   if (name === 'configuration' && param) return `${param} — Truevalue`;
   if (name === 'marche' && param) {
     // Nom fixe du marché (jamais la direction Plus/Moins, qui depend du favori).
@@ -71,17 +83,36 @@ function parseRoute() {
   // Les anciennes routes (configurations, marches, ligues, explorer,
   // suivis, reglages) restent acceptées comme alias des trois ecrans.
   const aliases = {
-    '': 'home', configuration: 'configuration', marche: 'marche', ligue: 'ligue',
+    '': 'home', configuration: 'configuration', marge: 'marge', marche: 'marche', ligue: 'ligue',
     match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
+    'config-ligue': 'croisement', 'config-marche': 'croisement', 'marche-ligue': 'croisement', 'zone-marche': 'croisement',
   };
   const presets = { configurations: 'cfg', marches: 'mk', ligues: 'lg' };
   // Route inconnue : page explicite, pas de repli silencieux sur l'accueil.
-  const name = aliases[head] || 'introuvable';
+  let name = aliases[head] || 'introuvable';
+  // Pages dédiées : une marge vit sous /marge/<code> (l'ancien lien
+  // /configuration/<code avec *> y est aiguillé), un croisement sous
+  // /<type>/<a>/<b> avec chaque segment décodé séparément (un `%2F` dans
+  // une ligue ne crée donc pas de faux segment).
+  const dec = (s) => { try { return decodeURIComponent(s); } catch { return String(s || ''); } };
+  let crossType = null;
+  let crossA = null;
+  let crossB = null;
+  if (name === 'croisement') {
+    crossType = head;
+    crossA = dec(rest[0] || '');
+    crossB = dec(rest.slice(1).join('/'));
+  } else if (name === 'configuration' && param && param.includes('*')) {
+    name = 'marge';
+  }
   return {
     name,
     param,
+    crossType,
+    crossA,
+    crossB,
     expGroup: presets[head] || pick(query.group, ['cfg', 'cfg3', 'cfg2', 'cfg1', 'mk', 'lg', 'zone', 'zone-mk', 'mk-lg', 'cfg-mk', 'cfg-lg']),
     expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
@@ -96,6 +127,10 @@ function applyRouteState() {
   if (r.expGroup) state.expGroup = r.expGroup;
   if (r.expSort) state.expSort = r.expSort;
   if (r.expMin) state.expMin = r.expMin;
+  // Arrivée directe sur un croisement : l'Explorer de retour montre le
+  // même groupe que la ligne cliquée.
+  const crossGroup = { 'config-ligue': 'cfg-lg', 'config-marche': 'cfg-mk', 'marche-ligue': 'mk-lg', 'zone-marche': 'zone-mk' }[r.crossType];
+  if (crossGroup) state.expGroup = crossGroup;
   // Config. × Ligue est un croisement fin : au défaut global (≥20 joués,
   // tri par taux), les cellules à 1–2 matchs passent devant et les seuils
   // élevés vident la liste. Sans choix explicite dans l'URL, on démarre à
@@ -288,6 +323,45 @@ async function ensureDetailPage(kind, param, append = false) {
   renderPage(true);
 }
 
+// Matchs paginés d'un croisement : mêmes filtres serveur que le périmètre
+// de la ligne (signature/marché/ligue/zone combinés), côté joués.
+async function ensureCrossPage(type, a, b, append = false) {
+  if (!type || !a || !b) return;
+  const key = crossPageKey(type, a, b);
+  const current = state.detailPage;
+  if (!append && current?.key === key && !current.error) return;
+  const offset = append && current?.key === key ? current.matchs.length : 0;
+  const inflightKey = `${key}|${offset}`;
+  if (detailPageInflight === inflightKey) return;
+  detailPageInflight = inflightKey;
+  if (!append) state.detailPage = { key, matchs: [], total: 0, counts: null, leagues: [], loading: true };
+  try {
+    const page = await loadMatchesPage({
+      ...crossMatchesParams(type, a, b),
+      tri: 'date-desc',
+      limit: 20,
+      offset,
+    });
+    const base = state.detailPage?.key === key ? state.detailPage.matchs : [];
+    const seen = new Set(base.map((m) => `${m.id}|${m.day}`));
+    state.detailPage = {
+      key,
+      matchs: [...base, ...page.matchs.filter((m) => !seen.has(`${m.id}|${m.day}`))],
+      total: page.total,
+      counts: page.counts,
+      leagues: page.leagues,
+      loading: false,
+    };
+  } catch {
+    if (state.detailPage?.key === key) {
+      state.detailPage = { ...state.detailPage, loading: false, error: true };
+    }
+  } finally {
+    if (detailPageInflight === inflightKey) detailPageInflight = null;
+  }
+  renderPage(true);
+}
+
 async function ensureConfigMovements(code) {
   if (!code || state.configMovements?.code === code) return;
   state.configMovements = { code, items: [], total: 0, loading: true };
@@ -376,10 +450,11 @@ function renderPage(preserveScroll = false) {
     const data = state.data;
     // Marges hors démarrage : uniquement les écrans qui les lisent.
     if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
-    if (name === 'configuration' && String(param || '').includes('*')) ensureMarges();
+    if (name === 'marge') ensureMarges();
     if (state.follows.some((f) => f.cfg && String(f.cfg).includes('*'))) ensureMarges();
-    if (name === 'configuration' && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
-    if (name === 'configuration' && state.detailTab === 'mouvements') ensureConfigMovements(param);
+    if ((name === 'configuration' || name === 'marge') && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
+    if ((name === 'configuration' || name === 'marge') && state.detailTab === 'mouvements') ensureConfigMovements(param);
+    if (name === 'croisement') ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB);
     if (name === 'marche' && state.detailTab === 'matchs') ensureDetailPage('market', param);
     if (name === 'ligue') ensureDetailPage('league', param);
     if (name === 'zone') ensureDetailPage('zone', param);
@@ -387,6 +462,8 @@ function renderPage(preserveScroll = false) {
     if (name === 'match' && param) ensureMatchMovements(param);
     switch (name) {
       case 'configuration': html = renderConfigurationDetail(data, param); break;
+      case 'marge': html = renderMarginalDetail(data, param); break;
+      case 'croisement': html = renderCrossDetail(data, state.route.crossType, state.route.crossA, state.route.crossB); break;
       case 'marche': html = renderMarketDetail(data, param); break;
       case 'ligue': html = renderLeagueDetail(data, param); break;
       case 'zone': html = renderZoneDetail(data, param); break;
@@ -421,7 +498,7 @@ function renderPage(preserveScroll = false) {
   }
   app.innerHTML = translateHtml(html);
   renderNav();
-  document.title = translateHtml(titleFor(name, param, state.data));
+  document.title = translateHtml(titleFor(name, param, state.data, state.route));
   const routeKey = `${name}:${param || ''}`;
   if (!preserveScroll) {
     window.scrollTo(0, 0);
@@ -800,11 +877,22 @@ document.addEventListener('click', async (e) => {
   if (action === 'match-when') { state.matchWhen = value; state.matchMore = false; return renderPage(true); }
   if (action === 'match-league') { state.matchLeague = value; state.matchMore = false; return renderPage(true); }
   if (action === 'match-more') {
+    if (state.route.name === 'croisement') {
+      ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB, true);
+      return;
+    }
     const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : state.route.name === 'marche' ? 'market' : 'cfg';
     ensureDetailPage(kind, state.route.param, true);
     return;
   }
   if (action === 'detail-retry') {
+    if (state.route.name === 'croisement') {
+      if (state.detailPage?.error && state.detailPage.matchs?.length) {
+        return ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB, true);
+      }
+      state.detailPage = null;
+      return ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB);
+    }
     const kind = state.route.name === 'ligue' ? 'league' : state.route.name === 'zone' ? 'zone' : state.route.name === 'marche' ? 'market' : 'cfg';
     // Échec sur « Afficher plus » : conserver les matchs déjà affichés et
     // retenter l'append ; échec sur la première page : repartir de zéro.
@@ -1096,7 +1184,7 @@ async function initTelegram() {
       telegramBackButton = tg.BackButton;
       tg.BackButton.onClick?.(() => {
         const sectionFallback = state.navSection === 'explorer' ? '#/explorer' : '#/';
-        const fallbacks = { configuration: sectionFallback, match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
+        const fallbacks = { configuration: sectionFallback, marge: '#/explorer', croisement: '#/explorer', match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
         const prev = state._prevHash;
         backInProgress = true;
         window.location.hash = prev && prev !== window.location.hash ? prev : (fallbacks[state.route.name] || '#/');

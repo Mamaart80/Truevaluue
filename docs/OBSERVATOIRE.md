@@ -88,6 +88,28 @@ joués évaluables. Sans choix explicite dans l'URL, l'écran démarre donc à
 **≥ 5 joués**, trié par volume, avec des paliers dédiés (`Tous`, `≥ 5`,
 `≥ 10`, `≥ 20`). Un `?min=` ou `?sort=` explicite reste respecté.
 
+### Pages dédiées des marges et des croisements
+
+Chaque périmètre exploré dans l'Explorer a sa propre page, pour que le
+contexte de la ligne cliquée ne se perde pas dans la fiche de l'entité
+principale :
+
+- **Marge** : `#/marge/<code>` — bandeau « Configuration marginale »,
+  nombre de blocs connus et libres, explication des « * » (regroupement
+  volontaire, pas une signature partielle), mêmes onglets Marchés / Ligues /
+  Matchs / Mouvements. Les anciens liens `#/configuration/<code avec *>`
+  sont aiguillés vers cette page.
+- **Config. × Ligue** : `#/config-ligue/<configuration>/<ligue>`
+- **Config. × Marché** : `#/config-marche/<configuration>/<marché>`
+- **Marché × Ligue** : `#/marche-ligue/<marché>/<ligue>`
+- **Zone × Marché** : `#/zone-marche/<zone>/<marché>`
+
+Ces fiches affichent les chiffres de la cellule (même ligne que celle
+cliquée dans l'Explorer), les liens vers les périmètres parents, le suivi
+du périmètre croisé, et les matchs joués du périmètre paginés côté serveur
+(mêmes filtres que les suivis combinés). Aucun calcul ni aucune réponse
+API ne change : seules les routes clientes sont nouvelles.
+
 ## Variables d'environnement
 
 ```env

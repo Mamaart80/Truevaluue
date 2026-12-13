@@ -909,3 +909,53 @@ export function buildExplorerRows(data, group = 'cfg') {
     };
   });
 }
+
+/* ---------- Pages dédiées : marges et croisements ----------
+ * Les lignes Explorer ont des pages propres (routes /marge/... et
+ * /config-ligue|config-marche|marche-ligue|zone-marche/...) : ces helpers
+ * retrouvent la ligne exacte affichée dans l'Explorer, pour que la fiche
+ * dédiée montre les mêmes chiffres que la ligne cliquée — jamais ceux de
+ * l'entité principale seule.
+ */
+
+export const CROSS_TYPES = Object.freeze({
+  'config-ligue': 'cfg-lg',
+  'config-marche': 'cfg-mk',
+  'marche-ligue': 'mk-lg',
+  'zone-marche': 'zone-mk',
+});
+
+export function marginalByCode(data, code) {
+  return (data?.marges || []).find((m) => m.code === code) || null;
+}
+
+// « 1 | * | 1 | G4 » → 3 blocs connus, 1 bloc libre. Le `*` d'une marge
+// est un choix de regroupement (tous les matchs, quel que soit ce bloc),
+// pas un bloc non observé (`?`) : d'où un vocabulaire dédié.
+export function marginalBlocks(code) {
+  const parts = String(code || '').split('|').map((part) => part.trim());
+  const libres = parts.filter((part) => part === '*').length;
+  return { parts, known: parts.length - libres, libres };
+}
+
+export function crossRow(data, type, a, b) {
+  const group = CROSS_TYPES[type];
+  if (!group || !data) return null;
+  const rows = buildExplorerRows(data, group);
+  if (type === 'config-ligue') return rows.find((r) => r.cfg === a && r.lg === b) || null;
+  if (type === 'config-marche') return rows.find((r) => r.cfg === a && r.mk === b) || null;
+  if (type === 'marche-ligue') return rows.find((r) => r.mk === a && r.lg === b) || null;
+  return rows.find((r) => r.zone === a && r.mk === b) || null;
+}
+
+export const crossPageKey = (type, a, b) => `cross:${type}:${a}|${b}`;
+
+// Paramètres /matches (serveur) du périmètre croisé : mêmes filtres que
+// les suivis combinés, côté « joués » pour rester aligné sur le `n` de la ligne.
+export function crossMatchesParams(type, a, b) {
+  if (type === 'config-ligue') return { signature: a, league: b, when: 'past' };
+  if (type === 'config-marche') return { signature: a, market: b, when: 'past' };
+  if (type === 'marche-ligue') return { market: a, league: b, when: 'past' };
+  if (type === 'zone-marche') return { zone: a, market: b, when: 'past' };
+  return {};
+}
