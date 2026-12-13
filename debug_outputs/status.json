@@ -2,8 +2,8 @@
   "current_subject": "Textes mal traduits : restes de francais visibles en en/es/ru sur la plupart des ecrans",
   "diagnosis": "debug_outputs/DIAGNOSIS.md (section Textes mal traduits)",
   "patch_plan": "debug_outputs/PATCH_PLAN.md (section traduction complete en/es/ru)",
-  "status": "implemented-locally-awaiting-commit-deploy-approval",
-  "approval": "Utilisateur : corrige entierement et verifier lang par lang (2026-12-13). Dictionnaires en/es/ru completes, captures navigateur par langue propres ; commit/push/deploiement en attente d'une demande separee.",
+  "status": "deployed-verified",
+  "approval": "Utilisateur : corrige entierement et verifier lang par lang (2026-12-13), puis commit/push/deploiement autorises. Code commit 9243e88 pousse sur origin/main ; Worker deploye et verifie en prod.",
   "likely_cause_category": "Traduction progressive jamais achevee : les dictionnaires en/es/ru (~170 cles) ne couvrent pas les chaines ajoutees par les lots recents ; sans entree, le texte reste en francais.",
   "evidence": [
     "Inventaire statique initial : ~296 segments FR absents des dictionnaires ; captures navigateurs en/es/ru : centaines de lignes mixtes (fragments traduits, restes francais).",
@@ -18,9 +18,8 @@
     "build/lint/test/verify:ui ; commit/push/deploy sur demande separee."
   ],
   "not_done": [
-    "Aucun commit/push/deploiement",
     "Meta description HTML (SEO, head) : reste en francais, non visible dans l'app",
-    "Attributs title= des blocs de signature : passes par t() sur les titres de blocs, les valeurs Oui/Non sont traduites par fragments dans le texte rendu"
+    "Verification de bout en bout par un utilisateur reel dans sa langue dans la Mini App Telegram"
   ],
   "previous_fix": {
     "subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
@@ -44,5 +43,13 @@
     "captures_par_langue": "Script local (serveur en memoire, 36 observations) : 22 ecrans x fr/en/es/ru, comparaison lignes identiques au FR et lignes suspectes : en=1 suspecte (FRANCAIS), es/ru = faux positifs guillemets uniquement.",
     "tests": "190/190 dont test/i18n.test.js",
     "build_lint_verify": "build OK, lint OK, verify:ui OK (fr)"
+  },
+  "deployment": {
+    "code_commit": "9243e88",
+    "origin": "origin/main",
+    "worker_version": "9b216c0a-27ba-4ad6-ae76-154ed514e66a",
+    "date": "2026-12-13",
+    "url": "https://truevalue.ratdepromo80.workers.dev",
+    "proof": "health 200 ; navigateur prod par langue (en/es/ru) : Explorer Marche x Ligue et fiche croisee sans reste francais detecte, aucune erreur JS."
   }
 }
