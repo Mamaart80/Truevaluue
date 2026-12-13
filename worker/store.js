@@ -91,6 +91,35 @@ export class SupabaseBlobStore {
     return this.loaded;
   }
 
+  // Relecture des petits fichiers cœur (meta + réglages/abonnements) :
+  // les isolats chauds gardent leur copie en mémoire indéfiniment — sans
+  // relecture, un changement externe (autre isolat, webhook d'un pair,
+  // seed manuel) reste invisible ici et peut même être écrasé au flush
+  // suivant. Les fichiers modifiés localement (dirty) ne sont jamais
+  // touchés : leurs changements partiront au prochain flush.
+  async refreshCore() {
+    if (!this.enabled) return { refreshed: [] };
+    const keys = ['lab-meta.json', 'store-meta.json'];
+    const encoded = keys.map((k) => encodeURIComponent(k)).join(',');
+    const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=key,raw&key=in.(${encoded})`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) throw new Error(`Supabase refreshCore: HTTP ${res.status}`);
+    const refreshed = [];
+    for (const row of (await res.json()) || []) {
+      if (!keys.includes(row.key) || typeof row.raw !== 'string') continue;
+      if (this.dirty.has(row.key)) continue;
+      try { JSON.parse(row.raw); } catch { continue; }
+      if (this.texts.get(row.key) === row.raw) continue;
+      this.texts.set(row.key, row.raw);
+      this.parsed.delete(row.key);
+      this.synced.set(row.key, digestOf(row.raw));
+      refreshed.push(row.key);
+    }
+    return { refreshed };
+  }
+
   // Charge les textes des fichiers-jours manquants (une requete par lot de
   // 50 cles). Aucun parsing ici : getJson parse a la demande, par jour.
   async loadDays(days) {
@@ -213,6 +242,7 @@ export class MemoryBlobStore {
   }
 
   async load() { return { loaded: [...this.texts.keys()] }; }
+  async refreshCore() { return { refreshed: [] }; }
   async loadDays(days) {
     return { loaded: (days || []).map((d) => dayKeyOf(d)).filter((k) => this.texts.has(k)) };
   }

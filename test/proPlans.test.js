@@ -10,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { cfgFromEnv, buildProPlans as workerBuildProPlans, createWorkerApp } from '../worker/index.js';
-import { MemoryBlobStore } from '../worker/store.js';
+import { MemoryBlobStore, SupabaseBlobStore } from '../worker/store.js';
 import { createApp } from '../server.js';
 import { CalibrationStore } from '../src/calibration.js';
 import { TelegramAlerts } from '../src/telegramAlerts.js';
@@ -318,6 +318,74 @@ test('worker F3 : dernier charge_id pré-listing traité, pas d\'éviction aprè
 test('worker : paiements éteints => données ouvertes aux invités (comportement historique)', async () => {
   const { app } = makeWorker({ env: { PAYMENTS_ENABLED: '0' } });
   assert.equal((await wCall(app, '/api/observatoire/overview')).status, 200);
+});
+
+test('refreshCore : recharge les fichiers cœur modifiés à distance, jamais les dirty locaux', async () => {
+  const rows = {
+    'lab-meta.json': JSON.stringify({ collectedAt: new Date().toISOString(), workerTick: 0 }),
+    'store-meta.json': JSON.stringify({ settings: {}, subscriptions: { 42: { status: 'active', plan: 'annual', expires_at: inDays(30) } }, source_heartbeats: {} }),
+    'lab-observations.json': JSON.stringify([]),
+  };
+  const fetchRows = async (url) => {
+    const m = String(url).match(/key=in\.\(([^)]*)\)/);
+    const keys = m ? m[1].split(',').map((k) => decodeURIComponent(k)) : [];
+    return { ok: true, status: 200, json: async () => keys.filter((k) => rows[k] !== undefined).map((k) => ({ key: k, raw: rows[k] })) };
+  };
+  const store = new SupabaseBlobStore({ SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'eyJtest' }, fetchRows);
+  await store.load();
+  assert.equal(store.getJson('store-meta.json').subscriptions['42'].status, 'active');
+
+  // Changement externe (autre isolat / seed manuel) : refreshCore l'importe.
+  rows['store-meta.json'] = JSON.stringify({ settings: {}, subscriptions: { 42: { status: 'inactive', plan: 'annual', expires_at: inDays(30) } }, source_heartbeats: {} });
+  const res1 = await store.refreshCore();
+  assert.deepEqual(res1.refreshed, ['store-meta.json']);
+  assert.equal(store.getJson('store-meta.json').subscriptions['42'].status, 'inactive', 'copie mémoire rechargée (parse invalidé)');
+
+  // Dirty local : refreshCore ne doit pas l'écraser.
+  store.setJson('store-meta.json', { settings: { x: 1 }, subscriptions: {}, source_heartbeats: {} });
+  rows['store-meta.json'] = JSON.stringify({ settings: {}, subscriptions: { 42: { status: 'active' } }, source_heartbeats: {} });
+  const res2 = await store.refreshCore();
+  assert.deepEqual(res2.refreshed, []);
+  assert.equal(store.getJson('store-meta.json').settings.x, 1, 'dirty local conservé');
+});
+
+test('worker : un changement externe d\'abonnement est vu à la requête suivante (refresh par requête)', async () => {
+  const rows = {
+    'lab-meta.json': JSON.stringify({ collectedAt: new Date().toISOString(), collectedDays: [dayStr(-1)], workerTick: 0 }),
+    'store-meta.json': JSON.stringify({
+      settings: {}, source_heartbeats: {},
+      subscriptions: { 42: { telegram_user_id: '42', status: 'active', plan: 'owner', expires_at: inDays(365), charge_id: 'seed' } },
+    }),
+    'lab-observations.json': JSON.stringify([wObs(0, true), wObs(1, false)]),
+  };
+  const fetchRows = async (url) => {
+    const m = String(url).match(/key=in\.\(([^)]*)\)/);
+    const keys = m ? m[1].split(',').map((k) => decodeURIComponent(k)) : [];
+    return { ok: true, status: 200, json: async () => keys.filter((k) => rows[k] !== undefined).map((k) => ({ key: k, raw: rows[k] })) };
+  };
+  const store = new SupabaseBlobStore({ SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'eyJtest' }, fetchRows);
+  const app = createWorkerApp({
+    env: { ...W_ENV, PAYMENTS_ENABLED: '1' },
+    store,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: 'https://t.me/invoice/test' }) }),
+    createFlashscoreClientImpl: () => ({
+      enabled: true,
+      status: () => ({ nom: 'flashscore', active: true, blocked: false }),
+      blocked: () => false,
+      collectDaily: async () => { throw new Error('collecte interdite en test'); },
+      collectResults: async () => { throw new Error('collecte interdite en test'); },
+    }),
+  });
+
+  assert.equal((await wCall(app, '/api/observatoire/overview', { token: userToken(42) })).status, 200, 'abonné seedé lu');
+
+  // Révocation externe (comme le seed/désactivation manuel en Supabase).
+  rows['store-meta.json'] = JSON.stringify({
+    settings: {}, source_heartbeats: {},
+    subscriptions: { 42: { telegram_user_id: '42', status: 'inactive', plan: 'owner', expires_at: inDays(365), charge_id: 'seed' } },
+  });
+  const after = await wCall(app, '/api/observatoire/overview', { token: userToken(42) });
+  assert.equal(after.status, 403, 'révocation externe visible dès la requête suivante, sans rechargement d\'isolat');
 });
 
 /* ---------------- Express (server.js) ---------------- */

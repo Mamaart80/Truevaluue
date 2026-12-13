@@ -250,6 +250,30 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     return loadPromise;
   }
 
+  // Relecture fraîche des fichiers cœur avant les décisions qui lisent le
+  // magasin (auth/abonnements, alertes, collecte) : la copie mémoire d'un
+  // isolat chaud peut être périmée par rapport aux écritures des autres
+  // isolats ou d'un seed externe (abonnement accordé/révoqué invisible,
+  // puis écrasé au flush). Dédupliquée pendant son vol ; échec = on garde
+  // la copie mémoire plutôt que de casser la requête.
+  let coreRefreshPromise = null;
+  async function refreshCoreIfStale() {
+    if (coreRefreshPromise) return coreRefreshPromise;
+    coreRefreshPromise = (async () => {
+      try {
+        const result = await blobStore.refreshCore();
+        if (result?.refreshed?.includes('lab-meta.json')) {
+          labStore.meta = blobStore.getJson('lab-meta.json', labStore.meta);
+        }
+      } catch (err) {
+        console.error('[worker] refreshCore impossible:', err?.message || err);
+      } finally {
+        coreRefreshPromise = null;
+      }
+    })();
+    return coreRefreshPromise;
+  }
+
   async function ensureObservationsLoaded() {
     await ensureLoaded();
     if (obsLoaded) return;
@@ -1347,7 +1371,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       return errRes(503, 'Stockage temporairement indisponible.');
     }
 
-    // Auth après chargement : rôle/isPro/abonnements lisent le magasin.
+    // Relecture fraîche du magasin puis auth : rôle/isPro/abonnements
+    // lisent la copie en mémoire de l'isolat, potentiellement périmée.
+    await refreshCoreIfStale();
     const auth = authFrom(request);
 
     // --- Santé ---
@@ -1718,6 +1744,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       console.error('[worker] hydratation cron impossible:', err?.message || err);
       return { error: err?.message || String(err) };
     }
+    // Même relecture avant le tick : une copie mémoire périmée ne doit
+    // ni piloter la collecte ni être réécrite au flush de fin de tick.
+    await refreshCoreIfStale();
     try {
       const result = await handleCollectTickInternal(ctx);
       console.log('[worker] tick terminé:', JSON.stringify({ kind: result.tick?.kind, date: result.tick?.date, alertes: result.alertes?.envoyees, stockage: result.stockage?.saved }));
