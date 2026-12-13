@@ -233,6 +233,12 @@ try {
     check('Profil : suivi combiné visible (marché + ligue)', ci(profil, 'BTTS'));
     check('Bulle de suivi : uniquement sur la cloche, jamais sur le profil', (await page.locator('#profile-badge').count()) === 0 && (await page.locator('#alerts-badge:visible').count()) === 1 && (await page.locator('#alerts-badge').innerText()) !== '');
     check('Profil : aucun bouton d’alerte par suivi', (await page.locator('[data-action="follow-edit"][data-k]').count()) === 0 && !ci(profil, 'Alertes Telegram') && !ci(profil, 'alertes coupées') && !ci(profil, 'int. forte+'));
+    check('Profil public : aucun panneau admin visible', !ci(profil, 'Administration — collecte') && !ci(profil, 'Code administrateur') && (await page.locator('#admin-passcode').count()) === 0);
+    await page.evaluate(() => { window.location.hash = '#/espace?admin=1'; });
+    await page.waitForTimeout(800);
+    check('Accès admin non lié (#/espace?admin=1) : panneau présent pour le propriétaire', ci(await text(), 'Administration — collecte') && (await page.locator('#admin-passcode').count()) === 1);
+    await page.evaluate(() => { window.location.hash = '#/espace'; });
+    await page.waitForTimeout(500);
   }
 
   await page.goto(`${base}/#/matchs`, { waitUntil: 'networkidle' });

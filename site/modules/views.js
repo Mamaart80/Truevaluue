@@ -1485,10 +1485,10 @@ export function renderSettings(embedded = false) {
       <a class="link-row" href="/terms">CGU <span aria-hidden="true">›</span></a>
     </div>
     </div></section>
-  <details class="panel admin-disclosure" ${state.adminInfo?.isAdmin || state.adminOpen ? 'open' : ''}>
+  ${state.route?.adminMode ? `<details class="panel admin-disclosure" ${state.adminInfo?.isAdmin || state.adminOpen ? 'open' : ''}>
     <summary data-action="admin-disclosure-toggle">Administration — collecte</summary>
     ${adminPanelHtml()}
-  </details>
+  </details>` : ''}
   <section class="panel panel-danger">
     <h2>Mes données</h2>
     <p class="muted">Supprime sur cet appareil : vos suivis et votre thème (retour au mode automatique). Votre langue est conservée.</p>

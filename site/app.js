@@ -114,6 +114,10 @@ function parseRoute() {
     crossA,
     crossB,
     expGroup: presets[head] || pick(query.group, ['cfg', 'cfg3', 'cfg2', 'cfg1', 'mk', 'lg', 'zone', 'zone-mk', 'mk-lg', 'cfg-mk', 'cfg-lg']),
+    // Panneau admin : jamais lié depuis l'interface publique. Il n'existe
+    // que sur l'URL non publiée #/espace?admin=1 (toujours protégé par le
+    // code administrateur côté serveur).
+    adminMode: query.admin === '1',
     expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
@@ -527,7 +531,7 @@ function renderPage(preserveScroll = false) {
   if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
   if ((name === 'home' || name === 'explorer') && !state.proInfo && !state._proLoading) loadProInfo();
   if (name === 'espace' || name === 'alertes') ensureFollowPages();
-  if (name === 'espace') ensureAdmin();
+  if (name === 'espace' && state.route.adminMode) ensureAdmin();
 }
 
 function setRefreshBusy(busy) {
