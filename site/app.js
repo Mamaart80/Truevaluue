@@ -456,17 +456,18 @@ function renderPage(preserveScroll = false) {
   else {
     const data = state.data;
     // Marges hors démarrage : uniquement les écrans qui les lisent.
-    if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
+    const proLocked = Boolean(state.proInfo?.paymentsEnabled && !state.proInfo.isPro);
+    if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup) && !proLocked) ensureMarges();
     if (name === 'marge') ensureMarges();
     if (state.follows.some((f) => f.cfg && String(f.cfg).includes('*'))) ensureMarges();
     if ((name === 'configuration' || name === 'marge') && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
-    if ((name === 'configuration' || name === 'marge') && state.detailTab === 'mouvements') ensureConfigMovements(param);
-    if (name === 'croisement') ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB);
+    if ((name === 'configuration' || name === 'marge') && state.detailTab === 'mouvements' && !proLocked) ensureConfigMovements(param);
+    if (name === 'croisement' && !proLocked) ensureCrossPage(state.route.crossType, state.route.crossA, state.route.crossB);
     if (name === 'marche' && state.detailTab === 'matchs') ensureDetailPage('market', param);
     if (name === 'ligue') ensureDetailPage('league', param);
     if (name === 'zone') ensureDetailPage('zone', param);
     if (name === 'match' && param && !data.matches.find((x) => x.id === param)) ensureMatchDetail(param);
-    if (name === 'match' && param) ensureMatchMovements(param);
+    if (name === 'match' && param && !proLocked) ensureMatchMovements(param);
     switch (name) {
       case 'configuration': html = renderConfigurationDetail(data, param); break;
       case 'marge': html = renderMarginalDetail(data, param); break;
@@ -854,7 +855,18 @@ document.addEventListener('click', async (e) => {
       if (!body?.invoice_url) throw new Error('Facture indisponible.');
       const tgWa = window.Telegram?.WebApp;
       if (tgWa?.openInvoice) tgWa.openInvoice(body.invoice_url, (status) => {
-        if (status === 'paid') { toast('Paiement reçu. Activez Pro après actualisation du statut.'); loadProInfo(); }
+        if (status === 'paid') {
+          toast('Paiement reçu. Activez Pro après actualisation du statut.');
+          // Le webhook peut arriver après le callback : re-sonder le
+          // statut quelques fois plutôt qu'un seul rechargement en course.
+          (async () => {
+            for (const waitMs of [0, 1500, 3000, 5000]) {
+              if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+              await loadProInfo();
+              if (state.proInfo?.isPro) break;
+            }
+          })();
+        }
       });
       else window.location.href = body.invoice_url;
       toast('Ouverture du paiement Telegram Stars…', 'info');

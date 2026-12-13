@@ -192,7 +192,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   const doFetch = fetchImpl ?? ((...args) => fetch(...args));
   const blobStore = store || new SupabaseBlobStore(env, doFetch);
   const settings = new MiniSettings(blobStore);
-  const alerts = new TelegramAlerts({ cfg, calibration: settings });
+  const alerts = new TelegramAlerts({ cfg, calibration: settings, isProUser: (uid) => Boolean(settings.getSubscription(uid)?.active) });
   const startedAt = Date.now();
   const labOptions = optionsWith({
     marginMethod: cfg.labMarginMethod,
@@ -399,7 +399,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       authenticated: true,
       role: claims.role || 'user',
       isAdmin: claims.role === 'admin',
-      isPro: cfg.paymentsEnabled ? Boolean(sub?.active) : Boolean(claims.isPro),
+      isPro: claims.proPreviewOff === true
+        ? false
+        : claims.role === 'admin' || (cfg.paymentsEnabled ? Boolean(sub?.active) : Boolean(claims.isPro)),
       proPreviewOff: claims.proPreviewOff === true,
       telegramUserId: claims.telegramUserId || null,
       username: claims.username || null,
@@ -1400,7 +1402,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (method === 'GET' && routePath === '/api/lab/v2/performance') return edgeCachedJson(ctx, routePath, q, () => handlePerformance(q));
     if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth));
     if (method === 'GET' && routePath === '/api/lab/v2/patterns') return edgeCachedJson(ctx, routePath, q, () => handlePatterns());
-    if (method === 'GET' && routePath === '/api/lab/v2/movements') return edgeCachedJson(ctx, routePath, q, () => handleMovements(q));
+    if (method === 'GET' && routePath === '/api/lab/v2/movements') {
+      if (cfg.paymentsEnabled && !auth.isPro) return jsonRes({ ok: false, error: 'Mouvements réservés aux abonnés Pro.', proRequired: true }, 403);
+      return edgeCachedJson(ctx, routePath, q, () => handleMovements(q));
+    }
     if (method === 'GET' && routePath === '/api/lab/v2/convergences') return edgeCachedJson(ctx, routePath, q, () => handleConvergences());
     if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return edgeCachedJson(ctx, routePath, q, () => handleContradictions());
     if (method === 'GET' && routePath === '/api/lab/v2/compare') return edgeCachedJson(ctx, routePath, q, () => handleCompare(q));
@@ -1448,7 +1453,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         authenticated: auth.authenticated,
         role: auth.role,
         is_admin: auth.isAdmin,
-        is_pro: paymentsEnabled ? auth.isPro : true,
+        is_pro: auth.proPreviewOff ? false : (paymentsEnabled ? auth.isPro : true),
         payments_enabled: paymentsEnabled,
         telegram_user_id: auth.telegramUserId,
         username: auth.username,
@@ -1516,7 +1521,6 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (method === 'POST' && routePath === '/api/auth/admin/pro-preview') {
       const denied = requireAdmin(auth);
       if (denied) return denied;
-      if (!cfg.paymentsEnabled) return errRes(410, 'Le paiement est actuellement désactivé.');
       const enabled = body?.enabled !== false;
       const token = signSessionToken({ role: 'admin', isPro: enabled, proPreviewOff: !enabled });
       return jsonRes({ ok: true, token, is_pro: enabled, is_admin: true });
@@ -1535,7 +1539,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: 'Truevalue Pro · 30 jours',
-            description: 'Accès complet à l’Observatoire, seuils ajustables et signatures sans limite.',
+            description: 'Accès complet : prochains matchs sans limite, alertes Telegram sur vos suivis, croisements avancés et mouvements de cotes.',
             payload: invoicePayload,
             currency: 'XTR',
             prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
@@ -1581,14 +1585,23 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         const userId = parsedPayload.telegramUserId || update.message?.from?.id;
         const minStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
         if (userId && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= minStars) {
-          const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
-          settings.upsertSubscription({
-            telegramUserId: String(userId),
-            status: 'active',
-            plan: parsedPayload.plan || 'pro_monthly',
-            expiresAt,
-            chargeId: sp.telegram_payment_charge_id || null,
-          });
+          const chargeId = sp.telegram_payment_charge_id || null;
+          const existingSub = settings.getSubscription(String(userId));
+          // Idempotence (même charge_id rejoué = aucun effet) et
+          // renouvellement cumulatif sur l'expiration courante si active.
+          if (!chargeId || existingSub?.charge_id !== chargeId) {
+            const nowMs = Date.now();
+            const prevExpiry = existingSub?.active ? Date.parse(existingSub.expires_at || '') : NaN;
+            const baseMs = Number.isFinite(prevExpiry) && prevExpiry > nowMs ? prevExpiry : nowMs;
+            const expiresAt = new Date(baseMs + 30 * 86_400_000).toISOString();
+            settings.upsertSubscription({
+              telegramUserId: String(userId),
+              status: 'active',
+              plan: parsedPayload.plan || 'pro_monthly',
+              expiresAt,
+              chargeId,
+            });
+          }
         }
       }
       await flushState(ctx);
