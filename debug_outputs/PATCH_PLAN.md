@@ -1,99 +1,207 @@
-# Plan de correctif — ROI aux endroits où il manque en prod (2026-12-13)
+# Plan de correctif — recréer les croisements Explorer absents (2026-12-13)
 
-Diagnostic : `debug_outputs/DIAGNOSIS.md`. Périmètre : **client uniquement**
-(`site/modules/core.js`, `site/modules/views.js`). Aucun changement serveur /
-Worker / payload : les données nécessaires (`roi_par_ligue.staked/profitUnits/
-roiPct`, cellules performance) sont déjà servies en prod. Le seuil « ROI
-affiché seulement à partir de 10 paris cotés » (`GLOSSARY.md`) est conservé
-partout. **Aucune implémentation avant approbation explicite.**
+> Statut (2026-12-13) : plan approuvé puis implémenté localement, avec les
+> adaptations du deuxième volet (données à la demande, cfg-lg ≥5 + volume).
+> `build`, `lint`, 177 tests, `verify:ui` et contrôle navigateur passent.
+> Commit/push/déploiement en attente d'une demande explicite.
 
-## Correctif proposé (le plus petit)
+Diagnostic : `debug_outputs/DIAGNOSIS.md`. Périmètre : affichage Explorer
+uniquement. **Aucune implémentation avant approbation explicite.**
 
-### 1. ROI configuration×ligue : repli sur le ROI du périmètre déjà servi
+## Correctif proposé (le plus petit qui recrée la présence d'avant)
 
-Nouveau helper dans `site/modules/core.js` (même masque `roiFrom` existant) :
+### 1. « Combinaisons avancées » ouverte par défaut
 
-- `bestMarketRoi(c.par_ligue_marche?.[lg])` reste prioritaire quand un marché
-  du périmètre est coté ≥ 10 fois (rendu « Meilleur marché : … » inchangé).
-- Sinon, repli sur `roiFrom(c.roi_par_ligue?.[lg])` quand son `staked ≥ 10` :
-  ROI du périmètre configuration×ligue (tous marchés), rendu en `ROI x %`
-  simple et honnêtement distingué du « Meilleur marché » (pas de libellé
-  « meilleur marché » dans ce cas).
+`site/modules/views.js`, `explorerControlsHtml` : le `<details
+class="exp-advanced">` ne reçoit `open` que si le groupe courant est un
+croisement. Le passer en **`open` inconditionnel** : les 7 boutons de
+croisement (Config. 3/2 blocs, Par bloc, Zone × Marché, Marché × Ligue,
+Config. × Marché, Config. × Ligue) sont visibles dès l'arrivée sur Explorer,
+comme avant la refonte v5 (`480cf39`), en gardant le libellé de section et
+l'organisation primaire/avancée. Le panneau Explorer reste repliable
+globalement (`exp-toggle`), donc aucun coût d'écran permanent imposé.
 
-Sites touchés (3 lignes chacun environ) :
+### 2. Arrivée sur Config. × Ligue : ne pas retomber sur le filtre ≥20 par défaut
 
-- `views.js` `configLeaguesHtml` (fiche configuration → onglet Ligues) :
-  `bestRoi: bestMarketRoi(...)` → helper ci-dessus.
-- `core.js` `buildExplorerRows` groupe `cfg-lg` : `roi`/`roiLabel` via le
-  helper (repli ⇒ `roiLabel = null`, le rendu affiche alors `ROI x %` au lieu
-  de « ROI — »).
-- `core.js` `followBestRoi` branche `cfg+lg` : même helper (corrige les
-  suivis marge+ligue, structurellement privés de ROI).
+Le handler `exp-group` (`site/app.js:745`) et `applyRouteState`
+(`site/app.js:94-105`) laissent `expMin` hérité (`'20'` par défaut ou valeur
+restaurée des préférences). Or cfg-lg compte au plus 11 joués par cellule
+avec les données actuelles : le groupe serait de nouveau vide à l'arrivée.
 
-Effet mesuré sur payload prod : lignes ligue avec ROI affichable —
-complètes 1/429 → **200/429**, marges 0/3618 → **2309/3618** (le reste reste
-« ROI — » au titre du seuil < 10 cotés, conforme au glossaire).
+Comportement proposé, borné à cfg-lg :
 
-### 2. Explorer « Zone × Marché » : calculer le ROI au lieu de `null`
+- Action `exp-group` vers `cfg-lg` alors que `expMin !== '0'` (et qu'aucun
+  `min` n'est en cours de choix) : passer `expMin` à `'0'` (« Tous ») et
+  synchroniser l'URL (`syncHashQuery({ group: 'cfg-lg', min: '0' })`),
+  comme le fait déjà `exp-min`.
+- Lien direct / restauration de route `…?group=cfg-lg` **sans** paramètre
+  `min` explicite : même bascule à `'0'` dans `applyRouteState`.
+- Un `min` explicite dans l'URL (`?group=cfg-lg&min=20`) ou choisi ensuite
+  via les boutons reste respecté tel quel (l'utilisateur peut donc revoir
+  le vide ≥20 s'il le demande — ce sera son choix, pas le défaut).
 
-`core.js` `buildExplorerRows` groupe `zone-mk` : agréger les cellules déjà
-chargées par zone×marché — `staked = Σ staked`, `profit = Σ profitUnits`
-(cellules sans cote exclues par `simulatedRoi` côté serveur),
-`roi = staked ≥ 10 ? profit/staked*100 : null`. Rendu inchangé
-(`ROI x %` / « ROI — » selon le seuil). Aucun `roiLabel` (ce n'est pas un
-meilleur marché, c'est le ROI du marché dans la zone).
+Aucune autre groupe n'est touché : cfg, mk, lg, zone, cfg-mk, mk-lg,
+zone-mk, cfg3/2/1 gardent le défaut ≥20 qui leur donne des lignes.
 
-### 3. Fiches ligue/zone : rendre le ROI déjà calculé des configurations
+### 3. État vide cfg-lg explicite (si l'utilisateur force ≥20)
 
-`views.js` `renderLeagueDetail` / `renderZoneDetail` : la liste des
-configurations calcule déjà `bestRoi` par ligne mais ne l'affiche pas.
-Ajouter `bestRoiHtml(x.bestRoi)` sous le taux (même ligne de template), avec
-le repli du point 1 pour la fiche ligue (`roi_par_ligue[name]`) ; pour la
-fiche zone, repli poolé côté client sur les ligues de la zone présentes dans
-`c.roi_par_ligue` (Σ staked/profitUnits ≥ 10). Si les deux sont `null`, le
-rendu actuel (« ROI — » via `roiHtml`) s'applique, cohérent avec le reste.
-
-### 4. Explorer mobile (≤ 760 px) : ne plus masquer `.nn`
-
-Découvert pendant la vérification navigateur du lot (point 6 du diagnostic) :
-`site/style.css` masquait `.rm .nn` (échantillon + ROI des lignes Explorer)
-sur téléphone. Correctif appliqué avec le lot approuvé, même symptôme :
-`.rm .nn { grid-column: 1 / -1; text-align: left; }` en mobile, seul le rang
-(`.ix`) reste masqué.
+Dans `explorerListHtml` (`views.js:998`), l'état vide générique renvoie vers
+« Réinitialiser les filtres », qui ramène au groupe Configuration (`app.js:696`)
+— déroutant depuis Config. × Ligue. Ajout borné : si le groupe est `cfg-lg`
+et `expMin !== '0'`, une phrase précise que le croisement n'a (pour l'instant)
+aucune ligne à ce seuil et propose de passer l'échantillon à « Tous »
+(bouton `exp-min` valeur `0` existant). Aucun autre groupe touché.
 
 ## Exclus explicitement
 
-- Restaurer `par_ligue_marche` pour les marges côté serveur/Worker : revert
-  de l'allègement `43c0a60` (payload +~7,8 Mio, risque Error 1102 en prod
-  Worker). Inutile ici puisque `roi_par_ligue` suffit.
-- Abaisser `MIN_ROI_STAKED` (10) : contraire au glossaire ; les « ROI — »
-  des cellules à < 10 cotés (onglet Marchés, Marché×Ligue, tuile meilleur
-  marché de 6/19 configurations) restent volontaires.
-- Tout changement de payload, de collecte ou de seuils de données.
+- Revenir à la grille unique d'avant-v5 (les 11 groupes en primaire) :
+  inutile, l'ouverture par défaut du `<details>` recrée la présence sans
+  déstructurer la hiérarchie primaire/avancée de la refonte.
+- Changer le défaut global `expMin` (≥20 est la règle produit pour les
+  groupes principaux) ou la définition de `n` des lignes cfg-lg
+  (matchs joués évaluables, cohérent avec les badges du glossaire).
+- Tout changement d'API/payload/ données : les 429 lignes cfg-lg sont déjà
+  servies (`roi_par_ligue`).
 
-## Tests et vérification (avant tout déploiement)
+## Tests et vérification
 
-1. Tests unitaires du helper et de l'agrégation zone×marché dans la suite
-   existante (`test/dataOutcome.test.js` importe déjà les modules client) :
-   cas meilleur marché présent, cas repli `roi_par_ligue`, cas < 10 cotés
-   (doit rester `null`), marges (`par_ligue_marche = {}`).
-2. `npm run build`, `npm run lint`, `npm test` (minimum du repo).
-3. `npm run verify:ui` (rendu local) puis contrôle navigateur sur l'aperçu
-   local : fiche configuration (onglet Ligues, marge incluse), Explorer
-   `cfg-lg` et `zone-mk`, fiche ligue — ROI affichés là où staked ≥ 10.
+1. `npm run build`, `npm run lint`, `npm test` (aucun test existant ne fige
+   le `<details>` fermé — vérifié ; ajouter si possible une assertion
+   `verify:ui` : boutons de croisement visibles à l'arrivée, clic
+   Config. × Ligue → liste non vide au défaut).
+2. Navigateur mobile + desktop sur l'aperçu local : Explorer affiche les
+   croisements sans ouvrir de section ; Config. × Ligue atterrit sur des
+   lignes (429 groupes annoncés en « Tous » avec les données locales) ;
+   `?group=cfg-lg&min=20` reste vide mais explicite (point 3).
+3. Contre-vérification des autres groupes au défaut ≥20 inchangée.
 
-## Déploiement (étape séparée, sur accord explicite uniquement)
+## Déploiement (étape séparée, accord explicite distinct)
 
-Le correctif est dans `site/` : en prod Worker, `npm run worker:deploy`
-publie les assets. Aucun commit/push/déploiement ne sera fait sans demande
-explicite distincte du « corrige » (règle `AGENTS.md`). Le serveur Express
-local sert le même `site/` : aucun redéploiement Render requis/possible
-(service suspendu).
+Client dans `site/` : déploiement = `npm run worker:deploy` après commit,
+sur demande explicite séparée (règle `AGENTS.md` : aucun commit/push/déploiement
+sans demande). Retour arrière : revert du commit client + redéploiement.
+Risque faible : deux adaptations d'état d'UI et un attribut `open`.
 
-## Risque et retour arrière
+---
 
-Risque faible : changements d'affichage client, aucune donnée modifiée,
-aucun nouvel appel réseau. Retour arrière = revert du commit client
-(assets précédents) et redéploiement Worker. Savepoint recommandé avant
-implémentation : un commit local du lot (sur demande explicite) ou, à défaut,
-les fichiers `debug_outputs/` ci-joints comme trace du diagnostic.
+# Deuxième volet — plan de correctif « ne charger que ce que l'écran lit »
+
+Diagnostic : `debug_outputs/DIAGNOSIS.md` (section du 2026-12-13, deuxième
+volet). **Aucune nouvelle modification avant approbation explicite.**
+Périmètre : API Observatoire (Worker + serveur Express) et client Explorer.
+Aucun changement des calculs statistiques, des seuils ROI (≥10 paris cotés)
+ni du seuil global ≥20 des groupes principaux.
+
+## 1. Vue `view=app` (projection serveur, API par défaut inchangée)
+
+Ajouter deux fonctions pures dans `src/observatoire.js` :
+
+- `projectPerformanceForApp(payload)` : garde `ok`, `version`,
+  `n_observations`, `par_marche`, `par_ligue`, `par_zone`,
+  `par_ligue_et_marche.cells`, `roi_indicatif` et `avertissement` racine.
+  Dans chaque entrée : `n`, `hits`, `taux`, `brier`, `favorite`, `recent`,
+  `compte1x2` (ligues) et `roi_indicatif` réduit à
+  `{staked, profitUnits, roiPct}`. Cellules : `market`, `league`, `n`, `hits`,
+  `taux`, `brier`, `favorite`, `roi_indicatif`.
+- `projectConfigurationsForApp(payload)` : garde `ok`, `version`,
+  `catalogue`, `configurations`, `marges`, `filtres` ; par entrée :
+  `code`, `n`, `complete`, `blocsConnus`, `favori_confirmations`, `taux`,
+  `joues`, `recent`, `resultats_verifies`, `roi_indicatif` réduit,
+  `roi_par_ligue`, `par_ligue_marche`, `intensites`, `six_marches`,
+  `couverture_marches`, et `marches` réduit à
+  `{n, favorite, taux, brier, roi_indicatif}`.
+  Retire `roi_par_marche`, `flags`, `ic95`, `mask`, `marginal`, `statut`,
+  `periode` et les champs analytiques de `marches`.
+
+Branchement :
+
+- Worker `worker/index.js` et serveur `server.js` : paramètre `view=app`
+  (sinon réponse complète actuelle) ; `view` entre dans la clé de cache
+  edge/`cachedLab`.
+- Client `site/modules/core.js` : `api.configurations({ minN: 1, view: 'app' })`
+  et `api.performance({ view: 'app' })`.
+
+Gain attendu : performance **59 → 15 Ko** transférés ; configurations
+**127 → 92 Ko** (marges incluses) ; aucun champ affiché ne disparaît.
+
+## 2. `parts=configurations|marges` + chargement à la demande
+
+- `GET /configurations` accepte `parts` (`all` par défaut). `parts` entre
+  dans la clé de cache ; le handler ne construit que la partie demandée
+  (les marges ne sont plus calculées au démarrage).
+- Client :
+  - démarrage : `parts=configurations` (38 Ko gzip au lieu de 127 Ko) ;
+  - nouvelle fonction `loadMarges()` dans `core.js` : appelle
+    `api.configurations({ minN: 1, parts: 'marges', view: 'app' })`, mappe
+    avec le même helper que le chargement initial et fusionne dans
+    `state.data` (`margesLoaded`).
+  - déclencheurs : groupe Explorer `cfg1/cfg2/cfg3` (clic ou lien direct),
+    ouverture du dialogue « Suivre », fiche d'un code marginal (`*`), ou
+    suivi existant dont le code n'est pas dans les configurations complètes.
+  - pendant le chargement, l'Explorer affiche « Chargement des combinaisons… »
+    au lieu de « Aucun résultat » ; une erreur laisse « Réessayer ».
+- Aucun autre écran ne paie les 55 Ko de marges.
+
+Gain attendu au démarrage : **216 → ~79 Ko** transférés (configurations 38 +
+performance 15 + matchs 24 + divers 2), soit **−63 %** ; +55 Ko uniquement
+quand l'utilisateur ouvre réellement un groupe de marges.
+
+## 3. Explorer Config.×Ligue : seuil de départ ≥5 et tri par volume
+
+Le correctif de croisements en attente faisait démarrer cfg-lg sur « Tous »
+(404 cellules à 1–2 matchs, triées par taux). Remplacer par :
+
+- `state.expMin = '5'` à l'arrivée sur cfg-lg (bouton ou lien direct), sauf
+  `min` explicite dans l'URL ou choix ultérieur de l'utilisateur ;
+- `state.expSort = 'n'` à l'arrivée sur cfg-lg (volume d'abord), sauf tri
+  explicite ; 25 cellules au lieu de 404, les plus observées en tête ;
+- filtre cfg-lg : options `Tous`, `≥ 5`, `≥ 10`, `≥ 20` (pas de ≥100, max
+  réel 11) ; les autres groupes gardent `Tous, ≥10, ≥20, ≥100` ;
+- note de seuil contextuelle : « ≥20 par défaut ; Config. × Ligue démarre à
+  ≥5, un croisement fin » ;
+- état vide cfg-lg : conserver l'explication + « Afficher tous les
+  échantillons » ;
+- notes de bas d'Explorer : remplacer « ROI affiché : meilleur marché de la
+  ligne » par la vérité actuelle (meilleur marché coté ≥10, sinon ROI poolé
+  du périmètre) et ne plus dire que ≥20 est le défaut universel.
+
+## Exclus explicitement
+
+- Changer la définition de `n`, du taux, du Brier ou du ROI simulé (≥10
+  paris cotés) : aucun impact produit.
+- Modifier les réponses API par défaut (sans `view=app` / `parts`) : les
+  tests et les consommateurs existants gardent le payload complet.
+- Supprimer des champs du calcul interne (`marketMetrics`,
+  `performanceByMarketAndLeague`) : seule la sérialisation HTTP est projetée.
+- Réduire `/matches?limit=500` ou le chargement des 500 matchs : dépendance
+  des fiches et de l'Explorer ; à traiter dans un lot séparé avec mesure.
+- Changer le seuil global ≥20 des groupes principaux ou le tri par défaut
+  des autres groupes.
+
+## Tests et vérification
+
+1. Tests unitaires des deux projections (`test/observatoire.test.js`) :
+   champs lus conservés, champs non lus absents, `roi_indicatif` réduit,
+   avertissement racine conservé.
+2. Tests HTTP (`test/observatoireRoutes.test.js`) : défaut inchangé ;
+   `view=app` allégé ; `parts=configurations` → `marges: []` ;
+   `parts=marges` → `configurations: []` ; cache keys distinctes.
+3. Test client/UI : Explorer cfg1/2/3 charge les marges à la demande et
+   affiche des lignes ; dialogue Suivre contient toujours les codes de
+   marges ; cfg-lg arrive sur 25 lignes triées par volume.
+4. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`,
+   `npm run audit:ui` si disponible.
+5. Contrôle navigateur prod (après déploiement séparé) : mesurer à nouveau
+   les octets transférés par écran et vérifier qu'aucune valeur affichée
+   n'a disparu (Accueil, Explorer tous groupes, fiches).
+6. Mettre à jour `docs/OBSERVATOIRE.md` (paramètres `view`, `parts`) et
+   `GLOSSARY.md` si le vocabulaire « marge » / « groupe de blocs » est
+   précisé.
+
+## Déploiement
+
+Commit/push/déploiement = accord explicite séparé (AGENTS.md). Le lot touche
+Worker + serveur Express + client ; retour arrière = revert du commit et
+redéploiement. Risque maîtrisé : projections opt-in, API par défaut
+inchangée, chargement des marges déjà couvert par les tests de
+l'Explorer.

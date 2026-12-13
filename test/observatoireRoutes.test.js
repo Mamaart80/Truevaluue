@@ -251,6 +251,62 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
   });
 });
 
+test('Lab v2 : vue app et parties séparées allègent la réponse sans changer les valeurs', async () => {
+  await withApp(async (base) => {
+    // Vue app : champs lus conservés, analytiques non lus absents.
+    const lean = await get(base, '/api/lab/v2/configurations?minN=1&view=app&parts=configurations');
+    assert.equal(lean.status, 200);
+    assert.equal(lean.body.configurations.length, 1);
+    const cfg = lean.body.configurations[0];
+    assert.equal(cfg.n, 2);
+    assert.equal(cfg.taux, 100);
+    assert.equal(cfg.joues, 2);
+    assert.equal(cfg.roi_par_ligue['Ligue A'].roiPct, 20);
+    assert.equal(cfg.marches['1x2'].taux, 100);
+    assert.equal(cfg.marches['1x2'].roi_indicatif.roiPct, 70);
+    assert.equal(cfg.marches['1x2'].roi_indicatif.avertissement, undefined);
+    assert.equal(cfg.marches['1x2'].calibration, undefined);
+    assert.equal(cfg.marches['1x2'].intensity, undefined);
+    assert.equal(cfg.roi_par_marche, undefined);
+    assert.equal(cfg.statut, undefined);
+    assert.equal(cfg.ic95, undefined);
+    assert.equal(lean.body.marges.length, 0, 'parts=configurations ne calcule pas les marges');
+    assert.equal(lean.body.filtres.parts, 'configurations');
+
+    const marges = await get(base, '/api/lab/v2/configurations?minN=1&view=app&parts=marges');
+    assert.equal(marges.status, 200);
+    assert.equal(marges.body.configurations.length, 0);
+    assert.ok(marges.body.marges.length > 0, 'parts=marges sert les groupes de blocs');
+    assert.ok(marges.body.marges.every((m) => m.code.includes('*')));
+    assert.equal(marges.body.marges[0].mask, undefined);
+    assert.equal(marges.body.marges[0].marginal, undefined);
+
+    // La clé de cache distingue bien les parties : une requête complète
+    // après une requête partielle doit retrouver ses marges.
+    const full = await get(base, '/api/lab/v2/configurations?minN=1');
+    assert.equal(full.body.configurations.length, 1);
+    assert.ok(full.body.marges.length > 0);
+
+    // Performance : mêmes chiffres, sans champs de calibration.
+    const perf = await get(base, '/api/lab/v2/performance?minN=1&view=app');
+    assert.equal(perf.status, 200);
+    assert.equal(perf.body.par_marche['1x2'].n, 2);
+    assert.equal(perf.body.par_marche['1x2'].taux, 100);
+    assert.equal(perf.body.par_marche['1x2'].roi_indicatif.roiPct, 70);
+    assert.equal(perf.body.par_marche['1x2'].roi_indicatif.avertissement, undefined);
+    assert.equal(perf.body.par_marche['1x2'].calibration, undefined);
+    assert.equal(perf.body.par_marche['1x2'].intensity, undefined);
+    assert.equal(perf.body.par_ligue_et_marche.cells.length, 3);
+    assert.equal(perf.body.par_ligue_et_marche.cells[0].calibration, undefined);
+    assert.ok(perf.body.avertissement.includes('ROI indicatif'), 'avertissement racine conservé');
+
+    // Par défaut, l’API complète reste la référence (aucun champ retiré).
+    const complete = await get(base, '/api/lab/v2/performance?minN=1');
+    assert.ok(complete.body.par_marche['1x2'].calibration, 'payload complet inchangé sans view=app');
+    assert.ok(complete.body.par_marche['1x2'].roi_indicatif.avertissement);
+  });
+});
+
 test('Lab v2 : le score Flashscore fait foi, sauf conflit interne de la source', async () => {
   await withApp(
     async (base) => {

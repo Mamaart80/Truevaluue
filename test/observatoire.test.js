@@ -13,6 +13,8 @@ import {
   marketMetrics,
   normalizeOdds,
   performanceByMarketAndLeague,
+  projectConfigurationsForApp,
+  projectPerformanceForApp,
   shrinkRate,
   simulatedRoi,
   twoProportionPValue,
@@ -526,4 +528,73 @@ test('performanceByMarketAndLeague : taux global calculé une seule fois, identi
   const perf = performanceByMarketAndLeague(recs);
   assert.ok(perf.cells.length >= 2);
   assert.ok(Number.isFinite(perf.testsExplored));
+});
+
+test('projections app : ne gardent que les champs lus par l’interface', () => {
+  const roi = {
+    staked: 12,
+    profitUnits: 1.8,
+    roiPct: 15,
+    avertissement: 'avertissement long répété',
+    bases: { cloture: 10, enregistree: 2 },
+    version: 'v1',
+  };
+  const metrics = {
+    n: 20, hits: 12, taux: 60, brier: 0.21, favorite: '1', recent: { depuis: '2026-01-01', fin: '2026-01-30', n: 5, taux: 40, brier: 0.3 },
+    compte1x2: { evaluable: 20, hits: 12, taux: 60, brier: 0.21 },
+    calibration: [{ tranche: '40–60', n: 5 }], intensity: { forte: 10 }, periode: { min: '2026-01-01' },
+    rois_par_marche: {}, roi_indicatif: roi, statut: 'exploitable', ic95: [0.4, 0.7],
+  };
+  const perf = projectPerformanceForApp({
+    ok: true,
+    version: 'v1',
+    n_observations: 20,
+    par_marche: { '1x2': metrics },
+    par_ligue: { L: metrics },
+    par_zone: { Z: metrics },
+    par_ligue_et_marche: { version: 'v1', minLeagueN: 20, testsExplored: 3, cells: [{ market: '1x2', league: 'L', ...metrics }] },
+    roi_indicatif: roi,
+    avertissement: 'avertissement racine',
+  });
+  assert.equal(perf.par_marche['1x2'].taux, 60);
+  assert.equal(perf.par_marche['1x2'].compte1x2.hits, 12);
+  assert.deepEqual(perf.par_marche['1x2'].recent, { depuis: '2026-01-01', fin: '2026-01-30', n: 5, taux: 40, brier: 0.3 });
+  assert.deepEqual(perf.par_marche['1x2'].roi_indicatif, { staked: 12, profitUnits: 1.8, roiPct: 15 });
+  assert.equal(perf.par_marche['1x2'].calibration, undefined);
+  assert.equal(perf.par_marche['1x2'].intensity, undefined);
+  assert.equal(perf.par_marche['1x2'].periode, undefined);
+  assert.equal(perf.par_marche['1x2'].statut, undefined);
+  assert.equal(perf.par_ligue_et_marche.cells[0].league, 'L');
+  assert.equal(perf.par_ligue_et_marche.cells[0].calibration, undefined);
+  assert.equal(perf.avertissement, 'avertissement racine');
+
+  const leagueRoi = { staked: 12, profitUnits: 1.8, roiPct: 15, n: 20, evaluable: 20, hits: 12, taux: 60, brier: 0.21 };
+  const entry = {
+    code: '1 | Oui | 1 | G2', n: 20, complete: true, blocsConnus: 4, favori_confirmations: 12,
+    taux: 60, joues: 20, recent: { depuis: '2026-01-01', n: 5, taux: 40, brier: 0.3 },
+    resultats_verifies: 20, roi_indicatif: roi, roi_par_ligue: { L: leagueRoi }, par_ligue_marche: { L: { '1x2': { n: 20, taux: 60, brier: 0.21, roi_indicatif: { staked: 12, profitUnits: 1.8, roiPct: 15 } } } },
+    intensites: { forte: 10 }, six_marches: 18, couverture_marches: { '1x2': 20 },
+    marches: { '1x2': metrics }, roi_par_marche: { '1x2': 70 }, flags: {}, statut: 'exploitable', ic95: [0.4, 0.7],
+    periode: { min: '2026-01-01' }, marginal: true, mask: '1111',
+  };
+  const cfg = projectConfigurationsForApp({
+    ok: true, version: 'v1', catalogue: [{ code: 'x' }],
+    configurations: [entry], marges: [{ ...entry, code: '1 | * | * | G2' }],
+    filtres: { minN: 1 },
+  });
+  const c = cfg.configurations[0];
+  assert.equal(c.code, entry.code);
+  assert.equal(c.blocsConnus, 4);
+  assert.equal(c.resultats_verifies, 20);
+  assert.equal(c.six_marches, 18);
+  assert.deepEqual(c.roi_par_ligue.L, leagueRoi);
+  assert.deepEqual(c.marches['1x2'], { n: 20, favorite: '1', taux: 60, brier: 0.21, roi_indicatif: { staked: 12, profitUnits: 1.8, roiPct: 15 } });
+  assert.equal(c.roi_par_marche, undefined);
+  assert.equal(c.flags, undefined);
+  assert.equal(c.statut, undefined);
+  assert.equal(c.marginal, undefined);
+  assert.equal(c.mask, undefined);
+  assert.equal(cfg.marges[0].code, '1 | * | * | G2');
+  assert.equal(cfg.catalogue.length, 1);
+  assert.equal(cfg.filtres.minN, 1);
 });

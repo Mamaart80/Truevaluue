@@ -41,7 +41,11 @@ const labObs = (fixtureId, home, away) => ({
 const labStore = {
   observationsPath: path.join(dir, 'lab-observations.json'),
   metaPath: path.join(dir, 'lab-meta.json'),
-  observations: [labObs(101, 'Home', 'Away'), labObs(102, 'Home2', 'Away2')],
+  observations: [
+    labObs(101, 'Home', 'Away'), labObs(102, 'Home2', 'Away2'),
+    labObs(103, 'Home3', 'Away3'), labObs(104, 'Home4', 'Away4'),
+    labObs(105, 'Home5', 'Away5'), labObs(106, 'Home6', 'Away6'),
+  ],
   meta: {},
 };
 const app = createApp({
@@ -66,6 +70,10 @@ const page = await browser.newPage({ viewport: { width: 390, height: 844 }, devi
 // Vérification en français : langue par défaut (navigateur) forcée via les préférences.
 await page.addInitScript(() => window.localStorage.setItem('tv_pref2', JSON.stringify({ lang: 'fr' })));
 const problems = [];
+const apiRequests = [];
+page.on('request', (req) => {
+  if (req.url().includes('/api/observatoire/')) apiRequests.push(req.url());
+});
 page.on('console', (msg) => {
   if (msg.type() === 'error' && !msg.text().includes('Failed to load resource')) problems.push(`console: ${msg.text()}`);
 });
@@ -114,6 +122,21 @@ try {
   check('Filtre enroulé : corps caché, résumé toujours visible', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.fcell:visible').count()) === 0);
   await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
   check('Filtre déroulé : le corps revient', (await page.locator('#exp-body:visible').count()) === 1 && (await page.locator('.fcell:visible').count()) >= 10);
+  check('Explorer : croisements visibles sans ouvrir de section', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="cfg-mk"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="zone-mk"]:visible').count()) === 1);
+  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(600);
+  const cfgLgText = await text();
+  check('Explorer Config. × Ligue : défaut ≥5 joués, tri volume, lignes visibles', ci(cfgLgText, '≥5 joués') && ci(cfgLgText, 'tri volume') && !ci(cfgLgText, 'Aucun résultat pour cette sélection') && ci(cfgLgText, 'groupe'));
+  check('Explorer Config. × Ligue : paliers dédiés (≥5, pas de ≥100)', (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 1 && (await page.locator('[data-action="exp-min"][data-value="100"]:visible').count()) === 0);
+  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  check('Explorer Config. × Ligue : « Tous » reste disponible', ci(await text(), 'tous échantillons') && ci(await text(), 'groupe'));
+  await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
+  check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥20 joués') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 0);
+  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(500);
+  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  check('Explorer : marges non téléchargées avant un groupe par bloc', !apiRequests.some((u) => u.includes('parts=marges')));
+  await page.locator('[data-action="exp-group"][data-value="cfg3"]').click(); await page.waitForTimeout(1500);
+  check('Explorer Par bloc : marges chargées à la demande puis lignes affichées', apiRequests.some((u) => u.includes('parts=marges') && u.includes('view=app')) && !ci(await text(), 'Chargement des combinaisons') && ci(await text(), 'groupe'));
+  await page.locator('[data-action="exp-reset"]').click(); await page.waitForTimeout(400);
   // interactions du nouveau filtre : tri ROI puis reset
   await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);
   check('Filtre : tri ROI appliqué et résumé visible', ci(await text(), 'tri ROI') && (await page.locator('.exp-reset').count()) === 1);

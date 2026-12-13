@@ -17,6 +17,12 @@ Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non),
 Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur
 ce match.
 
+**Marge (configuration marginale)**
+Regroupement de matchs défini par 1 à 3 blocs connus de la signature, les
+autres blocs restant libres (« * »). Plus large qu'une configuration, il
+rassemble plus de matchs mais décrit un profil moins précis. Dans
+l'interface : « Par bloc », « Config. 2 blocs », « Config. 3 blocs ».
+
 **Profil de buts (G1–G4)**
 Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts.
 G1 = moins de partout, G4 = plus de partout.

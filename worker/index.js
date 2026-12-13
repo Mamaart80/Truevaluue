@@ -17,6 +17,8 @@ import {
   marketMetrics,
   optionsWith,
   performanceByMarketAndLeague,
+  projectConfigurationsForApp,
+  projectPerformanceForApp,
   simulatedRoi,
   twoProportionPValue,
   variationFromSnapshots,
@@ -610,7 +612,13 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const market = String(q.get('market') || 'all');
     const requestedSource = String(q.get('source') || 'observatoire');
     const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
-    return cachedLab(`configurations:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}`, () => {
+    // L'app peut demander la vue allegee et une seule partie du registre :
+    // les marges (97 groupes) ne partent qu'aux ecrans qui les affichent.
+    const parts = ['configurations', 'marges'].includes(String(q.get('parts'))) ? String(q.get('parts')) : 'all';
+    const view = String(q.get('view')) === 'app' ? 'app' : '';
+    const wantConfigurations = parts !== 'marges';
+    const wantMarges = parts !== 'configurations';
+    return cachedLab(`configurations:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}:${parts}:${view}`, () => {
       const byCode = new Map();
       const eligible = [];
       for (const obs of labStore.observations || []) {
@@ -626,39 +634,44 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         byCode.get(code).push(obs);
         eligible.push(obs);
       }
-      const configurations = [...byCode.entries()]
-        .filter(([, items]) => items.length >= minN)
-        .map(([code, items]) => buildStats(code, items))
-        .sort((a, b) => b.n - a.n);
+      const configurations = wantConfigurations
+        ? [...byCode.entries()]
+          .filter(([, items]) => items.length >= minN)
+          .map(([code, items]) => buildStats(code, items))
+          .sort((a, b) => b.n - a.n)
+        : [];
       const marges = [];
-      for (let bits = 1; bits < 15; bits += 1) {
-        const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
-        const popcount = mask.reduce((a, b) => a + b, 0);
-        if (popcount === 4) continue;
-        const maskStr = mask.join('');
-        const byMasked = new Map();
-        for (const obs of eligible) {
-          const parts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
-          if (parts.length !== 4) continue;
-          if (!mask.every((keep, idx) => !keep || (parts[idx] && parts[idx] !== '?'))) continue;
-          const key = parts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
-          if (!byMasked.has(key)) byMasked.set(key, []);
-          byMasked.get(key).push(obs);
+      if (wantMarges) {
+        for (let bits = 1; bits < 15; bits += 1) {
+          const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
+          const popcount = mask.reduce((a, b) => a + b, 0);
+          if (popcount === 4) continue;
+          const maskStr = mask.join('');
+          const byMasked = new Map();
+          for (const obs of eligible) {
+            const signatureParts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
+            if (signatureParts.length !== 4) continue;
+            if (!mask.every((keep, idx) => !keep || (signatureParts[idx] && signatureParts[idx] !== '?'))) continue;
+            const key = signatureParts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
+            if (!byMasked.has(key)) byMasked.set(key, []);
+            byMasked.get(key).push(obs);
+          }
+          for (const [code, items] of byMasked.entries()) {
+            if (items.length < minN) continue;
+            marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
+          }
         }
-        for (const [code, items] of byMasked.entries()) {
-          if (items.length < minN) continue;
-          marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
-        }
+        marges.sort((a, b) => b.n - a.n);
       }
-      marges.sort((a, b) => b.n - a.n);
-      return {
+      const payload = {
         ok: true,
         version: configurationVersion(labOptions),
         catalogue: catalogue72(),
         configurations,
         marges,
-        filtres: { minN, balanced, intensity, market, source: sourceFilter },
+        filtres: { minN, balanced, intensity, market, source: sourceFilter, parts },
       };
+      return view === 'app' ? projectConfigurationsForApp(payload) : payload;
     });
   }
 
@@ -666,7 +679,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const perfMarket = String(q.get('market') || 'all');
     const perfLeague = String(q.get('league') || 'all');
     const perfMinN = Math.max(1, Number.parseInt(String(q.get('minN') || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
-    return cachedLab(`performance:${perfMarket}:${perfLeague}:${perfMinN}`, () => {
+    const view = String(q.get('view')) === 'app' ? 'app' : '';
+    return cachedLab(`performance:${perfMarket}:${perfLeague}:${perfMinN}:${view}`, () => {
       const minN = perfMinN;
       const records = labRecords();
       const market = perfMarket;
@@ -727,7 +741,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           recent: recentOf(rows),
         };
       }
-      return {
+      const payload = {
         ok: true,
         version: configurationVersion(labOptions),
         n_observations: filtered.length,
@@ -738,6 +752,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         roi_indicatif: simulatedRoi(filtered, labOptions),
         avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
       };
+      return view === 'app' ? projectPerformanceForApp(payload) : payload;
     });
   }
 
@@ -1165,11 +1180,15 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       u.searchParams.set('intensity', String(q.get('intensity') || 'all'));
       u.searchParams.set('market', String(q.get('market') || 'all'));
       u.searchParams.set('source', requestedSource === 'observatoire' ? 'flashscore' : requestedSource);
+      const parts = ['configurations', 'marges'].includes(String(q.get('parts'))) ? String(q.get('parts')) : 'all';
+      u.searchParams.set('parts', parts);
+      if (String(q.get('view')) === 'app') u.searchParams.set('view', 'app');
     } else if (routePath.endsWith('/performance')) {
       const minN = Math.max(1, Number.parseInt(String(q.get('minN') || '', 10) || 0) || labOptions.minLeagueN);
       u.searchParams.set('market', String(q.get('market') || 'all'));
       u.searchParams.set('league', String(q.get('league') || 'all'));
       u.searchParams.set('minN', String(minN));
+      if (String(q.get('view')) === 'app') u.searchParams.set('view', 'app');
     } else if (routePath.endsWith('/movements')) {
       const parsedLim = Number.parseInt(String(q.get('limit')), 10);
       const lim = Number.isFinite(parsedLim) ? Math.min(500, Math.max(1, parsedLim)) : 100;

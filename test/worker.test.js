@@ -218,6 +218,32 @@ test('worker lecture : configurations, performance et patterns exposent les agrÃ
   assert.equal(perf.status, 200);
   assert.ok(perf.json.par_marche['1x2']);
 
+  // Vue app : projection des champs lus, sans les analytiques non lus.
+  const leanConf = await call(app, '/api/observatoire/configurations?parts=configurations&view=app');
+  assert.equal(leanConf.status, 200);
+  assert.ok(leanConf.json.configurations.length >= 1);
+  assert.equal(leanConf.json.marges.length, 0);
+  const leanEntry = leanConf.json.configurations[0];
+  assert.equal(leanEntry.marches['1x2'].roi_indicatif.avertissement, undefined);
+  assert.equal(leanEntry.marches['1x2'].calibration, undefined);
+  assert.equal(leanEntry.marches['1x2'].intensity, undefined);
+  assert.equal(leanEntry.statut, undefined);
+  assert.equal(leanEntry.roi_par_marche, undefined);
+  assert.ok(leanEntry.marches['1x2'].taux != null);
+
+  const leanMarges = await call(app, '/api/observatoire/configurations?parts=marges&view=app');
+  assert.equal(leanMarges.status, 200);
+  assert.equal(leanMarges.json.configurations.length, 0);
+  assert.ok(leanMarges.json.marges.length >= 1);
+  assert.ok(leanMarges.json.marges.some((m) => m.blocsConnus === 3));
+
+  const leanPerf = await call(app, '/api/observatoire/performance?view=app');
+  assert.equal(leanPerf.status, 200);
+  assert.ok(leanPerf.json.par_marche['1x2'].roi_indicatif);
+  assert.equal(leanPerf.json.par_marche['1x2'].roi_indicatif.avertissement, undefined);
+  assert.equal(leanPerf.json.par_marche['1x2'].calibration, undefined);
+  assert.ok(leanPerf.json.avertissement.includes('ROI indicatif'));
+
   const patterns = await call(app, '/api/observatoire/patterns');
   assert.equal(patterns.status, 200);
   assert.equal(typeof patterns.json.testsExplored, 'number');

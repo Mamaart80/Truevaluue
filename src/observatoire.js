@@ -543,3 +543,134 @@ export function simulatedRoi(records = [], options = {}) {
     version: configurationVersion(o),
   };
 }
+
+/* ---------- Projections HTTP pour l'app (payload allégé) ----------
+ * L'API complète reste la référence analytique ; l'interface ne lit qu'un
+ * sous-ensemble. Ces projections évitent de télécharger et parser, à chaque
+ * écran, des champs jamais affichés (calibration, IC, intensité, statut,
+ * avertissement ROI répété par cellule). Aucun calcul n'est modifié.
+ */
+
+const APP_ROI_FIELDS = ['staked', 'profitUnits', 'roiPct'];
+const APP_RECENT_FIELDS = ['depuis', 'fin', 'n', 'evaluable', 'hits', 'taux', 'brier'];
+
+function appRoi(roi) {
+  if (!roi || typeof roi !== 'object') return roi;
+  const out = {};
+  for (const key of APP_ROI_FIELDS) if (key in roi) out[key] = roi[key];
+  return out;
+}
+
+function appRecent(recent) {
+  if (!recent || typeof recent !== 'object') return recent;
+  const out = {};
+  for (const key of APP_RECENT_FIELDS) if (key in recent) out[key] = recent[key];
+  return out;
+}
+
+function appMarketMetrics(metrics) {
+  if (!metrics || typeof metrics !== 'object') return metrics;
+  const out = {
+    n: metrics.n,
+    hits: metrics.hits,
+    taux: metrics.taux,
+    brier: metrics.brier,
+    favorite: metrics.favorite,
+    roi_indicatif: appRoi(metrics.roi_indicatif),
+  };
+  if (metrics.recent) out.recent = appRecent(metrics.recent);
+  if (metrics.compte1x2) out.compte1x2 = { ...metrics.compte1x2 };
+  return out;
+}
+
+/** Performance : seuls les champs lus par l'app (ROI, taux, Brier, effectifs). */
+export function projectPerformanceForApp(payload = {}) {
+  const parMarche = {};
+  for (const [key, metrics] of Object.entries(payload.par_marche || {})) {
+    parMarche[key] = appMarketMetrics(metrics);
+  }
+  const parLigue = {};
+  for (const [key, metrics] of Object.entries(payload.par_ligue || {})) {
+    parLigue[key] = appMarketMetrics(metrics);
+  }
+  const parZone = {};
+  for (const [key, metrics] of Object.entries(payload.par_zone || {})) {
+    parZone[key] = appMarketMetrics(metrics);
+  }
+  const cells = Array.isArray(payload.par_ligue_et_marche?.cells)
+    ? payload.par_ligue_et_marche.cells.map((cell) => ({
+        market: cell.market,
+        league: cell.league,
+        n: cell.n,
+        hits: cell.hits,
+        taux: cell.taux,
+        brier: cell.brier,
+        favorite: cell.favorite,
+        roi_indicatif: appRoi(cell.roi_indicatif),
+      }))
+    : [];
+  return {
+    ok: payload.ok,
+    version: payload.version,
+    n_observations: payload.n_observations,
+    par_marche: parMarche,
+    par_ligue: parLigue,
+    par_zone: parZone,
+    par_ligue_et_marche: {
+      version: payload.par_ligue_et_marche?.version,
+      minLeagueN: payload.par_ligue_et_marche?.minLeagueN,
+      testsExplored: payload.par_ligue_et_marche?.testsExplored,
+      cells,
+    },
+    roi_indicatif: appRoi(payload.roi_indicatif),
+    avertissement: payload.avertissement,
+  };
+}
+
+function appMarches(marches) {
+  const out = {};
+  for (const [key, metrics] of Object.entries(marches || {})) {
+    if (!metrics || typeof metrics !== 'object') { out[key] = metrics; continue; }
+    out[key] = {
+      n: metrics.n,
+      favorite: metrics.favorite,
+      taux: metrics.taux,
+      brier: metrics.brier,
+      roi_indicatif: appRoi(metrics.roi_indicatif),
+    };
+  }
+  return out;
+}
+
+function appConfigurationEntry(entry) {
+  return {
+    code: entry.code,
+    n: entry.n,
+    complete: entry.complete,
+    blocsConnus: entry.blocsConnus,
+    favori_confirmations: entry.favori_confirmations,
+    taux: entry.taux,
+    joues: entry.joues,
+    recent: appRecent(entry.recent),
+    resultats_verifies: entry.resultats_verifies,
+    roi_indicatif: appRoi(entry.roi_indicatif),
+    roi_par_ligue: entry.roi_par_ligue,
+    par_ligue_marche: entry.par_ligue_marche,
+    intensites: entry.intensites,
+    marches: appMarches(entry.marches),
+    six_marches: entry.six_marches,
+    couverture_marches: entry.couverture_marches,
+  };
+}
+
+/** Configurations/marges : champs affichés uniquement, `marches` réduit. */
+export function projectConfigurationsForApp(payload = {}) {
+  return {
+    ok: payload.ok,
+    version: payload.version,
+    catalogue: payload.catalogue,
+    configurations: (Array.isArray(payload.configurations) ? payload.configurations : []).map(appConfigurationEntry),
+    marges: (Array.isArray(payload.marges) ? payload.marges : []).map(appConfigurationEntry),
+    filtres: payload.filtres,
+  };
+}

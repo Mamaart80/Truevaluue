@@ -1,118 +1,189 @@
-# Diagnostic — ROI non affiché à certains endroits en prod (2026-12-13)
+# Diagnostic — croisements Explorer (Config. × Ligue…) absents de l'app (2026-12-13)
 
-Symptôme (utilisateur, précisé par question ciblée) : le **ROI** ne s'affiche
-pas à certains endroits en prod (Mini App Telegram sur téléphone), alors qu'il
-s'affiche ailleurs pour le même périmètre. Consigne : ignorer l'aperçu,
-corriger la prod. Aucune valeur précise n'a été désignée par l'utilisateur ;
-les endroits ont été trouvés par audit exhaustif des sites d'affichage du ROI
-(`site/modules/views.js`, `site/modules/core.js`) contre les payloads prod
-réels (`GET /api/lab/v2/configurations`, `/performance` sur
-`https://truevalue.ratdepromo80.workers.dev`, vérifiés le 2026-12-13).
+> Statut (2026-12-13) : diagnostic établi avant approbation ; les deux
+> correctifs ont depuis été implémentés et vérifiés localement. Voir
+> `debug_outputs/PATCH_PLAN.md` et `debug_outputs/status.json`. Rien n'est
+> encore commité, poussé ni déployé.
 
-## État de la prod vérifié
+Symptôme (utilisateur) : « le croisement de certains paramètres comme
+configuration × ligue ne sont pas présents dans l'app comme avant ».
+Consigne : vérifier la présence, corriger l'absence, recréer si absent.
+Aucun code modifié avant approbation.
 
-- Prod = Worker Cloudflare `workers.dev` en ligne (`/api/health` 200,
-  `/api/ready` 200). L'ancien Render répond 503 (suspendu, documenté).
-- Assets prod **identiques** au dépôt HEAD (`index.html`, `app.js`,
-  `style.css`, `modules/*`, hashes SHA-256 égaux) : pas un problème de
-  déploiement ni de minification.
-- Données prod plus récentes que le `data/` local (927 observations,
-  2026-11-29 → 2026-12-13, 610 vérifiées) : les endpoints configurations /
-  performance / matches / patterns répondent 200 avec des payloads complets.
-- Parcours navigateur prod complet (Playwright, viewport mobile) : Accueil,
-  Explorer, fiches configuration/ligue/zone/marché/match affichent leurs
-  valeurs, sans erreur JS ni HTTP ≥ 400 (hors `/api/v2/alertes` 401 anonyme,
-  attendu). `PAYMENTS_ENABLED` est désactivé en prod : le verrou Pro n'est
-  pas la cause.
+## Présence vérifiée en prod (navigateur, mobile 390px et desktop 1280px)
 
-## Les endroits où le ROI manque en prod (preuves)
+Les 11 groupes existent dans le code et dans le DOM
+(`EXP_GROUPS`, `site/modules/views.js:950-962` ; boutons
+`data-action="exp-group"` présents pour chacun). Mais à l'arrivée sur
+Explorer, **seuls les 4 groupes primaires sont visibles** (Configuration,
+Marché, Ligue, Zone). Les 7 croisements — Config. 3 blocs, Config. 2 blocs,
+Par bloc, Zone × Marché, Marché × Ligue, Config. × Marché, **Config. × Ligue**
+— sont dans un `<details class="exp-advanced">` **fermé**
+(`visible=false` mesuré en Playwright, mobile et desktop) : il faut ouvrir
+« Combinaisons avancées » pour les voir, ce qui n'a rien d'évident sur
+téléphone.
 
-Simulation exacte des fonctions client (`roiFrom` : ROI affiché seulement si
-`staked ≥ 10`, `GLOSSARY.md` « ROI simulé » ; `bestMarketRoi` : meilleur
-marché parmi ceux cotés ≥ 10 fois) sur les payloads prod :
+### « Comme avant » : régression de la refonte v5 (`480cf39`, 2026-12-12)
 
-### 1. Fiche configuration → onglet « Ligues » : « ROI — » sur 100 % des lignes (ou presque)
+Avant ce commit, le sélecteur affichait directement les 11 groupes
+(`EXP_GROUPS.map(chip…)` dans `480cf39^:site/modules/views.js:728`). La
+refonte a introduit `PRIMARY_GROUPS` / `ADVANCED_GROUPS` et relégué les
+croisements dans le `<details>` fermé (`480cf39`). C'est exactement le
+changement de présence décrit par l'utilisateur.
 
-- Configurations complètes : **428 lignes ligue sur 429** affichent « ROI — »
-  (`configLeaguesHtml`, `views.js:599,611`).
-- Marges (97) : **3618 lignes sur 3618** affichent « ROI — ».
-- Cause structurelle double :
-  - Pour les marges, `par_ligue_marche` vaut `{}` dans le payload prod
-    (allègement assumé du commit `43c0a60` anti-limites Worker : 7,8 Mio).
-    `bestMarketRoi(c.par_ligue_marche[lg])` est donc toujours `null`, même
-    pour une ligue à 31 matchs dans la marge.
-  - Pour les configurations complètes, le meilleur marché **par ligue**
-    exige un marché coté ≥ 10 fois *dans cette ligue et cette configuration* :
-    sur les 3 seules lignes ligue à n ≥ 10, les marchés sont à 9, 9, 6, 9, 9, 9
-    paris cotés (ou 5,5,4…) → aucun ne franchit le seuil.
-- Pourtant le payload contient déjà, pour chaque ligue, le ROI du périmètre
-  configuration×ligue (`roi_par_ligue[lg].staked / profitUnits / roiPct`),
-  calculable : **200/429 lignes complètes et 2309/3618 lignes de marges ont
-  `staked ≥ 10`**. Le client ne l'utilise jamais à cet endroit.
+## Config. × Ligue : en plus, toujours vide au réglage par défaut
 
-### 2. Explorer → « Config. × Ligue » : même « ROI — »
+Même ouvert et sélectionné, le groupe Config. × Ligue (cfg-lg) affiche
+« Aucun résultat pour cette sélection » au filtre par défaut
+« ≥ 20 joués » (`state.expMin = '20'`, `state.js:42`), et le handler
+`exp-group` (`app.js:745`) ne change pas le filtre en changeant de groupe.
 
-`buildExplorerRows` groupe `cfg-lg` (`core.js:776-780`) calcule le ROI
-uniquement via `bestMarketRoi(c.par_ligue_marche[name])` : 428/429 lignes à
-`null`, alors que `roi_par_ligue` (même ligne) porte `staked/roiPct`.
+Preuve sur payload prod (`/api/lab/v2/configurations`, simulation exacte de
+`buildExplorerRows` groupe `cfg-lg`) :
 
-### 3. Explorer → « Zone × Marché » : ROI toujours absent, en dur
-
-`buildExplorerRows` groupe `zone-mk` (`core.js:787-805`) met `roi: null`
-**en dur**, alors que les cellules performance × ligue déjà chargées portent
-`roi_indicatif.staked/profitUnits/roiPct` par ligue×marché : un ROI
-zone×marché pondéré (Σ profitUnits / Σ staked) est calculable côté client.
-
-### 4. Fiches ligue et zone → liste des configurations : ROI calculé puis jeté
-
-`renderLeagueDetail` (`views.js:773`) et `renderZoneDetail`
-(`views.js:724`) calculent `bestRoi` pour chaque configuration, mais le
-template de la liste (`views.js:788` et `:746`) ne rend que le taux : le ROI
-n'apparaît tout simplement pas à cet endroit.
-
-### 5. Suivis « configuration (marge) + ligue » : ROI toujours « — »
-
-`followBestRoi` (`core.js:690`) : pour un suivi `cfg+lg` dont la configuration
-est une marge, `par_ligue_marche` est `{}` → `null` systématique dans
-« Mes suivis », alors que `roi_par_ligue` est disponible.
-
-### 6. Explorer sur téléphone (≤ 760 px) : ROI masqué par CSS, tous groupes confondus
-
-Trouvé pendant la vérification du correctif (navigateur mobile 390 px) :
-dans la media query `max-width: 760px`, `.rm .nn { display: none }`
-(`site/style.css`) masquait toute la colonne `.nn` des lignes Explorer —
-or `.nn` porte à la fois l'échantillon et le ROI (`ledRow`,
-`views.js:352`). Sur téléphone Telegram, le ROI simple (`ROI x %` ou
-« ROI — ») des groupes sans « meilleur marché » (Marché, Marché×Ligue,
-Config.×Marché, Config.×Ligue, Zone×Marché) était donc **entièrement
-invisible**, alors qu'il s'affiche en aperçu desktop — exactement le
-symptôme « la valeur ne s'affiche pas en prod ». L'intro d'Explorer promet
-pourtant « échantillon, taux, précision et ROI simulé » sur chaque ligne.
-Correctif : `.nn` affichée pleine largeur sous le titre en mobile
-(`grid-column: 1 / -1`), seul `.ix` (rang) reste masqué.
-
-## Ce qui n'est pas un bug (seuil du glossaire, staked < 10)
-
-À ne pas « corriger » sans décision produit explicite contraire au glossaire :
-
-- Onglet Marchés d'une fiche : 36/113 cellules (complètes) et 104/582
-  (marges) en « ROI — », toutes avec `n < 10` (0 cas avec `n ≥ 10`).
-- Explorer Marché × Ligue : 289/485 cellules en ROI absent, 0 cas avec n ≥ 20.
-- Tuile « Meilleur marché » absente : 6/19 configurations complètes et 17/97
-  marges n'ont aucun marché coté ≥ 10 fois.
+- 429 lignes configuration×ligue en `min=0` (« Tous ») — les données existent.
+- Filtre ≥10 joués : **1 ligne** ; ≥20 joués : **0 ligne** (maximum réel :
+  11 matchs joués évaluables par cellule configuration×ligue, 927 observations
+  au total). Le groupe est donc structurellement vide au défaut actuel.
+- Les autres croisements ont des lignes au défaut ≥20 : Zone×Marché 53,
+  Marché×Ligue 28, Config.×Marché 60, Config. 3 blocs 31, Config. 2 blocs 31,
+  Par bloc 10 (vérifiés en navigateur prod).
 
 ## Catégorie de cause
 
-Affichage client, pas données ni runtime : les payloads prod contiennent les
-ROI de périmètre (`roi_par_ligue`, cellules performance), mais trois sites
-client (**1, 2, 5**) ne lisent que `par_ligue_marche` — structurellement vide
-pour les marges (allègement Worker `43c0a60`) et presque toujours sous le
-seuil de 10 cotés par marché à ce périmètre fin —, un site (**3**) met le ROI
-à `null` en dur, et un site (**4**) calcule le ROI sans le rendre.
+Interface, pas données : (1) masquage par défaut des croisements dans un
+`<details>` fermé depuis la refonte v5, (2) filtre d'échantillon par défaut
+(≥20 joués) inadapté au périmètre fin configuration×ligue, appliqué tel quel
+à tous les groupes sans exception — alors que Zone/Zone×Marché ont déjà une
+exception documentée (comptage en « évaluations », `views.js:1101-1103`).
 
-## Conséquence pour le correctif
+## Correctif envisagé (voir PATCH_PLAN.md)
 
-Le plus petit correctif sûr est **client-only** : aucun changement de payload
-(ni de la charge Worker, ni du serveur Express), réutilisation de données déjà
-servies en prod, seuil de 10 paris cotés conservé partout. Détail dans
-`debug_outputs/PATCH_PLAN.md`. Aucun code modifié avant approbation explicite.
+Recréer la présence comme avant, sans revert de la refonte v5 : section
+« Combinaisons avancées » ouverte par défaut (boutons visibles à l'arrivée),
+et arrivée sur Config. × Ligue sans minimum explicite → filtre « Tous »
+(les lignes existent ; un minimum choisi ensuite ou par l'URL reste respecté).
+
+---
+
+# Deuxième volet — surcharge de données à l'écran et sur le réseau (2026-12-13)
+
+Symptôme (utilisateur) : « dans certains endroits, on voit se charger beaucoup
+trop de données, pas forcément utiles ni cohérentes dans leur contexte ».
+Méthode : navigateur Playwright sur la prod (mobile 390×844, chargements
+froids, `Network.loadingFinished` via CDP = octets réellement transférés,
+en-têtes compris), puis lecture champ par champ de ce que le client consomme
+(`grep` sur `site/app.js`, `site/modules/core.js`, `site/modules/views.js`).
+
+## Constat 1 — 216 Ko d'API à chaque écran, quelle que soit la page
+
+Mesures prod (identiques à ~2 Ko près sur Accueil, Explorer, fiche Ligue,
+fiche Configuration) :
+
+| requête | transféré | brut |
+|---|---:|---:|
+| `/configurations?minN=1` | **127 Ko** | 1 624 337 o |
+| `/performance` | **59 Ko** | 673 479 o |
+| `/matches?limit=500` | **24 Ko** | 216 711 o |
+| 2× matches (5 à venir / 5 récents) | 4 Ko | 8 510 o |
+| overview + patterns + auth | 2 Ko | — |
+| **total** | **216 Ko** | ~2,5 Mo de JSON à parser |
+
+Le même chargement complet part sur l'Accueil (223 nœuds DOM, 3 Ko de texte),
+l'Explorer, une fiche Ligue ou une fiche Configuration : il n'est pas adapté
+au contexte de l'écran.
+
+### 1a. Les 97 marges (72 % des configurations) ne servent pas à l'Accueil
+
+`/configurations?minN=1` = 19 configurations (452 Ko) + **97 marges
+(1 170 460 o)**. Les marges ne sont lues que par :
+
+- Explorer groupes `cfg1/cfg2/cfg3` (`buildExplorerRows`, `core.js:853-864`) ;
+- le dialogue « Suivre » (`views.js:171`) ;
+- la fiche d'une configuration marginale (`views.js:521`) ;
+- le ROI d'un suivi portant un code de marge (`core.js:716`).
+
+L'Accueil, l'Explorer par défaut (`cfg`), les fiches Ligue/Marché/Zone et les
+fiches de configuration complète n'en lisent aucune. Elles sont pourtant
+téléchargées et parsées à chaque démarrage.
+
+### 1b. `marches` embarque 10 champs analytiques par marché, 5 sont lus
+
+Pour chaque configuration/marge, le client ne lit dans `marches[market]` que
+`n`, `favorite`, `taux`, `brier` et `roi_indicatif` (`views.js:545-559`,
+`bestMarketRoi`). Le serveur envoie aussi `status`, `periode`, `ic95`,
+`taux_shrink`, `brier_favori`, `brier_multiclasse`, `logloss`, `calibration`,
+`baseRate`, `intensity` — jamais lus.
+
+- marges : `marches` = 574 472 o (49 % des marges) ;
+- configurations : `marches` = 104 769 o (23 %).
+
+Projection mesurée (mêmes données prod, seuls les champs lus) :
+**1 624 337 → 962 809 o brut**, soit **161 → 92 Ko gzip** ; et
+`parts=configurations` seul = **38 Ko gzip**, `parts=marges` seul = **55 Ko**
+(au lieu de 127 Ko transférés pour l'ensemble).
+
+### 1c. `performance` répète 629 fois le même avertissement ROI
+
+Le payload `performance` contient **629 objets `roi_indicatif`**. Chacun
+répète l'avertissement complet de 180 caractères, `bases` et `version` :
+**113 220 o d'avertissements + 18 609 o de bases + 17 612 o de versions =
+149 Ko de métadonnées pour trois nombres lus** (`staked`, `profitUnits`,
+`roiPct`, via `roiFrom`). Le même avertissement existe déjà une fois au
+niveau racine (`avertissement`).
+
+Les 485 cellules `par_ligue_et_marche` portent en plus des champs jamais lus :
+`intensity` 83 693 o, `calibration` 62 155 o, `periode` 18 915 o,
+`status` 14 354 o, `ic95` 5 995 o, `brier_multiclasse/brier_favori/logloss/
+taux_shrink/qValue/significant/baseRate` ~14 Ko.
+
+Projection mesurée : **673 479 → 131 912 o brut**, soit **59 → 15 Ko gzip**.
+
+### 1d. 500 matchs chargés pour en afficher 10
+
+`/matches?limit=500` (24 Ko transférés, 216 711 o brut) part au démarrage
+alors que l'Accueil affiche 5 prochains + 5 récents, déjà servis par deux
+requêtes séparées. Les 500 servent de fenêtre locale aux fiches et à
+l'Explorer. Champs non lus : `capturedAt` 13 000 o, `source` 7 000 o,
+`intensity` 4 193 o. **Non corrigé dans ce lot** (la fenêtre est utilisée par
+les fiches) ; candidat à un chargement par route ensuite.
+
+## Constat 2 — Config.×Ligue en « Tous » : 404 cellules à 1–2 matchs en tête
+
+Le correctif de croisements en attente (non déployé) fait démarrer cfg-lg sur
+« Tous » et trie par taux. Distribution réelle des 429 cellules prod :
+
+| échantillon évaluable | cellules |
+|---|---:|
+| 0 | 25 |
+| 1 | 204 |
+| 2 | 101 |
+| 3–4 | 74 |
+| ≥ 5 | **25** |
+| ≥ 10 | 1 |
+| ≥ 20 | **0** |
+
+Résultat : les premières lignes montrent des cellules à 1 match et 100 % de
+taux (ex. `1 | Oui | 1 | G3 · BRAZIL: Serie A`, 4 matchs joués mais 100 % sur
+la cellule), ce qui n'est ni utile ni cohérent pour décider. Le seuil « Tous »
+reste nécessaire pour prouver l'existence du croisement, mais il ne devrait
+pas être le tri par défaut.
+
+## Catégorie de cause
+
+- **Transport/contrat** : l'API envoie l'intégralité des analyses (marges,
+  métriques de calibration, avertissements répétés) alors que l'app n'en lit
+  qu'un sous-ensemble ; le client demande la même chose sur tous les écrans.
+- **Affichage** : le défaut « Tous » de cfg-lg, combiné au tri par taux, met
+  en avant des cellules à 1 match.
+
+## Correctif proposé (voir PATCH_PLAN.md)
+
+1. Vue `view=app` sur `/configurations` et `/performance` : projection aux
+   seuls champs lus, API par défaut inchangée.
+2. `parts=configurations|marges` : l'app charge les configurations au
+   démarrage et ne demande les marges qu'au moment où un écran les utilise
+   (Explorer cfg1/2/3, dialogue Suivre, fiche marginale, suivi marginal).
+3. Explorer cfg-lg : seuil de départ ≥5 et tri par volume (25 cellules au
+   lieu de 404), « Tous » et le tri par taux restant disponibles.
+4. Notes de l'Explorer remises en cohérence (ROI poolé, seuil par groupe).

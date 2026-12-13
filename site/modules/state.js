@@ -53,6 +53,9 @@ export const state = {
   detailLeague: 'all',
   confirmClear: false,
   detailPage: null,
+  // Marges (groupes de blocs) chargées à la demande, hors démarrage.
+  margesLoading: false,
+  margesError: false,
   followPages: {},
   matchMissing: {},
   matchFailed: {},

@@ -416,15 +416,60 @@ export async function loadMatchesPage(params = {}, fetcher = api.matches) {
   return result;
 }
 
+// Marges (groupes de 1 à 3 blocs connus) : projection identique aux
+// configurations, sans matchs locaux. Le tableau arrive vide au démarrage
+// et n'est rempli qu'au premier écran qui en a besoin.
+function mapMarges(raw) {
+  return (Array.isArray(raw) ? raw : []).map((m) => ({
+    ...m,
+    code: txt(m.code),
+    label: signatureLabel(txt(m.code)),
+    parts: decodeSignature(txt(m.code)),
+    n: num(m.n),
+    taux: num(m.taux),
+    // Le payload ne porte pas de brier au niveau marge : celui du marché
+    // Résultat (même repli que les configurations complètes).
+    brier: num(m.marches?.['1x2']?.brier) ?? num(m.brier),
+    roi: roiFrom(m.roi_indicatif),
+    bestRoi: bestMarketRoi(m.marches),
+    joues: num(m.joues),
+    own: [],
+  }));
+}
+
+// Chargement à la demande des marges (55 Ko gzip côté serveur) : Explorer
+// cfg1/cfg2/cfg3, dialogue « Suivre », fiche d'une configuration marginale
+// ou suivi existant sur un code marginal. Les autres écrans ne les paient
+// jamais. La promesse est partagée pour éviter deux téléchargements
+// concurrents.
+export function loadMarges() {
+  if (!state.data || state.data.margesLoaded) return Promise.resolve(state.data);
+  if (state._margesLoading) return state._margesLoading;
+  state._margesLoading = api
+    .configurations({ minN: 1, parts: 'marges', view: 'app' })
+    .then((payload) => {
+      if (!state.data) return null;
+      state.data.marges = mapMarges(payload?.marges);
+      state.data.margesLoaded = true;
+      return state.data;
+    })
+    .finally(() => { state._margesLoading = null; });
+  return state._margesLoading;
+}
+
 export async function loadObservatoire(force = false) {
   if (!force && state.data) return state.data;
   if (force) clearMatchesPages();
   // Chaque source est independante : une defaillance transitoire (isolate
   // froid, 5xx) degrade son bloc au lieu de vider tout l'ecran.
   const emptyPage = { matchs: [], total: 0, counts: null, leagues: [], dates: [], params: {} };
+  // Vue `app` : le serveur ne sérialise que les champs réellement lus
+  // (pas de calibration, IC, avertissement ROI répété par cellule…).
+  // `parts=configurations` : les marges (97 groupes) ne partent qu'aux
+  // écrans qui les affichent, via loadMarges().
   const [cfgRes, perfRes, matchRes, overview, patterns, upPage, pastPage] = await Promise.all([
-    api.configurations({ minN: 1 }).catch(() => null),
-    api.performance({}).catch(() => null),
+    api.configurations({ minN: 1, parts: 'configurations', view: 'app' }).catch(() => null),
+    api.performance({ view: 'app' }).catch(() => null),
     api.matches({ limit: 500, source: 'observatoire' }).catch(() => null),
     api.overview().catch(() => null),
     api.patterns().catch(() => null),
@@ -485,21 +530,8 @@ export async function loadObservatoire(force = false) {
 
   // Marges serveur (1/2/3 blocs) : même forme que les configurations,
   // sans `own` (leurs matchs se lisent via les pages filtrées par motif).
-  const marges = (Array.isArray(cfgRes?.marges) ? cfgRes.marges : []).map((m) => ({
-    ...m,
-    code: txt(m.code),
-    label: signatureLabel(txt(m.code)),
-    parts: decodeSignature(txt(m.code)),
-    n: num(m.n),
-    taux: num(m.taux),
-    // Le payload ne porte pas de brier au niveau marge : celui du marché
-    // Résultat (même repli que les configurations complètes).
-    brier: num(m.marches?.['1x2']?.brier) ?? num(m.brier),
-    roi: roiFrom(m.roi_indicatif),
-    bestRoi: bestMarketRoi(m.marches),
-    joues: num(m.joues),
-    own: [],
-  }));
+  // Demandées à la demande ; le tableau reste vide au démarrage.
+  const marges = mapMarges(cfgRes?.marges);
 
   const cells = Array.isArray(perfRes?.par_ligue_et_marche?.cells) ? perfRes.par_ligue_et_marche.cells : [];
   const zones = Object.entries(perfRes?.par_zone || {})
@@ -568,6 +600,9 @@ export async function loadObservatoire(force = false) {
     roiGlobal: roiFrom(perfRes?.roi_indicatif),
     roiWarning: txt(perfRes?.roi_indicatif?.avertissement) || txt(cfgRes?.avertissement) || '',
     marges,
+    // Vrai si le serveur a déjà renvoyé les marges (ancien serveur sans
+    // `parts`, ou réponse complète) : inutile de les redemander.
+    margesLoaded: marges.length > 0,
     zones,
     patterns,
     loadIssues,

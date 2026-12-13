@@ -1,39 +1,57 @@
 {
-  "subject": "ROI non affiché à certains endroits en prod (Mini App Telegram)",
+  "current_subject": "Surcharge de donnees : 216 Ko d'API charges sur chaque ecran et Config. x Ligue en 'Tous' qui met 404 cellules a 1-2 matchs en tete",
   "diagnosis": "debug_outputs/DIAGNOSIS.md",
   "patch_plan": "debug_outputs/PATCH_PLAN.md",
-  "likely_cause_category": "Affichage client : ROI lu uniquement via par_ligue_marche (vide pour les marges, sous le seuil 10 cotes/marche aux perimetres fins) ; roi: null en dur pour Explorer Zone x Marche ; bestRoi calcule mais non rendu (et cherche par nom de zone dans une map indexee par ligue) en fiches ligue/zone ; colonne .nn (echantillon+ROI Explorer) masquee en CSS sur mobile <=760px. Donnees et payloads prod complets.",
+  "status": "implemented-locally-awaiting-commit-deploy-approval",
+  "approval": "Plan complet approuve le 2026-12-13. Implementation, tests et verification locale termines ; commit/push/deploiement en attente d'une demande explicite.",
+  "likely_cause_category": "Transport/contrat : le client demandait l'integralite des analyses (97 marges, champs calibration/IC/intensite/statut, avertissement ROI repete 629 fois) sur tous les ecrans alors qu'il n'en lit qu'un sous-ensemble. Affichage : cfg-lg en 'Tous' + tri par taux mettait en avant des cellules a 1 match.",
   "evidence": [
-    "Prod workers.dev 200 health/ready ; assets prod identiques au depot HEAD (hashes) ; payloads complets (927 obs.) — pas un probleme de donnees/deploiement/minification",
-    "Playwright mobile prod : 0 erreur JS/HTTP>=400 ; PAYMENTS_ENABLED off (verrou Pro hors cause)",
-    "Simulation client sur payload prod : onglet Ligues 428/429 (completes) et 3618/3618 (marges) lignes en 'ROI —' ; roi_par_ligue.staked>=10 sur 200/429 et 2309/3618 lignes",
-    "Explorer mobile 390px : 0 occurrence de 'ROI' dans le texte rendu (CSS .rm .nn display:none <=760px) alors que le desktop l'affiche — symptome telephone exact",
-    "Apres correctif (local, Playwright 390px) : onglet Ligues config complete 29 ROI% affiches (17 'ROI —' sous 10 cotes), marge 53 ROI% (12 'ROI —') ; Explorer Zone x Marche 7 ROI% visibles (23 'ROI —' sous seuil), Config. x Ligue 29/30 ROI% ; fiches ligue/zone rendent le ROI par configuration"
+    "Playwright prod mobile 390px (CDP encodedDataLength) : Accueil, Explorer, fiche Ligue et fiche Configuration chargeaient tous 8-9 requetes API pour ~216 Ko transferes : configurations 127 Ko, performance 59 Ko, matches?limit=500 24 Ko, 2x matches 5 4 Ko.",
+    "configurations brut 1 624 337 o = 19 configurations (452 330 o) + 97 marges (1 170 460 o) ; les marges ne sont lues que par Explorer cfg1/cfg2/cfg3, le dialogue Suivre, la fiche marginale et le ROI d'un suivi marginal.",
+    "Champs marches non lus : status, periode, ic95, taux_shrink, brier_favori, brier_multiclasse, logloss, calibration, baseRate, intensity.",
+    "performance brut 673 479 o : 629 objets roi_indicatif repetent avertissement (113 220 o), bases (18 609 o) et version (17 612 o) alors que le client ne lit que staked/profitUnits/roiPct ; cellules avec calibration 62 155 o, intensity 83 693 o, periode 18 915 o, status 14 354 o, ic95 5 995 o jamais lus.",
+    "matches?limit=500 brut 216 711 o charge a l'Accueil qui affiche 10 matchs via deux autres requetes (non corrige dans ce lot).",
+    "cfg-lg prod : 429 cellules ; 25 a 0, 204 a 1, 101 a 2, 74 a 3-4, 25 a >=5, 1 a >=10, 0 a >=20. En 'Tous' + tri par taux, les cellules a 1 match et 100 % passaient en tete."
   ],
-  "approval": "Oui, plan complet approuve par l'utilisateur (question explicite 2026-12-13), puis 'commite et deploie' explicite le meme jour.",
-  "fix_applied_local": [
-    "site/modules/core.js : configLeagueRoi() (meilleur marche prioritaire, repli roi_par_ligue poolé si staked>=10, flag pooled) + pooledRoi() ; branches followBestRoi cfg+lg, Explorer cfg-lg (roiLabel seulement si non-pooled), Explorer zone-mk (agregation cellules)",
-    "site/modules/views.js : configLeaguesHtml via configLeagueRoi ; bestRoiHtml/bestTile gerent pooled en 'ROI x %' simple ; fiches ligue/zone rendent bestRoiHtml(x.bestRoi) (zone : meilleur marche cherche dans les ligues de la zone + repli poole)",
-    "site/style.css : mobile <=760px, .rm .nn affichee pleine largeur (echantillon+ROI Explorer visibles sur telephone), .ix seul masque",
-    "test/dataOutcome.test.js : +4 tests (configLeagueRoi priorite/repli, marges sans par_ligue_marche, seuil <10, pooledRoi, Explorer zone-mk)"
+  "implemented_fix": [
+    "src/observatoire.js : projections pures projectPerformanceForApp / projectConfigurationsForApp ; API par defaut inchangee.",
+    "worker/index.js + server.js : parametres view=app et parts=configurations|marges, inclus dans les cles de cache ; construction de la seule partie demandee.",
+    "site/modules/core.js + api.js : chargement au demarrage configurations seules en vue app ; loadMarges() a la demande avec promesse partagee.",
+    "site/app.js + views.js + state.js : declencheurs de chargement des marges (Explorer cfg1/2/3, dialogue Suivre, fiche marginale, suivi marginal), etats de chargement et d'erreur explicites.",
+    "Explorer cfg-lg : seuil de depart >=5 et tri volume, options Tous/>=5/>=10/>=20, notes de seuil et de ROI poole remises en coherence."
   ],
-  "verification": {
-    "build": "OK (assets minifies regeneres)",
-    "lint": "OK",
-    "test": "175/175 pass",
-    "verify_ui": "OK (aucune erreur JS/console)",
-    "browser_local_mobile390": "ROI affiches aux 6 endroits ; ROI — residuels uniquement sous 10 paris cotes (conforme GLOSSARY.md)",
-    "prod_browser": "OK apres deploy (Playwright 390px sur workers.dev) : cfg-ligues 42 ROI% / 14 ROI—, marge-ligues 62 ROI% / 9 ROI—, Explorer zone-mk 11 ROI% visibles, cfg-lg 30/30, fiches ligue/zone avec ROI ; 0 erreur ; assets prod identiques au commit"
+  "expected_vs_measured": {
+    "boot_transfer": "~216 Ko avant ; apres : configurations 32.9 Ko gzip + performance 14.0 Ko gzip + matches 24 Ko + divers ~4 Ko, soit ~75 Ko estimes (mesures locales gzip)",
+    "performance": "49.6 Ko gzip complet -> 14.0 Ko gzip en vue app",
+    "configurations_boot": "145.0 Ko gzip complet -> 32.9 Ko gzip (configurations seules, vue app)",
+    "marges_on_demand": "48.5 Ko gzip, uniquement pour cfg1/cfg2/cfg3, Suivre, fiche/suivi marginal",
+    "cfg_lg_default": "lignes a >=5 joues triees par volume (6 lignes sur le jeu de verification, 30 en 'Tous') au lieu des cellules a 1 match en tete"
   },
-  "deploy": {
-    "commit": "db26441 (branche main, local — non pushe)",
-    "worker_version": "0db3154a-7e36-4dbc-ade7-c1b2daf83eec",
-    "url": "https://truevalue.ratdepromo80.workers.dev"
+  "verification": {
+    "unit_and_http_tests": "177 tests passent, dont projections, view=app, parts=configurations|marges, cache et parite Worker/Express",
+    "build": "npm run build OK (site/app.min.js regenere)",
+    "lint": "npm run lint OK",
+    "verify_ui": "npm run verify:ui OK : demarrage sans marges, cfg-lg >=5 + tri volume, paliers, chargement des marges a la demande",
+    "browser_local": "Playwright 390px sur donnees reelles : accueil, Explorer cfg-lg/cfg3, fiche marginale, dialogue Suivre, aucune erreur JS/console",
+    "audit_ui": "npm run audit:ui : 1 erreur preexistante de contraste dans le Glossaire (#gloss-configuration > b), reproduite a l'identique sur HEAD ; aucune erreur JS/reseau/CSP, responsive et clavier OK",
+    "default_api_unchanged": "Sans view=app ni parts, le payload complet et ses champs sont inchanges"
   },
   "not_done": [
-    "Push vers GitHub non effectue (non demande) : commit db26441 local sur main",
-    "Restauration de par_ligue_marche pour les marges volontairement exclue (risque payload/CPU Worker, inutile)",
-    "MIN_ROI_STAKED (10) conserve"
+    "Aucun commit/push/deploiement",
+    "matches?limit=500 et fenetre de 500 matchs non modifies",
+    "Mesure navigateur prod apres deploiement separe",
+    "Contraste du Glossaire preexistant, hors perimetre de ce lot"
   ],
-  "status": "fixed-committed-deployed-verified-prod"
+  "previous_fix": {
+    "subject": "Croisements Explorer (Config. x Ligue...) absents de l'app comme avant",
+    "status": "fixed-locally-awaiting-commit-deploy-approval",
+    "approved": "Oui, plan complet approuve le 2026-12-13",
+    "fix_applied_local": [
+      "details exp-advanced ouvert par defaut",
+      "exp-group vers cfg-lg et lien direct sans min -> expMin='0'",
+      "etat vide cfg-lg explicite"
+    ],
+    "verification": "build/lint/175 tests/verify:ui OK ; mobile 390px : boutons visibles, cfg-lg non vide, min explicite respecte",
+    "note": "Le present volet remplace le defaut 'Tous' par >=5 + tri volume pour la coherence."
+  }
 }

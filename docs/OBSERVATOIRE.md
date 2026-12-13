@@ -59,6 +59,35 @@ L'onglet « Matchs » réutilise la recherche et la pagination des autres vues ;
 la fiche détail s'appuie sur la clé stable `fixtureId|date`, donc elle reste
 correcte même avec des filtres actifs.
 
+### Lecture allégée pour l'interface (`view=app`, `parts`)
+
+L'API par défaut reste la référence complète (calibration, intervalles de
+confiance, intensités, avertissement ROI détaillé par cellule). L'interface,
+elle, n'en lit qu'un sous-ensemble ; deux paramètres opt-in évitent de
+télécharger et parser le reste à chaque écran :
+
+- `view=app` sur `/configurations` et `/performance` : projection aux seuls
+  champs affichés. Les objets `roi_indicatif` sont réduits à
+  `{staked, profitUnits, roiPct}` ; l'avertissement racine est conservé.
+  Les valeurs numériques (n, taux, Brier, ROI, effectifs) sont identiques.
+- `parts=configurations|marges` sur `/configurations` : ne construit et ne
+  sérialise qu'une partie du registre. L'app charge les configurations au
+  démarrage et demande les marges (groupes de 1 à 3 blocs connus) seulement
+  pour les écrans qui les affichent : Explorer « Par bloc » / « Config. 2/3
+  blocs », dialogue « Suivre », fiche d'une configuration marginale ou suivi
+  existant sur un code marginal.
+
+`view` et `parts` font partie des clés de cache (Worker et serveur Express) :
+une réponse allégée et une réponse complète ne se mélangent jamais. Sans ces
+paramètres, le comportement et le payload restent inchangés.
+
+### Explorer Config. × Ligue
+
+Ce croisement est fin : une cellule peut ne contenir qu'un ou deux matchs
+joués évaluables. Sans choix explicite dans l'URL, l'écran démarre donc à
+**≥ 5 joués**, trié par volume, avec des paliers dédiés (`Tous`, `≥ 5`,
+`≥ 10`, `≥ 20`). Un `?min=` ou `?sort=` explicite reste respecté.
+
 ## Variables d'environnement
 
 ```env

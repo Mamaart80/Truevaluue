@@ -5,7 +5,7 @@
 import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
-  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, marketLabel, followTitle,
+  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, marketLabel, followTitle,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
@@ -84,7 +84,7 @@ function parseRoute() {
     param,
     expGroup: presets[head] || pick(query.group, ['cfg', 'cfg3', 'cfg2', 'cfg1', 'mk', 'lg', 'zone', 'zone-mk', 'mk-lg', 'cfg-mk', 'cfg-lg']),
     expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
-    expMin: pick(query.min, ['0', '10', '20', '100']),
+    expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
     tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
     q: query.q != null ? String(query.q).slice(0, 100) : null,
@@ -96,6 +96,20 @@ function applyRouteState() {
   if (r.expGroup) state.expGroup = r.expGroup;
   if (r.expSort) state.expSort = r.expSort;
   if (r.expMin) state.expMin = r.expMin;
+  // Config. × Ligue est un croisement fin : au défaut global (≥20 joués,
+  // tri par taux), les cellules à 1–2 matchs passent devant et les seuils
+  // élevés vident la liste. Sans choix explicite dans l'URL, on démarre à
+  // ≥5 joués, trié par volume. Un `?min=` / `?sort=` explicite reste
+  // respecté tel quel.
+  if (state.expGroup === 'cfg-lg') {
+    if (!r.expMin) state.expMin = '5';
+    if (!r.expSort) state.expSort = 'n';
+  } else if (state.expMin === '5') {
+    // « ≥5 » n'est proposé que pour Config. × Ligue : ne pas laisser ce
+    // palier fuiter vers les autres groupes, qui afficheraient alors un
+    // seuil sans option sélectionnée.
+    state.expMin = '20';
+  }
   if (r.tab) state.detailTab = r.tab;
   if (r.q != null) {
     if (r.name === 'explorer') state.expQuery = r.q;
@@ -360,6 +374,10 @@ function renderPage(preserveScroll = false) {
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
     const data = state.data;
+    // Marges hors démarrage : uniquement les écrans qui les lisent.
+    if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
+    if (name === 'configuration' && String(param || '').includes('*')) ensureMarges();
+    if (state.follows.some((f) => f.cfg && String(f.cfg).includes('*'))) ensureMarges();
     if (name === 'configuration' && state.detailTab === 'matchs') ensureDetailPage('cfg', param);
     if (name === 'configuration' && state.detailTab === 'mouvements') ensureConfigMovements(param);
     if (name === 'marche' && state.detailTab === 'matchs') ensureDetailPage('market', param);
@@ -470,6 +488,7 @@ async function ensureData(force = false) {
   state.loading = true;
   setRefreshBusy(true);
   if (force) state.error = null;
+  if (force) state.margesError = false;
   try {
     state.data = await loadObservatoire(force);
     state.loadedAt = Date.now();
@@ -482,6 +501,24 @@ async function ensureData(force = false) {
     renderPage(true);
   }
   return !state.error;
+}
+
+// Les marges (groupes de blocs) ne font pas partie du démarrage : elles
+// sont demandées au premier écran qui les affiche (Explorer cfg1/2/3,
+// dialogue Suivre, fiche marginale, suivi marginal), puis l'écran est
+// redessiné. Un échec n'est pas retenté en boucle : l'écran propose
+// « Réessayer » (action marges-retry).
+async function ensureMarges() {
+  if (!state.data || state.data.margesLoaded || state.margesLoading || state.margesError) return;
+  state.margesLoading = true;
+  try {
+    await loadMarges();
+  } catch {
+    state.margesError = true;
+  } finally {
+    state.margesLoading = false;
+  }
+  if (dialogOpen()) refreshFollowDialog(); else renderPage(true);
 }
 
 async function refreshAdminOverview() {
@@ -742,7 +779,19 @@ document.addEventListener('click', async (e) => {
     }
     return;
   }
-  if (action === 'exp-group') { state.expGroup = value; state.expMore = false; syncHashQuery({ group: value }); saveExplorerPrefs(); return renderPage(true); }
+  if (action === 'exp-group') {
+    state.expGroup = value;
+    state.expMore = false;
+    const patch = { group: value };
+    // Config. × Ligue : croisement fin, seuil ≥5 et tri volume par défaut
+    // (voir applyRouteState). Les autres groupes gardent leurs réglages,
+    // sauf le palier ≥5 qui n'existe que pour ce croisement.
+    if (value === 'cfg-lg') { state.expMin = '5'; state.expSort = 'n'; patch.min = '5'; patch.sort = 'n'; }
+    else if (state.expMin === '5') { state.expMin = '20'; patch.min = '20'; }
+    syncHashQuery(patch);
+    saveExplorerPrefs();
+    return renderPage(true);
+  }
   if (action === 'exp-sort') { state.expSort = value; state.expMore = false; syncHashQuery({ sort: value }); saveExplorerPrefs(); return renderPage(true); }
   if (action === 'exp-min') { state.expMin = value; state.expMore = false; syncHashQuery({ min: value }); saveExplorerPrefs(); return renderPage(true); }
   if (action === 'tab') { state.detailTab = el.dataset.tab || value; syncHashQuery({ tab: state.detailTab }); return renderPage(true); }
@@ -771,6 +820,10 @@ document.addEventListener('click', async (e) => {
     state.detailPage = null;
     return renderPage(true);
   }
+  if (action === 'marges-retry') {
+    state.margesError = false;
+    return ensureMarges();
+  }
   if (action === 'movements-retry') {
     if (state.route.name === 'configuration') {
       state.configMovements = null;
@@ -798,6 +851,9 @@ document.addEventListener('click', async (e) => {
     if (!state.alertsInfo && !state._alertsLoading) await loadAlerts();
     const hadFocus = dialogOpen();
     if (hadFocus) refreshFollowDialog(); else openFollowDialog();
+    // Le sélecteur « Configuration » liste aussi les marges : on complète
+    // la liste en arrière-plan, sans fermer la carte déjà ouverte.
+    ensureMarges();
     return;
   }
   if (action === 'follow-draft-mode') {

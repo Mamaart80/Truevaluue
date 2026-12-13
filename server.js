@@ -21,6 +21,8 @@ import {
   normalizeOdds,
   optionsWith,
   performanceByMarketAndLeague,
+  projectConfigurationsForApp,
+  projectPerformanceForApp,
   rankSides,
   simulatedRoi,
   twoProportionPValue,
@@ -1522,7 +1524,9 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/configurations', (req, res) => {
-    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}:${req.query.source || 'observatoire'}`, () => {
+    const parts = ['configurations', 'marges'].includes(String(req.query?.parts)) ? String(req.query.parts) : 'all';
+    const view = String(req.query?.view) === 'app' ? 'app' : '';
+    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}:${req.query.source || 'observatoire'}:${parts}:${view}`, () => {
     // Par défaut, seules les catégories avec au moins un match enregistré
     // sont visibles : le catalogue complet des 72 signatures reste dans
     // le champ `catalogue`, mais la liste `configurations` ne contient
@@ -1697,52 +1701,60 @@ export function createApp(sourcesOrCfg = null) {
           statut: evaluable.length === 0 ? 'aucun résultat' : evaluable.length < labOptions.minSignatureN ? 'échantillon insuffisant' : 'exploitable',
         };
     };
-    const configurations = [...byCode.entries()]
-      // `minN` est un vrai filtre : on ne remonte pas les signatures dont
-      // l'échantillon est trop petit pour être interprété.
-      .filter(([, items]) => items.length >= minN)
-      .map(([code, items]) => buildStats(code, items))
-      .sort((a, b) => b.n - a.n);
+    const wantConfigurations = parts !== 'marges';
+    const wantMarges = parts !== 'configurations';
+    const configurations = wantConfigurations
+      ? [...byCode.entries()]
+        // `minN` est un vrai filtre : on ne remonte pas les signatures dont
+        // l'échantillon est trop petit pour être interprété.
+        .filter(([, items]) => items.length >= minN)
+        .map(([code, items]) => buildStats(code, items))
+        .sort((a, b) => b.n - a.n)
+      : [];
     // Marges : mêmes statistiques regroupées par sous-ensembles de blocs
     // (1 à 3 blocs connus, les autres en `*`). Une observation n'entre dans
     // un groupe que si ses blocs masqués-inclus sont tous connus ; le bloc
     // masqué-out est ignoré quelle que soit sa valeur (connue ou `?`).
     const marges = [];
-    for (let bits = 1; bits < 15; bits += 1) {
-      const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
-      const popcount = mask.reduce((a, b) => a + b, 0);
-      if (popcount === 4) continue;
-      const maskStr = mask.join('');
-      const byMasked = new Map();
-      for (const obs of eligible) {
-        const parts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
-        if (parts.length !== 4) continue;
-        if (!mask.every((keep, idx) => !keep || (parts[idx] && parts[idx] !== '?'))) continue;
-        const key = parts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
-        if (!byMasked.has(key)) byMasked.set(key, []);
-        byMasked.get(key).push(obs);
+    if (wantMarges) {
+      for (let bits = 1; bits < 15; bits += 1) {
+        const mask = [0, 1, 2, 3].map((idx) => (bits >> (3 - idx)) & 1);
+        const popcount = mask.reduce((a, b) => a + b, 0);
+        if (popcount === 4) continue;
+        const maskStr = mask.join('');
+        const byMasked = new Map();
+        for (const obs of eligible) {
+          const signatureParts = String(obs.signature?.code || '').split('|').map((part) => part.trim());
+          if (signatureParts.length !== 4) continue;
+          if (!mask.every((keep, idx) => !keep || (signatureParts[idx] && signatureParts[idx] !== '?'))) continue;
+          const key = signatureParts.map((part, idx) => (mask[idx] ? part : '*')).join(' | ');
+          if (!byMasked.has(key)) byMasked.set(key, []);
+          byMasked.get(key).push(obs);
+        }
+        for (const [code, items] of byMasked.entries()) {
+          if (items.length < minN) continue;
+          marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
+        }
       }
-      for (const [code, items] of byMasked.entries()) {
-        if (items.length < minN) continue;
-        marges.push(buildStats(code, items, { marginal: true, mask: maskStr, blocsConnus: popcount }));
-      }
+      marges.sort((a, b) => b.n - a.n);
     }
-    marges.sort((a, b) => b.n - a.n);
 
-    return {
+    const payload = {
       ok: true,
       version: sources.lab.version,
       catalogue: catalogue72(),
       configurations,
       marges,
-      filtres: { minN, balanced, intensity, market, source: sourceFilter },
+      filtres: { minN, balanced, intensity, market, source: sourceFilter, parts },
     };
+    return view === 'app' ? projectConfigurationsForApp(payload) : payload;
     });
     return sendJson(req, res, 200, payload);
   });
 
   app.get('/api/lab/v2/performance', (req, res) => {
-    const payload = cachedLab(`performance:${req.query.market || 'all'}:${req.query.league || 'all'}:${req.query.minN || ''}`, () => {
+    const view = String(req.query?.view) === 'app' ? 'app' : '';
+    const payload = cachedLab(`performance:${req.query.market || 'all'}:${req.query.league || 'all'}:${req.query.minN || ''}:${view}`, () => {
     const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
     const records = labRecords();
     const market = String(req.query?.market || 'all');
@@ -1803,7 +1815,7 @@ export function createApp(sourcesOrCfg = null) {
         recent: recentOf(rows),
       };
     }
-    return {
+    const payload = {
       ok: true,
       version: sources.lab.version,
       n_observations: filtered.length,
@@ -1814,6 +1826,7 @@ export function createApp(sourcesOrCfg = null) {
       roi_indicatif: simulatedRoi(filtered, labOptions),
       avertissement: 'Performance = qualité de lecture du marché, pas un rendement de pari. ROI indicatif uniquement.',
     };
+    return view === 'app' ? projectPerformanceForApp(payload) : payload;
     });
     return sendJson(req, res, 200, payload);
   });

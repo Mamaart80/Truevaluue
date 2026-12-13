@@ -518,6 +518,18 @@ function intensitesHtml(c) {
 }
 
 export function renderConfigurationDetail(data, code) {
+  // Fiche d'une configuration marginale (code avec `*`) : les marges sont
+  // chargées à la demande, la fiche affiche donc un état explicite plutôt
+  // qu'un « Introuvable » trompeur pendant le chargement.
+  const marginalCode = String(code || '').includes('*');
+  if (marginalCode && data && !data.margesLoaded) {
+    const body = state.margesError
+      ? `<p>Cette configuration marginale n’a pas pu être chargée.</p><p><button type="button" class="btn btn-primary" data-action="marges-retry">Réessayer</button></p>`
+      : `<p>Chargement de la configuration marginale…</p>`;
+    return `${backLink('#/')}
+  <section class="section" role="status" aria-live="polite">${body}</section>
+  <p class="foot">${FOOT}</p>`;
+  }
   const c = data.configurations.find((x) => x.code === code) || (data.marges || []).find((x) => x.code === code);
   if (!c) return notFoundHtml('Cette configuration');
   const tab = state.detailTab || 'marches';
@@ -982,6 +994,16 @@ function explorerHref(r) {
 
 export function explorerListHtml(data) {
   const min = Number(state.expMin) || 0;
+  // Les groupes par bloc lisent data.marges, chargées à la demande.
+  // Afficher un état explicite évite de confondre « pas encore chargé »
+  // avec « aucun résultat ».
+  const marginalGroup = ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup);
+  if (marginalGroup && data && !data.margesLoaded) {
+    if (state.margesError) {
+      return `<div class="empty" role="status"><p>Les combinaisons par bloc n’ont pas pu être chargées.</p><p>Le reste du registre reste consultable.</p><p><button type="button" class="btn btn-primary" data-action="marges-retry">Réessayer</button></p></div>`;
+    }
+    return `<div class="empty" role="status" aria-live="polite"><p>Chargement des combinaisons par bloc…</p><p>Seuls les groupes qui en ont besoin téléchargent ces données.</p></div>`;
+  }
   let rows = buildExplorerRows(data, state.expGroup).filter((r) => r.n >= min);
   const q = normalizeQuery(state.expQuery);
   if (q) {
@@ -995,7 +1017,7 @@ export function explorerListHtml(data) {
   };
   rows = [...rows].sort(by[state.expSort] || by.t);
   const shownRows = state.expMore ? rows : rows.slice(0, 30);
-  if (!rows.length) return `<div class="empty"><p>Aucun résultat pour cette sélection.</p><p><button type="button" class="btn" data-action="exp-reset">Réinitialiser les filtres</button>${state.expOpen === false ? ' <button type="button" class="btn" data-action="exp-toggle">Ouvrir les filtres</button>' : ''}</p></div>`;
+  if (!rows.length) return `<div class="empty"><p>Aucun résultat pour cette sélection.</p>${state.expGroup === 'cfg-lg' && String(state.expMin) !== '0' ? `<p>Config. × Ligue n’a encore aucune ligne à ≥${esc(String(state.expMin))} joués : le croisement existe en plus petits échantillons.</p><p><button type="button" class="btn btn-primary" data-action="exp-min" data-value="0">Afficher tous les échantillons</button></p>` : ''}<p><button type="button" class="btn" data-action="exp-reset">Réinitialiser les filtres</button>${state.expOpen === false ? ' <button type="button" class="btn" data-action="exp-toggle">Ouvrir les filtres</button>' : ''}</p></div>`;
   return `<p class="result-count" aria-live="polite">${rows.length} groupe${rows.length > 1 ? 's' : ''} · ${String(state.expMin) !== '0' ? `≥${state.expMin} joués · ` : ''}triés par ${{ t: 'taux', br: 'précision', roi: 'ROI', n: 'volume' }[state.expSort] || 'taux'}</p>
   <div class="led">${shownRows.map((r, idx) => {
     const context = r.cfg
@@ -1048,12 +1070,18 @@ function explorerControlsHtml(data, resultCount = null) {
   }
   const groupOf = () => (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
   const sortLabels = { t: 'Taux', br: 'Précision', roi: 'ROI', n: 'Volume' };
-  const isDefault = state.expGroup === 'cfg' && state.expSort === 't' && String(state.expMin) === '20' && !state.expQuery;
+  const isDefault = (state.expGroup === 'cfg' && state.expSort === 't' && String(state.expMin) === '20' && !state.expQuery)
+    || (state.expGroup === 'cfg-lg' && state.expSort === 'n' && String(state.expMin) === '5' && !state.expQuery);
+  // Config. × Ligue est un croisement fin : les seuils élevés vident la
+  // liste (max réel ~11 joués par cellule), « Tous » met en tête des
+  // cellules à 1–2 matchs. Il a donc ses propres paliers.
+  const minOptions = state.expGroup === 'cfg-lg'
+    ? [['0', 'Tous'], ['5', '≥ 5 joués'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués']]
+    : [['0', 'Tous'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués'], ['100', '≥ 100 joués']];
   const summaryParts = [groupOf()];
   if (state.expSort !== 't') summaryParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
   summaryParts.push(state.expMin === '0' ? 'tous échantillons' : `≥${state.expMin} joués`);
   if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
-  const advOpen = ADVANCED_GROUPS.some(([v]) => v === state.expGroup);
   const panelOpen = state.expOpen !== false;
   const grpCell = ([v, l]) => fcell('exp-group', v, l, state.expGroup, counts[v] ? `${counts[v]} groupes` : '');
   return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="Filtres de l'Explorer">
@@ -1071,7 +1099,7 @@ function explorerControlsHtml(data, resultCount = null) {
       <div class="exp-grid" role="group" aria-label="Regrouper par">
         ${PRIMARY_GROUPS.map(grpCell).join('')}
       </div>
-      <details class="exp-advanced" ${advOpen ? 'open' : ''}>
+      <details class="exp-advanced" open>
         <summary>Combinaisons avancées ${ADVANCED_GROUPS.some(([v]) => v === state.expGroup) ? `· ${esc(groupOf())}` : ''}</summary>
         <div class="exp-grid" role="group" aria-label="Combinaisons avancées">
           ${ADVANCED_GROUPS.map(grpCell).join('')}
@@ -1087,9 +1115,11 @@ function explorerControlsHtml(data, resultCount = null) {
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>03</span> Échantillon minimum</h2>
       <div class="exp-grid exp-grid-4" role="group" aria-label="Échantillon minimal">
-        ${fcell('exp-min', '0', 'Tous', state.expMin)}${fcell('exp-min', '10', '≥ 10 joués', state.expMin)}${fcell('exp-min', '20', '≥ 20 joués', state.expMin)}${fcell('exp-min', '100', '≥ 100 joués', state.expMin)}
+        ${minOptions.map(([v, l]) => fcell('exp-min', v, l, state.expMin)).join('')}
       </div>
-      <p class="exp-sec-note">Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.</p>
+      <p class="exp-sec-note">${state.expGroup === 'cfg-lg'
+        ? 'Config. × Ligue est un croisement fin : ≥5 joués et tri par volume par défaut. « Tous » montre aussi les cellules à 1–2 matchs, peu conclusives.'
+        : 'Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.'}</p>
     </section>
     </div>
   </div>`;
@@ -1105,7 +1135,7 @@ export function renderExplorer(data) {
   <div id="exp-list">${explorerListHtml(data)}</div>
   ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule quand au moins 10 paris sont cotés.</p>' : ''}
   <p class="note">Touchez un groupe pour ouvrir sa fiche ; les lignes croisées proposent aussi la fiche de l’autre dimension.</p>
-  <p class="note">Taux 1X2 : part des matchs où le favori Résultat (1X2) s’est imposé. ROI affiché : meilleur marché de la ligne (configuration, ligue ou zone) ; ROI du marché concerné pour les lignes marché.</p>
+  <p class="note">Taux 1X2 : part des matchs où le favori Résultat (1X2) s’est imposé. ROI affiché : meilleur marché coté au moins 10 fois dans le périmètre de la ligne (configuration, ligue ou zone) ; à défaut, ROI poolé de ce même périmètre. Pour les lignes marché, ROI du marché concerné.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
