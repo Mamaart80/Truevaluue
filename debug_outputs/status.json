@@ -10,7 +10,7 @@
     "Explorer mobile 390px : 0 occurrence de 'ROI' dans le texte rendu (CSS .rm .nn display:none <=760px) alors que le desktop l'affiche — symptome telephone exact",
     "Apres correctif (local, Playwright 390px) : onglet Ligues config complete 29 ROI% affiches (17 'ROI —' sous 10 cotes), marge 53 ROI% (12 'ROI —') ; Explorer Zone x Marche 7 ROI% visibles (23 'ROI —' sous seuil), Config. x Ligue 29/30 ROI% ; fiches ligue/zone rendent le ROI par configuration"
   ],
-  "approval": "Oui, plan complet approuve par l'utilisateur (question explicite 2026-12-13). Deploiement et commit/push non inclus : accord separe requis (AGENTS.md).",
+  "approval": "Oui, plan complet approuve par l'utilisateur (question explicite 2026-12-13), puis 'commite et deploie' explicite le meme jour.",
   "fix_applied_local": [
     "site/modules/core.js : configLeagueRoi() (meilleur marche prioritaire, repli roi_par_ligue poolé si staked>=10, flag pooled) + pooledRoi() ; branches followBestRoi cfg+lg, Explorer cfg-lg (roiLabel seulement si non-pooled), Explorer zone-mk (agregation cellules)",
     "site/modules/views.js : configLeaguesHtml via configLeagueRoi ; bestRoiHtml/bestTile gerent pooled en 'ROI x %' simple ; fiches ligue/zone rendent bestRoiHtml(x.bestRoi) (zone : meilleur marche cherche dans les ligues de la zone + repli poole)",
@@ -23,12 +23,17 @@
     "test": "175/175 pass",
     "verify_ui": "OK (aucune erreur JS/console)",
     "browser_local_mobile390": "ROI affiches aux 6 endroits ; ROI — residuels uniquement sous 10 paris cotes (conforme GLOSSARY.md)",
-    "prod_browser": "non rejoue apres correctif : deploiement requis"
+    "prod_browser": "OK apres deploy (Playwright 390px sur workers.dev) : cfg-ligues 42 ROI% / 14 ROI—, marge-ligues 62 ROI% / 9 ROI—, Explorer zone-mk 11 ROI% visibles, cfg-lg 30/30, fiches ligue/zone avec ROI ; 0 erreur ; assets prod identiques au commit"
+  },
+  "deploy": {
+    "commit": "db26441 (branche main, local — non pushe)",
+    "worker_version": "0db3154a-7e36-4dbc-ade7-c1b2daf83eec",
+    "url": "https://truevalue.ratdepromo80.workers.dev"
   },
   "not_done": [
-    "Aucun commit/push/deploiement Worker (accord explicite separe requis). Pour deployer : npm run worker:deploy",
+    "Push vers GitHub non effectue (non demande) : commit db26441 local sur main",
     "Restauration de par_ligue_marche pour les marges volontairement exclue (risque payload/CPU Worker, inutile)",
     "MIN_ROI_STAKED (10) conserve"
   ],
-  "status": "fixed-locally-awaiting-deploy-approval"
+  "status": "fixed-committed-deployed-verified-prod"
 }
