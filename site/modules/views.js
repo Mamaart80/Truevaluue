@@ -7,7 +7,7 @@ import { t } from './i18n.js';
 import {
   esc, fmtPct, fmt1, fmtInt, fmtBrier, fmtRoi, roiFrom, precisionLabel, precisionColor,
   precisionBar, signatureLabel, marketLabel, goalMarketLabel, plur, favoriteLabel,
-  evaluableStats, dayLabel, timeLabel, followMatches, followBestRoi, bestMarketRoi, followTitle, leagueStyle,
+  evaluableStats, dayLabel, timeLabel, followMatches, followBestRoi, bestMarketRoi, configLeagueRoi, pooledRoi, followTitle, leagueStyle,
   buildExplorerRows, decodeSignature, zoneOfLeagueName,
 } from './core.js';
 
@@ -112,12 +112,14 @@ function roiHtml(roi) {
 // le ROI global tous marchés confondus.
 function bestRoiHtml(best) {
   if (!best || best.roiPct == null) return roiHtml(null);
+  if (best.pooled) return roiHtml(best.roiPct);
   const denom = best.staked != null ? ` <span class="muted">(${plur(best.staked, 'pari coté', 'paris cotés')}, max de 6)</span>` : '';
   return `<span class="${best.roiPct >= 0 ? 'good' : 'bad'}"><span class="muted">Meilleur marché :</span> ${esc(best.label)} ${fmtRoi(best.roiPct)}${denom}</span>`;
 }
 
 function bestTile(best) {
   if (!best) return ['Meilleur marché', '—', ''];
+  if (best.pooled) return ['ROI du périmètre', fmtRoi(best.roiPct), best.roiPct >= 0 ? 'good' : 'bad'];
   const denom = best.staked != null ? ` (${plur(best.staked, 'pari coté', 'paris cotés')}, max de 6)` : '';
   return [`Meilleur marché : ${best.label}${denom}`, fmtRoi(best.roiPct), best.roiPct >= 0 ? 'good' : 'bad'];
 }
@@ -596,7 +598,7 @@ function configLeaguesHtml(data, c) {
       const own = c.own.filter((m) => m.league === name);
       const s = evaluableStats(own);
       return {
-        name, bestRoi: bestMarketRoi(c.par_ligue_marche?.[name]), n: r.n ?? own.length,
+        name, bestRoi: configLeagueRoi(c, name), n: r.n ?? own.length,
         taux: Number.isFinite(r.taux) ? r.taux : s.taux,
       };
     })
@@ -721,7 +723,20 @@ export function renderZoneDetail(data, name) {
     : { evaluable: null, taux: z.taux, brier: z.brier };
   const bestAll = data.configurations
     .map((c) => {
-      const bestRoi = bestMarketRoi(c.par_ligue_marche?.[name]);
+      // par_ligue_marche est indexé par ligue, jamais par zone : meilleur
+      // marché cherché dans les ligues de la zone, repli ROI poolé de zone.
+      let bestRoi = null;
+      for (const [lg, cells] of Object.entries(c.par_ligue_marche || {})) {
+        if (zoneOfLeague(lg) !== name) continue;
+        const b = bestMarketRoi(cells);
+        if (b && (!bestRoi || b.roiPct > bestRoi.roiPct)) bestRoi = b;
+      }
+      if (!bestRoi) {
+        const pooled = pooledRoi(Object.entries(c.roi_par_ligue || {})
+          .filter(([lg]) => zoneOfLeague(lg) === name)
+          .map(([, r]) => r));
+        if (pooled) bestRoi = { key: null, label: null, roiPct: pooled.roiPct, staked: pooled.staked, pooled: true };
+      }
       let evaluable = 0;
       let hits = 0;
       for (const [lg, r] of Object.entries(c.roi_par_ligue || {})) {
@@ -743,7 +758,7 @@ export function renderZoneDetail(data, name) {
     ? `${counts.evaluable} joués évaluables · ${counts.up} à venir`
     : 'Chargement des compteurs…';
   const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette zone (échantillons ≥20)' : 'Configurations observées dans cette zone'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
   </section>`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div>${followHeadButtons({ zone: z.name })}</div>
@@ -770,7 +785,7 @@ export function renderLeagueDetail(data, name) {
   const upcomingCount = counts ? counts.up : l.upcoming;
   const bestAll = data.configurations
     .map((c) => {
-      const bestRoi = bestMarketRoi(c.par_ligue_marche?.[name]);
+      const bestRoi = configLeagueRoi(c, name);
       const r = c.roi_par_ligue?.[name];
       if (r && Number.isFinite(r.taux)) {
         return { code: c.code, label: c.label, evaluable: r.evaluable ?? 0, taux: r.taux, bestRoi };
@@ -785,7 +800,7 @@ export function renderLeagueDetail(data, name) {
   const best = (bestQualified ? bestPool : bestAll).slice(0, 5);
   const fallbackPage = page || { matchs: [...l.matches].sort((a, b) => b.at - a.at).slice(0, 20), total: l.matches.length };
   const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette ligue (échantillons ≥20)' : 'Configurations observées dans cette ligue'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b></span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
+  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
   </section>`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followHeadButtons({ lg: l.name })}</div>

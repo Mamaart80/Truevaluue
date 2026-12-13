@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bestMarketRoi, bestMarketRoiFromCells, goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf, roiFrom } from '../site/modules/core.js';
+import { bestMarketRoi, bestMarketRoiFromCells, configLeagueRoi, goalMarketLabel, goalsProfileLabel, matchHit, outcomeOf, pooledRoi, roiFrom } from '../site/modules/core.js';
 
 test('outcomeOf : le score réel, jamais le favori', () => {
   assert.equal(outcomeOf('2-0'), '1');
@@ -68,6 +68,67 @@ test('bestMarketRoiFromCells : meilleur marché d\'une ligue ou d\'une zone', ()
   const zone = bestMarketRoiFromCells(cells, (c) => c.league.startsWith('FRANCE'));
   assert.equal(zone.roiPct, 12, 'le cell masqué (<10 cotés) ne gagne pas malgré 90 %');
   assert.equal(bestMarketRoiFromCells(cells, () => false), null);
+});
+
+test('configLeagueRoi : meilleur marché prioritaire, repli roi_par_ligue poolé sinon', () => {
+  const cfg = {
+    par_ligue_marche: {
+      'ENGLAND: Championship': {
+        '1x2': { favorite: '1', roi_indicatif: { staked: 9, roiPct: -48.2 } },
+        btts: { favorite: 'Oui', roi_indicatif: { staked: 9, roiPct: 40.2 } },
+      },
+    },
+    roi_par_ligue: {
+      'ENGLAND: Championship': { staked: 51, profitUnits: -2.7, roiPct: -5.3, n: 11, evaluable: 9 },
+    },
+  };
+  // Aucun marché coté 10 fois dans la ligue : repli sur le ROI du périmètre
+  // configuration×ligue, distingué (pooled) pour ne pas le nommer « meilleur marché ».
+  assert.deepEqual(configLeagueRoi(cfg, 'ENGLAND: Championship'),
+    { key: null, label: null, roiPct: -5.3, staked: 51, pooled: true });
+  // Un marché franchit le seuil : il prime sur le ROI poolé.
+  cfg.par_ligue_marche['ENGLAND: Championship'].btts.roi_indicatif.staked = 11;
+  const best = configLeagueRoi(cfg, 'ENGLAND: Championship');
+  assert.equal(best.pooled, false);
+  assert.equal(best.key, 'btts');
+  assert.equal(best.roiPct, 40.2);
+});
+
+test('configLeagueRoi : marges sans par_ligue_marche et seuil < 10 cotés', () => {
+  // Payload marge (allègement Worker) : par_ligue_marche absent, roi_par_ligue seul.
+  const marge = { roi_par_ligue: { 'GERMANY: 2. Bundesliga': { staked: 64, profitUnits: 0.7, roiPct: 1.1, n: 21 } } };
+  assert.deepEqual(configLeagueRoi(marge, 'GERMANY: 2. Bundesliga'),
+    { key: null, label: null, roiPct: 1.1, staked: 64, pooled: true });
+  // Sous le seuil de 10 paris cotés : aucun ROI inventé.
+  const petit = { roi_par_ligue: { 'X: Y': { staked: 6, profitUnits: 3, roiPct: 50, n: 2 } } };
+  assert.equal(configLeagueRoi(petit, 'X: Y'), null);
+  assert.equal(configLeagueRoi({}, 'X: Y'), null);
+  assert.equal(configLeagueRoi(null, 'X: Y'), null);
+});
+
+test('pooledRoi : somme staked/profitUnits, masque < 10 cotés conservé', () => {
+  assert.deepEqual(pooledRoi([{ staked: 6, profitUnits: 3 }, { staked: 6, profitUnits: -1 }]),
+    { roiPct: 16.7, staked: 12 });
+  assert.equal(pooledRoi([{ staked: 4, profitUnits: 3 }, { staked: 5, profitUnits: -1 }]), null);
+  assert.equal(pooledRoi([{ staked: 0, profitUnits: null }, null, undefined]), null);
+  assert.equal(pooledRoi([]), null);
+  assert.equal(pooledRoi(null), null);
+});
+
+test('buildExplorerRows zone-mk : ROI poolé des cellules au lieu de null en dur', () => {
+  const data = {
+    cells: [
+      { market: 'btts', league: 'ENGLAND: Premier League', n: 20, hits: 12, brier: 0.21, roi_indicatif: { staked: 18, profitUnits: 3.6, roiPct: 20 } },
+      { market: 'btts', league: 'ENGLAND: Championship', n: 20, hits: 10, brier: 0.23, roi_indicatif: { staked: 12, profitUnits: -1.2, roiPct: -10 } },
+      { market: '1x2', league: 'ENGLAND: Premier League', n: 4, hits: 2, brier: 0.25, roi_indicatif: { staked: 4, profitUnits: 2, roiPct: 50 } },
+    ],
+  };
+  const rows = buildExplorerRows(data, 'zone-mk');
+  const btts = rows.find((r) => r.zone === 'ENGLAND' && r.mk === 'btts');
+  // (3,6 − 1,2) / 30 paris cotés = +8,0 %.
+  assert.equal(btts.roi, 8);
+  const unX = rows.find((r) => r.zone === 'ENGLAND' && r.mk === '1x2');
+  assert.equal(unX.roi, null, '4 paris cotés seulement : ROI masqué, pas inventé');
 });
 
 test('goalMarketLabel : la direction du favori est explicite, la clé reste stable', () => {

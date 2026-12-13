@@ -1473,7 +1473,11 @@ a.old-hero { text-decoration: none; color: inherit; }
   .band { grid-template-columns: 1fr; }
   .led .r { flex-wrap: wrap; }
   .rm { grid-template-columns: 1fr auto; flex: 1 1 100%; padding-bottom: 6px; }
-  .rm .ix, .rm .nn { display: none; }
+  .rm .ix { display: none; }
+  /* .nn porte l'échantillon et le ROI de la ligne : masqués sur téléphone,
+     le ROI des groupes sans « meilleur marché » disparaissait entièrement
+     (l'intro d'Explorer promet échantillon + taux + précision + ROI). */
+  .rm .nn { grid-column: 1 / -1; text-align: left; }
   .rbar, .rm .tg, .tgs, .lkr { grid-column: 1 / -1; }
   .fb { margin: 0 0 16px 18px; }
   .grow-row, .mrow { padding-inline: 10px 10px; }

@@ -78,6 +78,39 @@ export function bestMarketRoiFromCells(cells, predicate) {
   return best;
 }
 
+// ROI d'une ligue dans une configuration : meilleur marché du périmètre
+// (par_ligue_marche, marchés cotés >= 10) ; à défaut, ROI du périmètre
+// configuration×ligue déjà servi (roi_par_ligue, paris cotés >= 10),
+// distingué par `pooled: true` (ROI simple, jamais un « meilleur marché »).
+// Indispensable pour les marges, dont le payload ne porte pas
+// par_ligue_marche (allègement Worker) : sans ce repli, leur ROI est
+// toujours absent alors que roi_par_ligue le calcule déjà.
+export function configLeagueRoi(c, lg) {
+  const best = bestMarketRoi(c?.par_ligue_marche?.[lg]);
+  if (best) return { ...best, pooled: false };
+  const r = c?.roi_par_ligue?.[lg];
+  const roiPct = roiFrom(r);
+  if (roiPct == null) return null;
+  return { key: null, label: null, roiPct, staked: num(r.staked), pooled: true };
+}
+
+// ROI poolé d'entrées portant staked/profitUnits (cellules zone×marché,
+// roi_par_ligue d'une zone...) : même masque >= 10 paris cotés que roiFrom,
+// jamais inventé sous le seuil.
+export function pooledRoi(entries) {
+  let staked = 0;
+  let profit = 0;
+  for (const e of entries || []) {
+    const s = num(e?.staked);
+    const p = num(e?.profitUnits);
+    if (s == null || p == null || s <= 0) continue;
+    staked += s;
+    profit += p;
+  }
+  if (staked < MIN_ROI_STAKED) return null;
+  return { roiPct: Math.round((profit / staked) * 1000) / 10, staked };
+}
+
 // Préfixe de zone d'une ligue (« ENGLAND: … » -> « ENGLAND »).
 export function zoneOfLeagueName(lg) {
   const n = txt(lg);
@@ -687,7 +720,7 @@ export function followBestRoi(f) {
       const roiPct = roiFrom(entry?.roi_indicatif);
       return roiPct == null ? null : { key: f.mk, label: goalMarketLabel(f.mk, txt(entry?.favorite) || null), roiPct, staked: num(entry?.roi_indicatif?.staked) };
     }
-    if (f.lg) return bestMarketRoi(c.par_ligue_marche?.[f.lg]);
+    if (f.lg) return configLeagueRoi(c, f.lg);
     return c.bestRoi ?? bestMarketRoi(c.marches);
   }
   if (f.mk) {
@@ -773,11 +806,11 @@ export function buildExplorerRows(data, group = 'cfg') {
       for (const [name, r] of Object.entries(c.roi_par_ligue || {})) {
         const s = evaluableStats(c.own.filter((m) => m.league === name));
         if (!r.n && !s.evaluable && !r.evaluable) continue;
-        const bestLg = bestMarketRoi(c.par_ligue_marche?.[name]);
+        const bestLg = configLeagueRoi(c, name);
         rows.push({
           label: `${c.label} · ${name}`,
           detail: c.code,
-          taux: num(r.taux) ?? s.taux, brier: num(r.brier) ?? s.brier, roi: bestLg?.roiPct ?? null, roiLabel: bestLg?.label ?? null, n: num(r.evaluable) ?? s.evaluable,
+          taux: num(r.taux) ?? s.taux, brier: num(r.brier) ?? s.brier, roi: bestLg?.roiPct ?? null, roiLabel: bestLg && !bestLg.pooled ? bestLg.label : null, n: num(r.evaluable) ?? s.evaluable,
           mk: null, lg: name, cfg: c.code,
         });
       }
@@ -790,10 +823,13 @@ export function buildExplorerRows(data, group = 'cfg') {
     for (const cell of data.cells || []) {
       const zone = zoneOf(cell.league);
       const key = `${zone}||${cell.market}`;
-      const cur = agg.get(key) || { zone, market: cell.market, n: 0, hits: 0, brierSum: 0 };
+      const cur = agg.get(key) || { zone, market: cell.market, n: 0, hits: 0, brierSum: 0, staked: 0, profit: 0 };
       cur.n += num(cell.n) ?? 0;
       cur.hits += num(cell.hits) ?? 0;
       if (Number.isFinite(cell.brier)) cur.brierSum += cell.brier * (num(cell.n) ?? 0);
+      const s = num(cell.roi_indicatif?.staked);
+      const p = num(cell.roi_indicatif?.profitUnits);
+      if (s != null && p != null && s > 0) { cur.staked += s; cur.profit += p; }
       agg.set(key, cur);
     }
     return [...agg.values()].map((a) => ({
@@ -801,7 +837,7 @@ export function buildExplorerRows(data, group = 'cfg') {
       detail: `${a.n} évaluations (tous marchés)`,
       taux: a.n ? Math.round((a.hits / a.n) * 1000) / 10 : null,
       brier: a.n ? Math.round((a.brierSum / a.n) * 1000) / 1000 : null,
-      roi: null, n: a.n, mk: a.market, lg: null, cfg: null, zone: a.zone, zoneMk: true,
+      roi: pooledRoi([{ staked: a.staked, profitUnits: a.profit }])?.roiPct ?? null, n: a.n, mk: a.market, lg: null, cfg: null, zone: a.zone, zoneMk: true,
     }));
   }
   if (group === 'zone') {

@@ -1,27 +1,34 @@
 {
-  "subject": "Page affichée à la connexion sur l'app",
+  "subject": "ROI non affiché à certains endroits en prod (Mini App Telegram)",
   "diagnosis": "debug_outputs/DIAGNOSIS.md",
   "patch_plan": "debug_outputs/PATCH_PLAN.md",
-  "likely_cause_category": "Intégration Telegram : paramètres de lancement (#tgWebAppData) non filtrés par parseRoute -> page Introuvable à l'ouverture Mini App (régression du lot route inconnue) ; SDK telegram-web-app.js jamais chargé -> window.Telegram undefined, aucune authentification possible",
+  "likely_cause_category": "Affichage client : ROI lu uniquement via par_ligue_marche (vide pour les marges, sous le seuil 10 cotes/marche aux perimetres fins) ; roi: null en dur pour Explorer Zone x Marche ; bestRoi calcule mais non rendu (et cherche par nom de zone dans une map indexee par ligue) en fiches ligue/zone ; colonne .nn (echantillon+ROI Explorer) masquee en CSS sur mobile <=760px. Donnees et payloads prod complets.",
   "evidence": [
-    "Playwright prod, URL /#tgWebAppData=fake&tgWebAppVersion=7.2 -> h1 'Introuvable' (au lieu de l'accueil)",
-    "Idem avec faux SDK Telegram injecté : POST /api/auth/telegram bien émis, mais toujours Introuvable",
-    "GET / en navigateur fr-FR : skeleton 'Chargement des données…' à t=350ms et t=1500ms, accueil complet ensuite (~4s), window.Telegram=undefined (normal hors Telegram)",
-    "site/index.html servi : aucun <script> telegram.org (seul /app.js), alors que CSP script-src autorise déjà telegram.org",
-    "Admin Profil : connexion par code fonctionnelle (vérifié session précédente)"
+    "Prod workers.dev 200 health/ready ; assets prod identiques au depot HEAD (hashes) ; payloads complets (927 obs.) — pas un probleme de donnees/deploiement/minification",
+    "Playwright mobile prod : 0 erreur JS/HTTP>=400 ; PAYMENTS_ENABLED off (verrou Pro hors cause)",
+    "Simulation client sur payload prod : onglet Ligues 428/429 (completes) et 3618/3618 (marges) lignes en 'ROI —' ; roi_par_ligue.staked>=10 sur 200/429 et 2309/3618 lignes",
+    "Explorer mobile 390px : 0 occurrence de 'ROI' dans le texte rendu (CSS .rm .nn display:none <=760px) alors que le desktop l'affiche — symptome telephone exact",
+    "Apres correctif (local, Playwright 390px) : onglet Ligues config complete 29 ROI% affiches (17 'ROI —' sous 10 cotes), marge 53 ROI% (12 'ROI —') ; Explorer Zone x Marche 7 ROI% visibles (23 'ROI —' sous seuil), Config. x Ligue 29/30 ROI% ; fiches ligue/zone rendent le ROI par configuration"
   ],
-  "browser_home_ok": true,
-  "approval": "Utilisateur : oui, corriger + déployer (question explicite)",
-  "status": "fixed-and-deployed",
-  "fix": [
-    "parseRoute (site/app.js) : filtre les segments tgWebApp*= du fragment avant routage",
-    "site/index.html : <script src=https://telegram.org/js/telegram-web-app.js> dans le head (CSP déjà compatible)",
-    "syncFollows (core.js) : aucun POST sans jeton de session"
+  "approval": "Oui, plan complet approuve par l'utilisateur (question explicite 2026-12-13). Deploiement et commit/push non inclus : accord separe requis (AGENTS.md).",
+  "fix_applied_local": [
+    "site/modules/core.js : configLeagueRoi() (meilleur marche prioritaire, repli roi_par_ligue poolé si staked>=10, flag pooled) + pooledRoi() ; branches followBestRoi cfg+lg, Explorer cfg-lg (roiLabel seulement si non-pooled), Explorer zone-mk (agregation cellules)",
+    "site/modules/views.js : configLeaguesHtml via configLeagueRoi ; bestRoiHtml/bestTile gerent pooled en 'ROI x %' simple ; fiches ligue/zone rendent bestRoiHtml(x.bestRoi) (zone : meilleur marche cherche dans les ligues de la zone + repli poole)",
+    "site/style.css : mobile <=760px, .rm .nn affichee pleine largeur (echantillon+ROI Explorer visibles sur telephone), .ix seul masque",
+    "test/dataOutcome.test.js : +4 tests (configLeagueRoi priorite/repli, marges sans par_ligue_marche, seuil <10, pooledRoi, Explorer zone-mk)"
   ],
   "verification": {
-    "tests": "build OK, lint OK, 159/159",
-    "deploy": "wrangler -> 2aff9649-dcbc-457e-a2b4-eed33e2877b6",
-    "prod_playwright": "URL lancement Telegram -> accueil Observatoire (SDK réel : POST /api/auth/telegram émis depuis les données de lancement) ; SDK chargé en navigateur classique sans erreur ; faux SDK -> accueil ; navigateur normal inchangé, plus de POST alertes anonyme au boot"
+    "build": "OK (assets minifies regeneres)",
+    "lint": "OK",
+    "test": "175/175 pass",
+    "verify_ui": "OK (aucune erreur JS/console)",
+    "browser_local_mobile390": "ROI affiches aux 6 endroits ; ROI — residuels uniquement sous 10 paris cotes (conforme GLOSSARY.md)",
+    "prod_browser": "non rejoue apres correctif : deploiement requis"
   },
-  "not_done": "Aucun commit/push pour ce lot (en attente de demande explicite)"
+  "not_done": [
+    "Aucun commit/push/deploiement Worker (accord explicite separe requis). Pour deployer : npm run worker:deploy",
+    "Restauration de par_ligue_marche pour les marges volontairement exclue (risque payload/CPU Worker, inutile)",
+    "MIN_ROI_STAKED (10) conserve"
+  ],
+  "status": "fixed-locally-awaiting-deploy-approval"
 }
