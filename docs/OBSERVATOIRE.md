@@ -294,8 +294,10 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
 - Le ROI est indicatif uniquement (pas de cote réellement obtenue). Il utilise
   la cote de clôture ; à défaut, la cote enregistrée dès la collecte du match
   (`consensusOdds`, puis `odds[0]` ou `rawPct` pour les anciennes observations).
-  Le seuil d'affichage (10) porte sur le nombre de paris cotés `staked`, pas sur
-  le nombre de matchs : un match couvre jusqu'à six marchés.
+  Le ROI est affiché dès qu'il est calculable (au moins un pari coté
+  `staked`), sans limite d'échantillon depuis le 2026-12-13 — la taille
+  de l'échantillon reste lisible via le nombre de matchs joués. Un match
+  couvre jusqu'à six marchés, donc `staked` compte des paris, pas des matchs.
 - Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
   « Moins de 2,5 buts »). La clé de marché (`over-under-2-5`) reste stable pour
   les filtres et les suivis.

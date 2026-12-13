@@ -27,8 +27,9 @@ test('matchHit : un favori « nul » (X/N) est unifié, le succès 1/X/2 est rec
   assert.equal(matchHit('1', 'xx'), null);
 });
 
-test('roiFrom : masque un ROI sur moins de 10 signaux ou paris cotés', () => {
-  assert.equal(roiFrom({ staked: 9, roiPct: 12.5 }), null);
+test('roiFrom : sans limite de paris cotés, nul seulement si non calculable', () => {
+  assert.equal(roiFrom({ staked: 9, roiPct: 12.5 }), 12.5);
+  assert.equal(roiFrom({ staked: 1, roiPct: -100 }), -100);
   assert.equal(roiFrom({ staked: 10, roiPct: 12.5 }), 12.5);
   assert.equal(roiFrom({ staked: 12, roiPct: 12.5 }, 10, 2), null);
   assert.equal(roiFrom({ staked: 12, roiPct: 12.5 }, 10, 10), 12.5);
@@ -38,7 +39,7 @@ test('roiFrom : masque un ROI sur moins de 10 signaux ou paris cotés', () => {
   assert.equal(roiFrom({ n: 3, staked: 18, roiPct: 7 }), 7);
 });
 
-test('bestMarketRoi : le marché le plus rentable parmi ceux cotés au moins 10 fois', () => {
+test('bestMarketRoi : le marché le plus rentable parmi ceux au ROI calculable', () => {
   const best = bestMarketRoi({
     '1x2': { favorite: '1', roi_indicatif: { staked: 22, roiPct: 19.6 } },
     btts: { favorite: 'Oui', roi_indicatif: { staked: 22, roiPct: -19.8 } },
@@ -46,10 +47,10 @@ test('bestMarketRoi : le marché le plus rentable parmi ceux cotés au moins 10 
     'over-under-2-5': { favorite: 'Over', roi_indicatif: { staked: 9, roiPct: 80 } },
     'over-under-3-5': { favorite: 'Under', roi_indicatif: { staked: 22, roiPct: -5 } },
   });
-  // half-time (15 cotés) l'emporte sur 1x2 ; over-under-2-5 est masqué (<10 cotés).
-  assert.deepEqual(best, { key: 'half-time', label: 'Mi-temps', roiPct: 40, staked: 15 });
-  const onlyMasked = bestMarketRoi({ '1x2': { favorite: '1', roi_indicatif: { staked: 3, roiPct: 70 } } });
-  assert.equal(onlyMasked, null, 'aucun marché coté 10 fois = pas de meilleur marché');
+  // Sans limite : over-under-2-5 (9 cotés, +80 %) l'emporte sur half-time (15 cotés, +40 %).
+  assert.deepEqual(best, { key: 'over-under-2-5', label: 'Plus de 2,5 buts', roiPct: 80, staked: 9 });
+  const onlySmall = bestMarketRoi({ '1x2': { favorite: '1', roi_indicatif: { staked: 3, roiPct: 70 } } });
+  assert.deepEqual(onlySmall, { key: '1x2', label: 'Résultat', roiPct: 70, staked: 3 }, 'même à 3 paris cotés, le ROI calculable est retenu');
   assert.equal(bestMarketRoi(null), null);
   assert.equal(bestMarketRoi({}), null);
   const buts = bestMarketRoi({ 'over-under-2-5': { favorite: 'Over', roi_indicatif: { staked: 12, roiPct: 3 } } });
@@ -66,7 +67,7 @@ test('bestMarketRoiFromCells : meilleur marché d\'une ligue ou d\'une zone', ()
   const ligue = bestMarketRoiFromCells(cells, (c) => c.league === 'FRANCE: Ligue 1');
   assert.deepEqual(ligue, { key: 'btts', label: 'BTTS', roiPct: 12, staked: 20 });
   const zone = bestMarketRoiFromCells(cells, (c) => c.league.startsWith('FRANCE'));
-  assert.equal(zone.roiPct, 12, 'le cell masqué (<10 cotés) ne gagne pas malgré 90 %');
+  assert.equal(zone.roiPct, 90, 'sans limite : la cellule FRANCE Ligue 2 (4 cotés, +90 %) gagne la zone');
   assert.equal(bestMarketRoiFromCells(cells, () => false), null);
 });
 
@@ -82,34 +83,29 @@ test('configLeagueRoi : meilleur marché prioritaire, repli roi_par_ligue poolé
       'ENGLAND: Championship': { staked: 51, profitUnits: -2.7, roiPct: -5.3, n: 11, evaluable: 9 },
     },
   };
-  // Aucun marché coté 10 fois dans la ligue : repli sur le ROI du périmètre
-  // configuration×ligue, distingué (pooled) pour ne pas le nommer « meilleur marché ».
-  assert.deepEqual(configLeagueRoi(cfg, 'ENGLAND: Championship'),
-    { key: null, label: null, roiPct: -5.3, staked: 51, pooled: true });
-  // Un marché franchit le seuil : il prime sur le ROI poolé.
-  cfg.par_ligue_marche['ENGLAND: Championship'].btts.roi_indicatif.staked = 11;
+  // Sans limite de cotés : le meilleur marché (BTTS, 9 cotés) prime sur le poolé.
   const best = configLeagueRoi(cfg, 'ENGLAND: Championship');
   assert.equal(best.pooled, false);
   assert.equal(best.key, 'btts');
   assert.equal(best.roiPct, 40.2);
 });
 
-test('configLeagueRoi : marges sans par_ligue_marche et seuil < 10 cotés', () => {
+test('configLeagueRoi : marges sans par_ligue_marche, petit échantillon calculable', () => {
   // Payload marge (allègement Worker) : par_ligue_marche absent, roi_par_ligue seul.
   const marge = { roi_par_ligue: { 'GERMANY: 2. Bundesliga': { staked: 64, profitUnits: 0.7, roiPct: 1.1, n: 21 } } };
   assert.deepEqual(configLeagueRoi(marge, 'GERMANY: 2. Bundesliga'),
     { key: null, label: null, roiPct: 1.1, staked: 64, pooled: true });
-  // Sous le seuil de 10 paris cotés : aucun ROI inventé.
+  // Petit échantillon mais ROI calculable : il est rendu (poolé), pas masqué.
   const petit = { roi_par_ligue: { 'X: Y': { staked: 6, profitUnits: 3, roiPct: 50, n: 2 } } };
-  assert.equal(configLeagueRoi(petit, 'X: Y'), null);
+  assert.deepEqual(configLeagueRoi(petit, 'X: Y'), { key: null, label: null, roiPct: 50, staked: 6, pooled: true });
   assert.equal(configLeagueRoi({}, 'X: Y'), null);
   assert.equal(configLeagueRoi(null, 'X: Y'), null);
 });
 
-test('pooledRoi : somme staked/profitUnits, masque < 10 cotés conservé', () => {
+test('pooledRoi : somme staked/profitUnits, calculable dès le premier pari', () => {
   assert.deepEqual(pooledRoi([{ staked: 6, profitUnits: 3 }, { staked: 6, profitUnits: -1 }]),
     { roiPct: 16.7, staked: 12 });
-  assert.equal(pooledRoi([{ staked: 4, profitUnits: 3 }, { staked: 5, profitUnits: -1 }]), null);
+  assert.deepEqual(pooledRoi([{ staked: 4, profitUnits: 3 }, { staked: 5, profitUnits: -1 }]), { roiPct: 22.2, staked: 9 });
   assert.equal(pooledRoi([{ staked: 0, profitUnits: null }, null, undefined]), null);
   assert.equal(pooledRoi([]), null);
   assert.equal(pooledRoi(null), null);
@@ -128,7 +124,7 @@ test('buildExplorerRows zone-mk : ROI poolé des cellules au lieu de null en dur
   // (3,6 − 1,2) / 30 paris cotés = +8,0 %.
   assert.equal(btts.roi, 8);
   const unX = rows.find((r) => r.zone === 'ENGLAND' && r.mk === '1x2');
-  assert.equal(unX.roi, null, '4 paris cotés seulement : ROI masqué, pas inventé');
+  assert.equal(unX.roi, 50, '4 paris cotés : ROI calculable rendu (2/4 = +50 %)');
 });
 
 test('goalMarketLabel : la direction du favori est explicite, la clé reste stable', () => {
@@ -194,10 +190,10 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
   const byCfg = buildExplorerRows(data, 'cfg');
   assert.equal(byCfg.length, 1);
   assert.equal(byCfg[0].n, 4);
-  // ROI mis en avant = meilleur marché (1x2 masqué <10 cotés, reste BTTS -50),
+  // ROI mis en avant = meilleur marché calculable (1x2, +70 % sur 4 cotés),
   // plus le ROI global du payload (20).
-  assert.equal(byCfg[0].roi, -50);
-  assert.equal(byCfg[0].roiLabel, 'BTTS');
+  assert.equal(byCfg[0].roi, 70);
+  assert.equal(byCfg[0].roiLabel, 'Résultat');
   assert.equal(byCfg[0].recent.taux, 100);
 
   const byMarket = buildExplorerRows(data, 'mk');
@@ -227,7 +223,7 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
   const byCfgMarket = buildExplorerRows(data, 'cfg-mk');
   assert.equal(byCfgMarket.length, 2);
   const oneXTwo = byCfgMarket.find((r) => r.mk === '1x2');
-  assert.equal(oneXTwo.roi, null, 'ROI masqué sous 10 paris cotés');
+  assert.equal(oneXTwo.roi, 70, 'ROI calculable dès 4 paris cotés, plus de seuil');
 
   const byCfgLeague = buildExplorerRows(data, 'cfg-lg');
   assert.equal(byCfgLeague.length, 1);

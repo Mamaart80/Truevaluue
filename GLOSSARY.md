@@ -54,12 +54,13 @@ probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.
 
 **ROI simulé**
 Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de
-clôture à défaut de cote enregistrée. Affiché seulement à partir de
-10 paris cotés. Ce n'est pas un gain garanti.
+clôture à défaut de cote enregistrée. Affiché dès qu'il est calculable
+(au moins un pari coté), même sur petit échantillon : à lire avec le
+nombre de matchs joués. Ce n'est pas un gain garanti.
 
 **Meilleur marché**
 Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
-ligue, zone), parmi ceux cotés au moins 10 fois. C'est lui qui est mis
+ligue, zone), parmi ceux dont le ROI est calculable. C'est lui qui est mis
 en avant à la place du ROI global tous marchés confondus.
 
 **ROI du marché (tous matchs)**

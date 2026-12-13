@@ -131,6 +131,11 @@ try {
   check('Explorer Config. × Ligue : « Tous » reste disponible', ci(await text(), 'tous échantillons') && ci(await text(), 'groupe'));
   await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
   check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥20 joués') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 0);
+  await page.locator('[data-action="exp-group"][data-value="mk-lg"]').click(); await page.waitForTimeout(600);
+  check('Explorer Marché × Ligue : défaut ≥10 joués, tri volume, paliers dédiés', ci(await text(), '≥10 joués') && ci(await text(), 'tri volume') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 1 && (await page.locator('[data-action="exp-min"][data-value="100"]:visible').count()) === 0);
+  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  check('Explorer Marché × Ligue : « Tous » montre les lignes avec ROI calculable (plus de seuil)', ci(await text(), 'tous échantillons') && ci(await text(), 'au moins un pari coté') && (await page.locator('#exp-list .led .r').count()) >= 1);
+  await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
   await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(500);
   await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
   check('Explorer : marges non téléchargées avant un groupe par bloc', !apiRequests.some((u) => u.includes('parts=marges')));

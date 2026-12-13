@@ -131,18 +131,19 @@ function applyRouteState() {
   // même groupe que la ligne cliquée.
   const crossGroup = { 'config-ligue': 'cfg-lg', 'config-marche': 'cfg-mk', 'marche-ligue': 'mk-lg', 'zone-marche': 'zone-mk' }[r.crossType];
   if (crossGroup) state.expGroup = crossGroup;
-  // Config. × Ligue est un croisement fin : au défaut global (≥20 joués,
-  // tri par taux), les cellules à 1–2 matchs passent devant et les seuils
-  // élevés vident la liste. Sans choix explicite dans l'URL, on démarre à
-  // ≥5 joués, trié par volume. Un `?min=` / `?sort=` explicite reste
+  // Deux croisements fins ont leurs propres défauts (voir plus bas) :
+  // Config. × Ligue (≥5 joués) et Marché × Ligue (≥10 joués, le seuil
+  // du ROI). Sans choix explicite dans l'URL, on démarre trié par
+  // volume au palier du groupe ; un `?min=` / `?sort=` explicite reste
   // respecté tel quel.
-  if (state.expGroup === 'cfg-lg') {
-    if (!r.expMin) state.expMin = '5';
+  const fineDefault = { 'cfg-lg': '5', 'mk-lg': '10' }[state.expGroup];
+  if (fineDefault) {
+    if (!r.expMin) state.expMin = fineDefault;
     if (!r.expSort) state.expSort = 'n';
   } else if (state.expMin === '5') {
-    // « ≥5 » n'est proposé que pour Config. × Ligue : ne pas laisser ce
-    // palier fuiter vers les autres groupes, qui afficheraient alors un
-    // seuil sans option sélectionnée.
+    // « ≥5 » n'est proposé que pour les croisements fins : ne pas laisser
+    // ce palier fuiter vers les autres groupes, qui afficheraient alors
+    // un seuil sans option sélectionnée.
     state.expMin = '20';
   }
   if (r.tab) state.detailTab = r.tab;
@@ -860,10 +861,11 @@ document.addEventListener('click', async (e) => {
     state.expGroup = value;
     state.expMore = false;
     const patch = { group: value };
-    // Config. × Ligue : croisement fin, seuil ≥5 et tri volume par défaut
-    // (voir applyRouteState). Les autres groupes gardent leurs réglages,
-    // sauf le palier ≥5 qui n'existe que pour ce croisement.
-    if (value === 'cfg-lg') { state.expMin = '5'; state.expSort = 'n'; patch.min = '5'; patch.sort = 'n'; }
+    // Croisements fins : Config. × Ligue ≥5, Marché × Ligue ≥10, tri
+    // volume par défaut (voir applyRouteState). Les autres groupes
+    // gardent leurs réglages, sauf le palier ≥5 réservé à ces deux-ci.
+    const fineMin = { 'cfg-lg': '5', 'mk-lg': '10' }[value];
+    if (fineMin) { state.expMin = fineMin; state.expSort = 'n'; patch.min = fineMin; patch.sort = 'n'; }
     else if (state.expMin === '5') { state.expMin = '20'; patch.min = '20'; }
     syncHashQuery(patch);
     saveExplorerPrefs();

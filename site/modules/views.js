@@ -772,6 +772,7 @@ export function renderCrossDetail(data, type, a, b) {
     [roiTileLabel, roiTileValue, roiTileCls],
     ['Précision (Brier ' + fmtBrier(row.brier) + ')', precisionLabel(row.brier)],
   ], 'kpis-4')}
+  ${roiBest ? '' : '<p class="note">ROI indisponible : aucun pari coté dans ce périmètre, le ROI n’est pas calculable.</p>'}
   ${isZone ? '' : proofLineHtml(row.n)}
   ${crossRelatedRows(data, type, a, b)}
   <section class="section">
@@ -1284,11 +1285,12 @@ function explorerControlsHtml(data, resultCount = null) {
   const groupOf = () => (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
   const sortLabels = { t: 'Taux', br: 'Précision', roi: 'ROI', n: 'Volume' };
   const isDefault = (state.expGroup === 'cfg' && state.expSort === 't' && String(state.expMin) === '20' && !state.expQuery)
-    || (state.expGroup === 'cfg-lg' && state.expSort === 'n' && String(state.expMin) === '5' && !state.expQuery);
-  // Config. × Ligue est un croisement fin : les seuils élevés vident la
-  // liste (max réel ~11 joués par cellule), « Tous » met en tête des
-  // cellules à 1–2 matchs. Il a donc ses propres paliers.
-  const minOptions = state.expGroup === 'cfg-lg'
+    || (state.expGroup === 'cfg-lg' && state.expSort === 'n' && String(state.expMin) === '5' && !state.expQuery)
+    || (state.expGroup === 'mk-lg' && state.expSort === 'n' && String(state.expMin) === '10' && !state.expQuery);
+  // Les croisements fins (Config. × Ligue, Marché × Ligue) ont leurs
+  // propres paliers : « Tous » y met en tête des cellules à 1–2 matchs
+  // sans ROI affichable quand aucun pari n’est coté dans la cellule.
+  const minOptions = (state.expGroup === 'cfg-lg' || state.expGroup === 'mk-lg')
     ? [['0', 'Tous'], ['5', '≥ 5 joués'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués']]
     : [['0', 'Tous'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués'], ['100', '≥ 100 joués']];
   const summaryParts = [groupOf()];
@@ -1332,7 +1334,9 @@ function explorerControlsHtml(data, resultCount = null) {
       </div>
       <p class="exp-sec-note">${state.expGroup === 'cfg-lg'
         ? 'Config. × Ligue est un croisement fin : ≥5 joués et tri par volume par défaut. « Tous » montre aussi les cellules à 1–2 matchs, peu conclusives.'
-        : 'Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.'}</p>
+        : state.expGroup === 'mk-lg'
+          ? 'Marché × Ligue démarre à ≥10 joués, trié par volume : les grandes cellules d’abord. « Tous » reste disponible et montre aussi les petites cellules, dont le ROI — calculable dès le premier pari coté — reste fragile.'
+          : 'Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.'}</p>
     </section>
     </div>
   </div>`;
@@ -1346,9 +1350,9 @@ export function renderExplorer(data) {
   ${['cfg', 'cfg3', 'cfg2', 'cfg1', 'cfg-mk', 'cfg-lg'].includes(state.expGroup) ? signatureLegendHtml() : ''}
   <p id="exp-count-live" class="visually-hidden" aria-live="polite"></p>
   <div id="exp-list">${explorerListHtml(data)}</div>
-  ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule quand au moins 10 paris sont cotés.</p>' : ''}
+  ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule dès qu’il est calculable (au moins un pari coté) ; « ROI — » seulement quand aucun pari n’est coté dans la cellule. Petit échantillon = ROI très instable, à lire avec le nombre de joués.</p>' : ''}
   <p class="note">Touchez un groupe pour ouvrir sa fiche ; les lignes croisées proposent aussi la fiche de l’autre dimension.</p>
-  <p class="note">Taux 1X2 : part des matchs où le favori Résultat (1X2) s’est imposé. ROI affiché : meilleur marché coté au moins 10 fois dans le périmètre de la ligne (configuration, ligue ou zone) ; à défaut, ROI poolé de ce même périmètre. Pour les lignes marché, ROI du marché concerné.</p>
+  <p class="note">Taux 1X2 : part des matchs où le favori Résultat (1X2) s’est imposé. ROI affiché : meilleur marché du périmètre de la ligne (configuration, ligue ou zone) dès qu’il est calculable ; à défaut, ROI poolé de ce même périmètre. Pour les lignes marché, ROI du marché concerné. Sur petit échantillon, le ROI est très instable : lisez-le avec le nombre de joués.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -1361,8 +1365,8 @@ export function glossaryHtml() {
     ['Favori', 'Issue la plus probable d’un marché, d’après la probabilité consensuelle. Pour le Résultat (1X2), c’est ce favori qui est comparé au score final.'],
     ['Taux de confirmation', 'Part des matchs joués où le favori du marché Résultat (1X2) correspond au score final. Calculé uniquement sur les matchs évaluables (favori présent).'],
     ['Précision (Brier)', 'Qualité des probabilités annoncées : plus le nombre est bas, plus les probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.'],
-    ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché seulement à partir de 10 paris cotés. Ce n’est pas un gain garanti.'],
-    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi ceux cotés au moins 10 fois. C’est lui qui est mis en avant à la place du ROI global tous marchés.'],
+    ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché dès qu’il est calculable (au moins un pari coté), même sur petit échantillon : à lire avec le nombre de matchs joués. Ce n’est pas un gain garanti.'],
+    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi ceux dont le ROI est calculable. C’est lui qui est mis en avant à la place du ROI global tous marchés.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non), Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur ce match.'],
     ['Marge', 'Regroupement défini par 1 à 3 blocs connus de la signature, les autres restant libres (« * » : tous les matchs, quel que soit ce bloc). Plus large qu’une configuration, moins précis.'],
     ['Profil de buts (G1–G4)', 'Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts. G1 = moins de partout, G4 = plus de partout.'],

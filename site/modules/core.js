@@ -36,18 +36,22 @@ export function favoriteLabel(key, fav) {
 export const fmtBrier = (v) => (isNum(v) ? new Intl.NumberFormat(locale(), { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(+v) : '—');
 export const fmtRoi = (v) => (isNum(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)}\u00a0%` : '—');
 
-// Un ROI calculé sur moins de 10 paris cotés est trop instable pour être montré.
-export const MIN_ROI_STAKED = 10;
+// Plus de limite de paris cotés pour l'affichage (décision produit du
+// 2026-12-13) : un ROI est montré dès qu'il est calculable (au moins un
+// pari coté et un roiPct fini), partout de la même façon. La taille de
+// l'échantillon reste lisible via le nombre de matchs joués et les
+// badges d'échantillon — un ROI à 1 pari est spectaculaire mais fragile.
+export const MIN_ROI_STAKED = 0;
 export function roiFrom(o, min = MIN_ROI_STAKED, signals = null) {
   if (!o) return null;
+  if (!isNum(o.staked) || +o.staked <= 0) return null;
   const count = signals ?? o.staked ?? o.n;
   if (count == null || +count < min) return null;
-  if (!isNum(o.staked) || +o.staked < min) return null;
   return isNum(o.roiPct) ? +o.roiPct : null;
 }
 
-// Meilleur marché : entrée au ROI le plus élevé parmi les marchés cotés
-// au moins MIN_ROI_STAKE fois (même masque que roiFrom). Le ROI global
+// Meilleur marché : entrée au ROI le plus élevé parmi les marchés au ROI
+// calculable (même règle que roiFrom). Le ROI global
 // (tous marchés confondus) n'est plus mis en avant ; c'est ce meilleur
 // marché du périmètre qui l'est. `entries` associe chaque clé de marché
 // à un objet portant `roi_indicatif` (et `favorite` quand il est connu).
@@ -79,8 +83,8 @@ export function bestMarketRoiFromCells(cells, predicate) {
 }
 
 // ROI d'une ligue dans une configuration : meilleur marché du périmètre
-// (par_ligue_marche, marchés cotés >= 10) ; à défaut, ROI du périmètre
-// configuration×ligue déjà servi (roi_par_ligue, paris cotés >= 10),
+// (par_ligue_marche) ; à défaut, ROI du périmètre
+// configuration×ligue déjà servi (roi_par_ligue),
 // distingué par `pooled: true` (ROI simple, jamais un « meilleur marché »).
 // Indispensable pour les marges, dont le payload ne porte pas
 // par_ligue_marche (allègement Worker) : sans ce repli, leur ROI est
@@ -95,8 +99,8 @@ export function configLeagueRoi(c, lg) {
 }
 
 // ROI poolé d'entrées portant staked/profitUnits (cellules zone×marché,
-// roi_par_ligue d'une zone...) : même masque >= 10 paris cotés que roiFrom,
-// jamais inventé sous le seuil.
+// roi_par_ligue d'une zone...) : calculable dès le premier pari coté,
+// jamais inventé sans pari.
 export function pooledRoi(entries) {
   let staked = 0;
   let profit = 0;
@@ -107,7 +111,7 @@ export function pooledRoi(entries) {
     staked += s;
     profit += p;
   }
-  if (staked < MIN_ROI_STAKED) return null;
+  if (staked <= 0) return null;
   return { roiPct: Math.round((profit / staked) * 1000) / 10, staked };
 }
 
