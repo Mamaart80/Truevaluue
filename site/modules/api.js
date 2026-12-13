@@ -158,4 +158,5 @@ export const api = {
   alertes: () => fetchJson('/api/v2', '/alertes'),
   setAlertes: (actif) => fetchJson('/api/v2', '/alertes', jsonPost({ actif })),
   setAlertRules: (regles) => fetchJson('/api/v2', '/alertes', jsonPost({ regles })),
+  testAlertes: () => fetchJson('/api/v2', '/alertes', jsonPost({ test: true })),
 };

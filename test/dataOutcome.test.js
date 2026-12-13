@@ -141,7 +141,7 @@ test('goalMarketLabel : la direction du favori est explicite, la clé reste stab
   assert.equal(goalsProfileLabel('G2'), 'Plus de 1,5 · Moins de 2,5 · Moins de 3,5 buts');
 });
 
-import { buildExplorerRows, clearMatchesPages, loadMatchesPage, crossRow, crossMatchesParams, marginalByCode, marginalBlocks } from '../site/modules/core.js';
+import { buildExplorerRows, clearMatchesPages, loadMatchesPage, crossRow, crossMatchesParams, marginalByCode, marginalBlocks, signatureMatchesPattern } from '../site/modules/core.js';
 import { renderHome, renderMarginalDetail, renderCrossDetail } from '../site/modules/views.js';
 
 test('renderHome : la configuration mise en avant est un échantillon exploitable (≥100 joués)', () => {
@@ -332,4 +332,30 @@ test('pages dédiées : marge et croisements retrouvent la ligne exacte de l’E
   assert.ok(crossHtml.includes('Config. × Ligue'));
   assert.ok(crossHtml.includes('Ligue A'));
   assert.ok(crossHtml.includes('Matchs du périmètre'));
+});
+
+test('signatureMatchesPattern (client) : * joker de marge, ? exact', () => {
+  assert.equal(signatureMatchesPattern('* | Oui | * | *', '1 | Oui | 1 | G3'), true);
+  assert.equal(signatureMatchesPattern('* | Oui | * | *', '1 | Non | 1 | G3'), false);
+  assert.equal(signatureMatchesPattern('1 | Oui | ? | G3', '1 | Oui | 1 | G3'), false, 'le ? d’une configuration complète ne devient pas joker');
+  assert.equal(signatureMatchesPattern('1 | Oui | ? | G3', '1 | Oui | ? | G3'), true);
+  assert.equal(signatureMatchesPattern('1 | Oui | * | G3', null), false);
+});
+
+test('importServerFollows : hydrate un appareil neuf, ne remplace jamais une liste locale', async () => {
+  const { state } = await import('../site/modules/state.js');
+  const { importServerFollows } = await import('../site/modules/core.js');
+  const previous = state.follows;
+  try {
+    state.follows = [];
+    assert.equal(importServerFollows([{ cfg: '1 | Oui | 1 | G2', mk: null, lg: 'Ligue A', zone: null, min: 'mid' }]), true);
+    assert.equal(state.follows.length, 1);
+    assert.equal(state.follows[0].lg, 'Ligue A');
+    assert.equal(state.follows[0].mode, 'all');
+    assert.equal(state.follows[0].min, 'mid');
+    assert.equal(importServerFollows([{ lg: 'Autre ligue' }]), false, 'le local prime ensuite');
+    assert.equal(state.follows[0].lg, 'Ligue A');
+  } finally {
+    state.follows = previous;
+  }
 });

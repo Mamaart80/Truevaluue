@@ -658,14 +658,53 @@ function migrateFollows(data) {
 // Le serveur filtre les alertes Observatoire sur ce périmètre.
 // Sans session Telegram (jeton), le serveur refuse de toute façon :
 // inutile d'émettre le POST au boot d'un visiteur anonyme.
+//
+// Synchronisation sérialisée, dernier état gagnant : les appels rapides
+// (enregistrer/retirer/boot) ne peuvent plus se croiser et écraser un
+// périmètre récent par un ancien. Si le local est vide, on hydrate
+// d'abord depuis le serveur (autre appareil) au lieu d'écraser son
+// périmètre par une liste vide ; un GET en échec avorte le POST vide
+// et sera retenté à la prochaine synchronisation.
+let followsSyncChain = Promise.resolve();
+let serverFollowsChecked = false;
+
+export function importServerFollows(list) {
+  if (state.follows.length || !Array.isArray(list) || !list.length) return false;
+  const mapped = list
+    .filter((f) => f && (f.cfg || f.mk || f.lg || f.zone))
+    .map((f) => ({
+      k: followKey(f.cfg || null, f.mk || null, f.lg || null, f.zone || null),
+      cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, zone: f.zone || null,
+      mode: 'all',
+      min: ['all', 'mid', 'low', 'high'].includes(f.min) ? f.min : 'all',
+      ev: { up: true, res: true, rem: false },
+    }));
+  if (!mapped.length) return false;
+  state.follows = mapped;
+  saveFollows();
+  return true;
+}
+
 export function syncFollows() {
   if (!getToken()) return Promise.resolve(null);
-  const followedObservatoire = state.follows
-    .filter((f) => f.mode !== 'none')
-    .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, zone: f.zone || null, min: f.min || 'all' }));
-  return api
-    .setAlertRules({ onlyFollowedObservatoire: true, followedObservatoire })
-    .catch(() => null);
+  followsSyncChain = followsSyncChain.then(async () => {
+    try {
+      if (!state.follows.length && !serverFollowsChecked) {
+        const info = await api.alertes().catch(() => null);
+        if (!info) return null; // ne pas écraser le serveur sur un doute transitoire
+        serverFollowsChecked = true;
+        importServerFollows(info?.regles?.followedObservatoire);
+      }
+      const followedObservatoire = state.follows
+        .filter((f) => f.mode !== 'none')
+        .map((f) => ({ cfg: f.cfg || null, mk: f.mk || null, lg: f.lg || null, zone: f.zone || null, min: f.min || 'all' }));
+      const res = await api.setAlertRules({ onlyFollowedObservatoire: true, followedObservatoire });
+      return res?.regles ? res : null;
+    } catch {
+      return null;
+    }
+  });
+  return followsSyncChain;
 }
 
 export function toggleFollow({ cfg = null, mk = null, lg = null, zone = null }) {
@@ -709,12 +748,21 @@ export function saveFollowDraft(draft) {
   return next;
 }
 
+// Même motif que le serveur (src/telegramAlerts.js) : « * » joker de
+// marge, « ? » exact. Dupliqué ici : le client ne peut pas importer src/.
+export function signatureMatchesPattern(pattern, code) {
+  const want = String(pattern || '').split('|').map((part) => part.trim());
+  const have = String(code || '').split('|').map((part) => part.trim());
+  if (!want.length || want.length !== have.length) return false;
+  return want.every((part, idx) => part === '*' || part === have[idx]);
+}
+
 export function followMatches(f) {
   const data = state.data;
   if (!data) return [];
   return data.matches.filter(
     (m) =>
-      (!f.cfg || m.signature === f.cfg) &&
+      (!f.cfg || (m.signature && signatureMatchesPattern(f.cfg, m.signature))) &&
       (!f.mk || m.signature && configurationHasMarket(m.signature, f.mk, data)) &&
       (!f.lg || m.league === f.lg) &&
       (!f.zone || zoneOfLeagueName(m.league) === f.zone)
@@ -739,7 +787,10 @@ export async function loadFollowPage(f, fetcher) {
 
 function configurationHasMarket(code, mk, data) {
   const c = data.configurations.find((x) => x.code === code);
-  return Boolean(c?.marches?.[mk]);
+  if (c) return Boolean(c.marches?.[mk]);
+  // Match d'une marge (ou motif marginal) : le marché existe si un groupe
+  // conforme au motif l'a évalué.
+  return (data.marges || []).some((m) => signatureMatchesPattern(m.code, code) && m.marches?.[mk]);
 }
 
 // ROI mis en avant d'un suivi : meilleur marché du périmètre suivi

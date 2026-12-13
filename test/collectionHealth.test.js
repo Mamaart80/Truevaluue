@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { evaluateCollectionHealth, OUTAGE_THRESHOLD_MS } from '../src/collectionHealth.js';
+import { evaluateCollectionHealth, OUTAGE_THRESHOLD_MS, revertUndeliveredAlert } from '../src/collectionHealth.js';
 
 const T0 = Date.parse('2026-11-25T12:00:00Z');
 const blockedStatus = { active: true, blocked: true, blockedUntil: '2026-11-25T12:30:00.000Z', lastStatus: 403 };
@@ -56,4 +56,15 @@ test('passage sauté (déjà en cours) : ni échec ni succès comptabilisé', ()
   const r = evaluateCollectionHealth({ status: upStatus, run: { attempted: false, success: false }, nowMs: T0, state: {} });
   assert.equal(r.alerts.length, 0);
   assert.equal(r.state.failingSince, undefined);
+});
+
+test('envoi échoué : revertUndeliveredAlert ré-arme l’alerte pour l’épisode', () => {
+  const first = evaluateCollectionHealth({ status: blockedStatus, run: { attempted: true, success: false }, nowMs: T0, state: {} });
+  assert.equal(first.alerts[0].kind, 'blocked');
+  const reverted = revertUndeliveredAlert(first.state, 'blocked');
+  assert.equal(reverted.blockedAlerted, false);
+  const retry = evaluateCollectionHealth({ status: blockedStatus, run: { attempted: true, success: false }, nowMs: T0 + 60_000, state: reverted });
+  assert.deepEqual(retry.alerts.map((a) => a.kind), ['blocked'], 'l’alerte repart au tick suivant');
+  const delivered = evaluateCollectionHealth({ status: blockedStatus, run: { attempted: true, success: false }, nowMs: T0 + 120_000, state: retry.state });
+  assert.equal(delivered.alerts.length, 0, 'une fois livrée, elle reste à une fois par épisode');
 });

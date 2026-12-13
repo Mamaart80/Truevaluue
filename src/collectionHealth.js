@@ -75,3 +75,15 @@ export function evaluateCollectionHealth({ status = null, run = null, nowMs = Da
 
   return { alerts, state: s };
 }
+
+// Annule la marque « alertée » d'un type d'alerte dont l'envoi a échoué :
+// l'état ne doit être persisté qu'après livraison, sinon un échec
+// transitoire Telegram perd l'alerte pour tout l'épisode.
+export function revertUndeliveredAlert(state, kind) {
+  const s = state && typeof state === 'object' ? { ...state } : {};
+  if (kind === 'disabled') s.disabledAlerted = false;
+  else if (kind === 'blocked') { s.blockedKey = null; s.blockedAlerted = false; }
+  else if (kind === 'outage') s.outageAlerted = false;
+  else if (kind === 'recovered') { s.outageAlerted = true; s.blockedAlerted = true; }
+  return s;
+}

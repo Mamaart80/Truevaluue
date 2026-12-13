@@ -46,7 +46,7 @@ import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 
 import { TelegramAlerts } from './src/telegramAlerts.js';
 import { bumpUsageSetting } from './src/usageCounters.js';
-import { evaluateCollectionHealth } from './src/collectionHealth.js';
+import { evaluateCollectionHealth, revertUndeliveredAlert } from './src/collectionHealth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = path.join(__dirname, 'site');
@@ -314,11 +314,17 @@ export function createApp(sourcesOrCfg = null) {
         },
         state: healthState,
       });
-      calibration.setSetting('collection_health_state', JSON.stringify(health.state));
+      let healthState2 = health.state;
       for (const a of health.alerts) {
         const sent = await alerts.notifyAdmin(a.text);
-        console.log(`[collecte] alerte admin ${a.kind} : ${sent.sent ? 'envoyée' : `non envoyée (${sent.reason || 'échec d’envoi'})`}`);
+        if (sent.ok) {
+          console.log(`[collecte] alerte admin ${a.kind} : envoyée`);
+        } else {
+          healthState2 = revertUndeliveredAlert(healthState2, a.kind);
+          console.log(`[collecte] alerte admin ${a.kind} : non envoyée (${sent.reason || sent.description || sent.status || 'échec d’envoi'})`);
+        }
       }
+      calibration.setSetting('collection_health_state', JSON.stringify(healthState2));
     } catch (err) {
       console.error('[collecte] évaluation de santé impossible:', err?.message || err);
     }
@@ -825,6 +831,7 @@ export function createApp(sourcesOrCfg = null) {
       // pouvoir l'afficher au lieu de prétendre que tout est actif.
       chat_id_connu: Boolean(sub?.chat_id),
       regles: alerts.rulesFor(sub),
+      dernier_envoi: alerts.lastSentFor ? alerts.lastSentFor(userId) : null,
       abonnement_souscrit: Boolean(calibration.getSubscription?.(userId)?.active),
     });
   });
@@ -832,6 +839,14 @@ export function createApp(sourcesOrCfg = null) {
   app.post('/api/v2/alertes', (req, res) => {
     const userId = req.auth?.telegramUserId;
     if (!userId) return sendError(req, res, 401, 'Authentification Telegram requise.');
+    // Message test à la demande depuis la page Alertes.
+    if (req.body?.test === true) {
+      alerts.sendTestMessage(userId).then((sent) => {
+        if (!sent.ok) return sendError(req, res, 502, 'Message test non délivré. Vérifiez que le bot peut écrire dans votre chat.');
+        return sendJson(req, res, 200, { ok: true, envoye: true });
+      }).catch(() => sendError(req, res, 502, 'Message test non délivré. Vérifiez que le bot peut écrire dans votre chat.'));
+      return;
+    }
     // Réglages seuls (Profil/Suivis) : aucun changement d'activation.
     if (req.body?.actif === undefined && req.body?.regles && typeof req.body.regles === 'object') {
       const sub = alerts.updateRules(userId, req.body.regles, req.auth.lang);
@@ -865,8 +880,8 @@ export function createApp(sourcesOrCfg = null) {
         regles: alerts.rulesFor(sub),
       });
     }
-    const removed = alerts.unsubscribe(userId);
-    return sendJson(req, res, 200, { ok: true, actif: false, desabonne: removed });
+    const sub = alerts.deactivate(userId);
+    return sendJson(req, res, 200, { ok: true, actif: false, desabonne: Boolean(sub), chat_id_connu: Boolean(sub?.chat_id) });
   });
 
   /* ---- OBSERVATOIRE DES MARCHÉS (ex-Lab v2, source Flashscore unique) ---- */

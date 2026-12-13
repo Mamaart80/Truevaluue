@@ -1,64 +1,44 @@
 {
-  "current_subject": "Surcharge de donnees : 216 Ko d'API charges sur chaque ecran et Config. x Ligue en 'Tous' qui met 404 cellules a 1-2 matchs en tete",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md",
-  "status": "deployed-verified",
-  "approval": "Plan complet approuve le 2026-12-13, puis commit/push/deploiement autorises. Code commit 9252fe2 pousse sur origin/main ; Worker deploye et verifie en prod.",
-  "likely_cause_category": "Transport/contrat : le client demandait l'integralite des analyses (97 marges, champs calibration/IC/intensite/statut, avertissement ROI repete 629 fois) sur tous les ecrans alors qu'il n'en lit qu'un sous-ensemble. Affichage : cfg-lg en 'Tous' + tri par taux mettait en avant des cellules a 1 match.",
+  "current_subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Audit systeme d'alerte Telegram)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section correctif systeme d'alerte Telegram)",
+  "status": "implemented-locally-awaiting-commit-deploy-approval",
+  "approval": "Utilisateur : « en entier » le 2026-12-13, apres presentation de l'audit. Les 7 lots du plan sont implementes localement ; commit/push/deploiement en attente d'une demande separee.",
+  "likely_cause_category": "Contrat client-serveur des perimetres suivis (motif jamais applique cote moteur, etat local/serveur non reconcilie, toggle destructeur) + moteur d'envoi (filtrage avant contexte par abonne, echecs mal classes, persistance en fin de tick seulement). Corrige par lots 1 a 7.",
   "evidence": [
-    "Playwright prod mobile 390px (CDP encodedDataLength) : Accueil, Explorer, fiche Ligue et fiche Configuration chargeaient tous 8-9 requetes API pour ~216 Ko transferes : configurations 127 Ko, performance 59 Ko, matches?limit=500 24 Ko, 2x matches 5 4 Ko.",
-    "configurations brut 1 624 337 o = 19 configurations (452 330 o) + 97 marges (1 170 460 o) ; les marges ne sont lues que par Explorer cfg1/cfg2/cfg3, le dialogue Suivre, la fiche marginale et le ROI d'un suivi marginal.",
-    "Champs marches non lus : status, periode, ic95, taux_shrink, brier_favori, brier_multiclasse, logloss, calibration, baseRate, intensity.",
-    "performance brut 673 479 o : 629 objets roi_indicatif repetent avertissement (113 220 o), bases (18 609 o) et version (17 612 o) alors que le client ne lit que staked/profitUnits/roiPct ; cellules avec calibration 62 155 o, intensity 83 693 o, periode 18 915 o, status 14 354 o, ic95 5 995 o jamais lus.",
-    "matches?limit=500 brut 216 711 o charge a l'Accueil qui affiche 10 matchs via deux autres requetes (non corrige dans ce lot).",
-    "cfg-lg prod : 429 cellules ; 25 a 0, 204 a 1, 101 a 2, 74 a 3-4, 25 a >=5, 1 a >=10, 0 a >=20. En 'Tous' + tri par taux, les cellules a 1 match et 100 % passaient en tete."
+    "simulation A : suivi cfg='* | Oui | * | *' et cfg+ligue marginaux -> 0 envoi avant correctif ; apres : 1 envoi chacun.",
+    "simulation B : suivi marche btts (favori Non 70 %) -> message 'Favori 1 61 %' avant ; apres : 'Favori BTTS : Non 70 %'.",
+    "simulation D : nouveaute 23h30 sautee avant, perdue le lendemain ; apres : differee puis envoyee au tick du matin (digest).",
+    "simulation E : suivi ligue + signature incomplete -> 0 avant ; apres : 1 envoi (mode general toujours gele par la completude).",
+    "simulation J : 400 generique desactivait avant ; apres : abonnement conserve + retryAfter 5 min ; 400 'chat not found' desactive toujours.",
+    "toggle off/on : apres correctif, deactivate() conserve chat et regles (test unitaire) ; /stop supprime toujours.",
+    "syncFollows serialisee avec hydration serveur si local vide ; toast d'enregistrement apres accuse serveur uniquement.",
+    "sante collecte : etat persiste apres envoi reussi seulement (revertUndeliveredAlert), log corrige sur sent.ok."
   ],
   "implemented_fix": [
-    "src/observatoire.js : projections pures projectPerformanceForApp / projectConfigurationsForApp ; API par defaut inchangee.",
-    "worker/index.js + server.js : parametres view=app et parts=configurations|marges, inclus dans les cles de cache ; construction de la seule partie demandee.",
-    "site/modules/core.js + api.js : chargement au demarrage configurations seules en vue app ; loadMarges() a la demande avec promesse partagee.",
-    "site/app.js + views.js + state.js : declencheurs de chargement des marges (Explorer cfg1/2/3, dialogue Suivre, fiche marginale, suivi marginal), etats de chargement et d'erreur explicites.",
-    "Explorer cfg-lg : seuil de depart >=5 et tri volume, options Tous/>=5/>=10/>=20, notes de seuil et de ROI poole remises en coherence ; le palier >=5 ne fuit pas vers les autres groupes."
+    "Lot 1 : signatureMatchesPattern (* joker, ? exact) partage serveur/client ; followMatches et configurationHasMarket conscients des marges.",
+    "Lot 2 : syncFollows en file serialisee dernier-etat-gagnant, importServerFollows si local vide, GET avant POST vide (abort si GET echoue), ack avant toasts.",
+    "Lot 3 : POST actif:false -> deactivate() non destructeur (Express + Worker), /stop inchange, resync client apres reactivation.",
+    "Lot 4 : _labText avec favori du marche suivi et date/heure du match dans le fuseau configure.",
+    "Lot 5 : file deferred persistee pour heures calmes (digest, expiration 24 h, annulee par opt-out) ; completude exigee seulement en mode general.",
+    "Lot 6 : _isBlockedChat (403 ou 400 chat introuvable/bloque seulement), retryAfter 5 min par abonne, persistance fusionnee apres chaque envoi reussi.",
+    "Lot 7 : sendTestMessage + POST {test:true} + bouton page Alertes, dernier_envoi expose (GET + page), avertissement zero-suivi, jour de plafond dans le fuseau calme, webhook durci (edited ignore, chat prive, dedup update_id), sante collecte revert si envoi echoue."
   ],
-  "expected_vs_measured": {
-    "boot_transfer": "~216 Ko avant ; apres : configurations 40.3 Ko gzip + performance 15.3 Ko gzip + matches 24 Ko + divers ~4 Ko, soit ~84 Ko estimes (mesures prod, gzip Node)",
-    "performance": "49.6 Ko gzip complet -> 15.3 Ko gzip en vue app en prod",
-    "configurations_boot": "145.0 Ko gzip complet -> 40.3 Ko gzip en prod (configurations seules, vue app)",
-    "marges_on_demand": "55.6 Ko gzip en prod, uniquement pour cfg1/cfg2/cfg3, Suivre, fiche/suivi marginal",
-    "cfg_lg_default": "25 lignes a >=5 joues triees par volume en prod, au lieu des cellules a 1 match en tete"
-  },
   "verification": {
-    "unit_and_http_tests": "177 tests passent, dont projections, view=app, parts=configurations|marges, cache et parite Worker/Express",
-    "build": "npm run build OK (site/app.min.js regenere)",
-    "lint": "npm run lint OK",
-    "verify_ui": "npm run verify:ui OK : demarrage sans marges, cfg-lg >=5 + tri volume, paliers, chargement des marges a la demande",
-    "browser_local": "Playwright 390px sur donnees reelles : accueil, Explorer cfg-lg/cfg3, fiche marginale, dialogue Suivre, aucune erreur JS/console",
-    "audit_ui": "npm run audit:ui : 1 erreur preexistante de contraste dans le Glossaire (#gloss-configuration > b), reproduite a l'identique sur HEAD ; aucune erreur JS/reseau/CSP, responsive et clavier OK",
-    "default_api_unchanged": "Prod verifiee : sans view=app ni parts, calibration, roi_par_marche, 19 configurations et 97 marges restent servis",
-    "prod_browser": "Playwright prod 390px : demarrage configurations view=app sans marges, aucune requete de marges avant cfg3, cfg-lg 25 lignes >=5 tri volume, fiche marginale directe chargee, aucune erreur JS/console ni reponse API >=400 inattendue"
-  },
-  "deployment": {
-    "code_commit": "9252fe2",
-    "origin": "origin/main",
-    "worker_version": "351308c7-f347-459b-a516-787f4435b161",
-    "date": "2026-12-13",
-    "url": "https://truevalue.ratdepromo80.workers.dev",
-    "note": "Worker deploye depuis le commit de code 9252fe2. Ce suivi de statut peut etre commite separement sans changer le code deploye."
+    "unit_and_e2e": "189 tests passent au total (dont 34 alertes/telegram/sante) ; nouveaux tests par lot : motif marginal, hydration, toggle, message marche+date, digest heures calmes, signature partielle suivie, classification 400/retry, dernier envoi, webhook durci, revert sante.",
+    "replay_audit_simulations": "A/B/D/E/J basculent comme attendu (script /tmp/opencode/audit-alerts.mjs rejoue apres correctif)",
+    "build_lint": "npm run build OK ; npm run lint OK",
+    "verify_ui": "npm run verify:ui OK (dialogue suivre, page Alertes, suivis)"
   },
   "not_done": [
-    "matches?limit=500 et fenetre de 500 matchs non modifies",
-    "Contraste du Glossaire preexistant, hors perimetre de ce lot"
+    "Aucun commit/push/deploiement (demande separee requise)",
+    "Deep-link Mini App dans les messages : aucune URL publique configuree (hors perimetre, note au plan)",
+    "Chaine de boutons inline Telegram : non implementee (le lien bot texte subsiste)"
   ],
   "previous_fix": {
-    "subject": "Croisements Explorer (Config. x Ligue...) absents de l'app comme avant",
+    "subject": "Pages dediees marges et croisements Explorer",
     "status": "deployed-verified",
-    "approved": "Oui, plan complet approuve le 2026-12-13",
-    "fix_applied_local": [
-      "details exp-advanced ouvert par defaut",
-      "exp-group et lien direct vers cfg-lg : >=5 joues + tri volume par defaut",
-      "etat vide cfg-lg explicite et paliers dedies"
-    ],
-    "verification": "build/lint/177 tests/verify:ui OK ; prod 390px : boutons visibles, cfg-lg 25 lignes non vide, min explicite respecte",
-    "note": "Le present volet remplace le defaut 'Tous' par >=5 + tri volume pour la coherence."
+    "commit": "8753e04",
+    "worker_version": "94073e09-54e9-49f4-9d4d-8b2913d835e8"
   }
 }

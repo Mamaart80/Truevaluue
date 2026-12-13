@@ -6,7 +6,7 @@ import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
   loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, marketLabel, followTitle,
-  crossMatchesParams, crossPageKey,
+  crossMatchesParams, crossPageKey, importServerFollows,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
@@ -637,6 +637,9 @@ async function loadAlerts() {
   try {
     state.alertsInfo = await api.alertes();
     state.alertsError = false;
+    // Appareil neuf : le périmètre serveur devient la liste locale au
+    // lieu d'être écrasé au prochain boot (voir syncFollows).
+    importServerFollows(state.alertsInfo?.regles?.followedObservatoire);
   } catch {
     state.alertsInfo = null;
     // Sans session Telegram (navigateur), /alertes répond 401 : ce n'est
@@ -961,7 +964,12 @@ document.addEventListener('click', async (e) => {
     const wasEdit = Boolean(state.followDraft?.oldKey);
     state.followDraft = null;
     closeDialog();
-    if (saved.mode === 'none') toast(`Suivi enregistré sans alerte : ${followTitle(saved)}.`);
+    // Accusé serveur avant toute promesse sur les alertes : un échec de
+    // synchronisation est dit tel quel (réessay auto à la réouverture).
+    const syncRes = await syncFollows();
+    const syncFailed = Boolean(getToken()) && !syncRes;
+    if (saved.mode === 'none') toast(syncFailed ? `Suivi enregistré sans alerte : ${followTitle(saved)}. Synchronisation avec le serveur échouée, réessay à la réouverture.` : `Suivi enregistré sans alerte : ${followTitle(saved)}.`);
+    else if (syncFailed) toast(`Suivi enregistré localement : ${followTitle(saved)}. Synchronisation des alertes échouée, réessay à la réouverture.`, 'error');
     else if (state.alertsInfo?.actif) toast(`Suivi enregistré : ${followTitle(saved)}. Vos alertes sont actives.`);
     else if (state.alertsInfo?.chat_id_connu === false) toast('Suivi enregistré. Pour être notifié : envoyez /alertes au bot, revenez dans Alertes, actualisez le statut, puis activez les alertes.', 'info', state.alertsInfo.bot_url ? { label: 'Ouvrir le bot', href: state.alertsInfo.bot_url } : null);
     else toast(wasEdit ? 'Suivi mis à jour.' : 'Suivi ajouté. Activez les alertes dans la page Alertes pour être notifié.', 'info', { label: 'Ouvrir Alertes', href: '#/alertes' });
@@ -1043,6 +1051,8 @@ document.addEventListener('click', async (e) => {
     try {
       const r = await api.setAlertes(!state.alertsInfo?.actif);
       state.alertsInfo = { ...state.alertsInfo, actif: Boolean(r.actif), regles: r.regles || state.alertsInfo?.regles };
+      // Réactivation : réaffirmer le périmètre local auprès du serveur.
+      if (r.actif) await syncFollows();
       if (r.regles) {
         state.prefs.cap = r.regles.dailyCap;
         state.prefs.quiet = Boolean(r.regles.quietHours);
@@ -1054,6 +1064,15 @@ document.addEventListener('click', async (e) => {
       toast(err?.message || 'Action indisponible hors Telegram.', 'error');
     }
     return renderPage(true);
+  }
+  if (action === 'alerts-test') {
+    try {
+      await api.testAlertes();
+      toast('Message test envoyé : vérifiez votre chat Telegram.');
+    } catch (err) {
+      toast(err?.message || 'Message test non délivré.', 'error');
+    }
+    return;
   }
   if (action === 'alerts-cap') {
     const previous = state.prefs.cap;

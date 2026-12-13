@@ -36,7 +36,7 @@ import {
 } from '../src/auth.js';
 import { TelegramAlerts } from '../src/telegramAlerts.js';
 import { bumpUsageSetting } from '../src/usageCounters.js';
-import { evaluateCollectionHealth } from '../src/collectionHealth.js';
+import { evaluateCollectionHealth, revertUndeliveredAlert } from '../src/collectionHealth.js';
 import { renderLegalPage } from '../site/legal.js';
 import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
@@ -1147,11 +1147,17 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         run: { attempted: Boolean(tick) || tickError !== null, success, disabled: Boolean(tick?.skipped) },
         state: healthState,
       });
-      settings.setSetting('collection_health_state', JSON.stringify(health.state));
+      let healthState2 = health.state;
       for (const a of health.alerts) {
         const sent = await alerts.notifyAdmin(a.text);
-        console.log(`[collecte] alerte admin ${a.kind} : ${sent.sent ? 'envoyée' : `non envoyée (${sent.reason || 'échec d’envoi'})`}`);
+        if (sent.ok) {
+          console.log(`[collecte] alerte admin ${a.kind} : envoyée`);
+        } else {
+          healthState2 = revertUndeliveredAlert(healthState2, a.kind);
+          console.log(`[collecte] alerte admin ${a.kind} : non envoyée (${sent.reason || sent.description || sent.status || 'échec d’envoi'})`);
+        }
       }
+      settings.setSetting('collection_health_state', JSON.stringify(healthState2));
     } catch (err) {
       console.error('[collecte] évaluation de santé impossible:', err?.message || err);
     }
@@ -1600,12 +1606,18 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         actif: Boolean(sub?.actif),
         chat_id_connu: Boolean(sub?.chat_id),
         regles: alerts.rulesFor(sub),
+        dernier_envoi: alerts.lastSentFor ? alerts.lastSentFor(userId) : null,
         abonnement_souscrit: Boolean(settings.getSubscription?.(userId)?.active),
       });
     }
     if (method === 'POST' && routePath === '/api/v2/alertes') {
       const userId = auth.telegramUserId;
       if (!userId) return errRes(401, 'Authentification Telegram requise.');
+      if (body?.test === true) {
+        const sent = await alerts.sendTestMessage(userId);
+        if (!sent.ok) return errRes(502, 'Message test non délivré. Vérifiez que le bot peut écrire dans votre chat.');
+        return jsonRes({ ok: true, envoye: true });
+      }
       if (body?.actif === undefined && body?.regles && typeof body.regles === 'object') {
         const sub = alerts.updateRules(userId, body.regles, auth.lang);
         bumpUsageSetting(settings, 'follows_sync');
@@ -1630,9 +1642,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           regles: alerts.rulesFor(sub),
         });
       }
-      const removed = alerts.unsubscribe(userId);
+      const sub = alerts.deactivate(userId);
       await flushState(ctx);
-      return jsonRes({ ok: true, actif: false, desabonne: removed });
+      return jsonRes({ ok: true, actif: false, desabonne: Boolean(sub), chat_id_connu: Boolean(sub?.chat_id) });
     }
 
     return errRes(404, 'Route inconnue.');

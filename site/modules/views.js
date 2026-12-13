@@ -1446,6 +1446,9 @@ export function renderAlerts(data) {
         ? '<button type="button" class="btn" disabled>Activer les alertes</button><p class="muted">Activation possible une fois le chat lié : envoyez /alertes au bot (étape 1), puis actualisez le statut.</p>'
         : `<button type="button" class="btn ${a.actif ? '' : 'btn-primary'}" data-action="alerts-toggle">${a.actif ? 'Désactiver les alertes' : 'Activer les alertes'}</button>`}
       <button type="button" class="btn" data-action="alerts-reload">Actualiser le statut</button>
+      ${a.actif && a.chat_id_connu !== false ? '<button type="button" class="btn" data-action="alerts-test">Envoyer un message test</button>' : ''}
+      ${a.dernier_envoi?.at ? `<p class="muted">Dernier envoi : ${esc(dayLabel(Date.parse(a.dernier_envoi.at)) || '')} ${esc(timeLabel(Date.parse(a.dernier_envoi.at)) || '')}</p>` : ''}
+      ${!state.follows.length ? '<p class="note">Aucun suivi pour le moment : même activées, les alertes ne partiront pas. Ajoutez un suivi (configuration, marché, ligue ou zone) pour recevoir ses nouveautés.</p>' : ''}
       <p class="muted">Alertes sur les nouveautés de vos suivis uniquement (configuration, marché ou ligue), dans la limite fixée ci-dessous.</p>
       <div class="row-between"><span>Plafond par jour</span>
         <span class="chips">${chip('alerts-cap', '5', '5', String(a.regles?.dailyCap ?? state.prefs.cap))}${chip('alerts-cap', '10', '10', String(a.regles?.dailyCap ?? state.prefs.cap))}</span></div>

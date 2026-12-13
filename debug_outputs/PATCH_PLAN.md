@@ -205,3 +205,83 @@ Worker + serveur Express + client ; retour arrière = revert du commit et
 redéploiement. Risque maîtrisé : projections opt-in, API par défaut
 inchangée, chargement des marges déjà couvert par les tests de
 l'Explorer.
+
+---
+
+# Plan — correctif système d'alerte Telegram (safe-debug, approuvé en entier)
+
+Diagnostic : section « Audit système d'alerte Telegram » de
+`debug_outputs/DIAGNOSIS.md`. Approbation explicite : utilisateur,
+« en entier ». Sauvegarde : commit séparé par lot logique sur `main`
+(état actuel `d4b6aed` + `8753e04` poussés) ; retour = revert du commit
+du lot. Aucun changement de calcul statistique ; aucun déploiement sans
+demande séparée.
+
+## Lot 1 — Matching par motif pour les suivis (preuve A)
+
+- `src/telegramAlerts.js` + `site/modules/core.js` : helper de motif
+  signature où `*` est le seul joker (le `?` reste exact : bloc non
+  observé, sémantique actuelle des configurations complètes conservée).
+- `_labFollowsMatch` utilise le motif pour `cfg` ; `followMatches`
+  client idem, et `configurationHasMarket` sait lire les marges.
+- Tests : suivi marge et marge+ligue reçoivent l'observation conforme ;
+  non-conforme toujours filtrée ; config complète inchangée.
+
+## Lot 2 — Réconciliation et synchronisation fiable des suivis (B, H)
+
+- `syncFollows()` sérialisé en file à dernier-état-gagnant (pas de POST
+  croisés) ; si le local est vide et le serveur a un périmètre, hydrater
+  les suivis locaux depuis `regles.followedObservatoire` au lieu d'écraser.
+- Le handler d'enregistrement attend l'accusé serveur avant les toasts
+  « alertes actives » ; échec = toast explicite (réessay auto au boot).
+
+## Lot 3 — Toggle non destructeur (C)
+
+- `POST {actif:false}` (Express + Worker) désactive en conservant
+  abonnement/règles (`TelegramAlerts.deactivate`) ; `/stop` bot reste
+  une suppression immédiate. Le toggle client resynchronise après
+  réactivation.
+
+## Lot 4 — Contenu du message (D)
+
+- Favori du marché suivi quand le suivi lu porte un `mk` (sinon 1X2),
+  ligne date/heure du match depuis `obs.date`, contexte inchangé par
+  ailleurs (code signature, disclaimer, lien bot). Pas de deep-link :
+  aucune URL publique configurée (hors périmètre, noté).
+
+## Lot 5 — Heures calmes rattrapées + éligibilité par suivi (E, F)
+
+- File différée persistée : les alertes sautées pour heures calmes sont
+  stockées (texte + clé + horodatage) et envoyées au tick suivant hors
+  heures calmes, dans le plafond du jour, expiration 24 h.
+- La complétude de signature ne gate plus que le mode général (sans
+  suivi) ; un suivi ligue/marché/zone reçoit aussi les signatures
+  partielles conformes à son périmètre.
+
+## Lot 6 — Échecs Telegram classés, persistance incrémentale (G)
+
+- Désactivation uniquement sur blocage/chat introuvable (403, ou 400
+  dont la description Telegram le dit) ; les autres échecs posent un
+  `retryAfter` par abonné (5 min) respecté par les ticks suivants.
+- Persistance (`sent`/`daily`/`deferred`/`retryAfter`) fusionnée après
+  chaque envoi réussi, avec la même fusion anti-écrasement webhook.
+
+## Lot 7 — Observabilité et durcissement (I, J, K, L)
+
+- Bouton « Envoyer un message test » (page Alertes → `POST {test:true}`
+  → `sendTestMessage`), dernier envoi exposé par le GET, avertissement
+  « aucun suivi = aucune alerte » quand la liste est vide.
+- Jour du plafond dans le fuseau des heures calmes (plus d'UTC).
+- Webhook : `edited_message` ignoré, `chat.type` privé exigé quand il
+  est présent, dédup `update_id` persistée (fenêtre bornée).
+- Santé collecte : l'état d'alerte n'est marqué « alerté » qu'après
+  envoi réussi (revert par type en cas d'échec), log corrigé (`sent.ok`).
+
+## Tests et vérification (par lot, puis finale)
+
+1. Tests unitaires ciblés par lot dans `test/telegramAlerts.test.js`,
+   `test/alertsE2E.test.js`, `test/dataOutcome.test.js` (client),
+   `test/collectionHealth.test.js` (revert).
+2. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`.
+3. Rejeu des simulations de l'audit : A/B/E/C/D/J doivent basculer.
+4. Commit/push/déploiement = accord explicite séparé.

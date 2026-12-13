@@ -42,6 +42,7 @@ const STR = {
     favorite: 'Favori',
     start: (d) => `Truevalue · ${d}\nUtilise /alertes pour activer les alertes, /stop pour les couper.`,
     activated: (r, d) => `Alertes activées : nouveautés Observatoire fortes, matchs à venir. Plafond ${r.dailyCap}/jour. ${d}`,
+    test: 'Message test : vos alertes Truevalue fonctionnent.',
     deactivated: (d) => `Alertes désactivées immédiatement. ${d}`,
   },
   en: {
@@ -51,6 +52,7 @@ const STR = {
     favorite: 'Favourite',
     start: (d) => `Truevalue · ${d}\nUse /alertes to enable alerts, /stop to turn them off.`,
     activated: (r, d) => `Alerts enabled: strong Observatoire novelties, upcoming matches. Cap ${r.dailyCap}/day. ${d}`,
+    test: 'Test message: your Truevalue alerts work.',
     deactivated: (d) => `Alerts turned off immediately. ${d}`,
   },
   es: {
@@ -60,6 +62,7 @@ const STR = {
     favorite: 'Favorito',
     start: (d) => `Truevalue · ${d}\nUse /alertes para activar las alertas, /stop para detenerlas.`,
     activated: (r, d) => `Alertas activadas: novedades fuertes del Observatorio, partidos próximos. Límite ${r.dailyCap}/día. ${d}`,
+    test: 'Mensaje de prueba: tus alertas de Truevalue funcionan.',
     deactivated: (d) => `Alertas desactivadas inmediatamente. ${d}`,
   },
   ru: {
@@ -69,6 +72,7 @@ const STR = {
     favorite: 'Фаворит',
     start: (d) => `Truevalue · ${d}\nИспользуйте /alertes, чтобы включить оповещения, /stop — чтобы отключить.`,
     activated: (r, d) => `Оповещения включены: сильные новинки Обсерватории, предстоящие матчи. Лимит ${r.dailyCap} в день. ${d}`,
+    test: 'Тестовое сообщение: оповещения Truevalue работают.',
     deactivated: (d) => `Оповещения немедленно отключены. ${d}`,
   },
 };
@@ -125,11 +129,41 @@ function dateKey(nowMs) {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
+// Jour calendaire dans le fuseau configuringé des heures calmes : le
+// plafond quotidien se réinitialise à minuit heure locale, pas UTC.
+function dayKeyInTz(nowMs, tz) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date(nowMs));
+    const get = (type) => parts.find((p) => p.type === type)?.value || '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return dateKey(nowMs);
+  }
+}
+
 function esc(text) {
   return String(text ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
 const INTENSITY_LEVEL = { equilibre: 0, faible: 1, moderee: 2, forte: 3, extreme: 4 };
+
+const MARKET_LABELS = Object.freeze({
+  '1x2': 'Résultat', btts: 'BTTS', 'half-time': 'Mi-temps',
+  'over-under-1-5': 'Buts 1,5', 'over-under-2-5': 'Buts 2,5', 'over-under-3-5': 'Buts 3,5',
+});
+const LOCALES = Object.freeze({ fr: 'fr-FR', en: 'en-GB', es: 'es-ES', ru: 'ru-RU' });
+
+// Motif de signature d'un suivi : « * » est le seul joker (bloc libre
+// d'une marge : tous les matchs, quel que soit ce bloc). Le « ? » reste
+// exact (bloc non observé), pour ne pas élargir les suivis de
+// configurations complètes existants.
+export function signatureMatchesPattern(pattern, code) {
+  const want = String(pattern || '').split('|').map((part) => part.trim());
+  const have = String(code || '').split('|').map((part) => part.trim());
+  if (!want.length || want.length !== have.length) return false;
+  return want.every((part, idx) => part === '*' || part === have[idx]);
+}
 
 export class TelegramAlerts {
   constructor({ cfg = {}, calibration = null, sendMessage = null } = {}) {
@@ -155,27 +189,43 @@ export class TelegramAlerts {
       const raw = this.calibration?.getSetting?.(STATE_KEY);
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (parsed && typeof parsed === 'object') {
-        return { subs: parsed.subs || {}, sent: parsed.sent || {}, daily: parsed.daily || {} };
+        return {
+          subs: parsed.subs || {},
+          sent: parsed.sent || {},
+          daily: parsed.daily || {},
+          deferred: parsed.deferred || {},
+          retryAfter: parsed.retryAfter || {},
+          lastSent: parsed.lastSent || {},
+          updates: Array.isArray(parsed.updates) ? parsed.updates : [],
+        };
       }
     } catch {
       // État absent ou illisible = état vide, jamais une valeur inventée.
     }
-    return { subs: {}, sent: {}, daily: {} };
+    return { subs: {}, sent: {}, daily: {}, deferred: {}, retryAfter: {}, lastSent: {}, updates: [] };
   }
 
   _save(state) {
     return Boolean(this.calibration?.setSetting?.(STATE_KEY, JSON.stringify(state)));
   }
 
-  // Purge les journaux des jours anciens (conserve aujourd'hui et hier).
+  // Purge les journaux des jours anciens (conserve aujourd'hui et hier),
+  // les différés de plus de 24 h et les retryAfter expirés.
   _prune(state, nowMs) {
-    const cutoff = dateKey(nowMs - 86_400_000);
+    const cutoff = this._dayKey(nowMs - 86_400_000);
     for (const day of Object.keys(state.sent)) {
       if (day < cutoff) delete state.sent[day];
     }
     for (const key of Object.keys(state.daily)) {
       const day = key.split('|').pop();
       if (day && day < cutoff) delete state.daily[key];
+    }
+    for (const userId of Object.keys(state.deferred || {})) {
+      state.deferred[userId] = state.deferred[userId].filter((e) => nowMs - (e?.ts || 0) < 86_400_000);
+      if (!state.deferred[userId].length) delete state.deferred[userId];
+    }
+    for (const userId of Object.keys(state.retryAfter || {})) {
+      if (!(state.retryAfter[userId] > nowMs)) delete state.retryAfter[userId];
     }
     return state;
   }
@@ -190,6 +240,23 @@ export class TelegramAlerts {
     fresh.sent[day] = { ...(fresh.sent[day] || {}), ...(state.sent[day] || {}) };
     for (const [key, count] of Object.entries(state.daily)) {
       fresh.daily[key] = Math.max(fresh.daily[key] || 0, count);
+    }
+    // Différés heures calmes : union par (abonné, clé), jamais pour un
+    // abonné supprimé entre-temps (webhook /stop).
+    // Différés : l'état local fait foi pour les abonnés présents dans
+    // state.deferred (une liste vide y signifie « tout a été envoyé »).
+    for (const [userId, entries] of Object.entries(state.deferred || {})) {
+      if (!fresh.subs[userId]) { delete fresh.deferred[userId]; continue; }
+      const deduped = [...new Map((entries || []).filter((e) => e?.key).map((e) => [e.key, e])).values()];
+      if (deduped.length) fresh.deferred[userId] = deduped; else delete fresh.deferred[userId];
+    }
+    for (const [userId, ts] of Object.entries(state.retryAfter || {})) {
+      if (!fresh.subs[userId]) continue;
+      fresh.retryAfter[userId] = Math.max(fresh.retryAfter[userId] || 0, ts);
+    }
+    for (const [userId, last] of Object.entries(state.lastSent || {})) {
+      const prev = fresh.lastSent[userId];
+      if (!prev || String(last?.at || '') > String(prev?.at || '')) fresh.lastSent[userId] = last;
     }
     for (const userId of deactivated) {
       if (fresh.subs[userId]) fresh.subs[userId].actif = false;
@@ -282,13 +349,54 @@ export class TelegramAlerts {
     return existed;
   }
 
+  // Désactivation depuis la Mini App : conserve chat, langue et règles
+  // (le périmètre synchronisé survit à un off/on). La suppression
+  // immédiate reste réservée à /stop (unsubscribe).
+  deactivate(userId) {
+    const id = String(userId || '');
+    if (!id) return null;
+    return this._writeSub(id, (prev) => ({
+      actif: false,
+      chat_id: prev.chat_id ?? null,
+      lang: prev.lang || null,
+      rules: sanitizeRules(prev.rules, this.rules),
+    }));
+  }
+
   listActive() {
     return Object.entries(this._state().subs)
       .filter(([, s]) => s?.actif)
       .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
   }
 
+  lastSentFor(userId) {
+    return this._state().lastSent[String(userId || '')] || null;
+  }
+
+  // Message test demandé depuis la page Alertes : prouve la chaîne
+  // complète (chat connu, bot, envoi) sans attendre une nouveauté.
+  async sendTestMessage(userId) {
+    const sub = this.getSubscription(userId);
+    if (!sub?.actif || !sub.chat_id) return { ok: false, status: 0, reason: 'chat inconnu ou alertes inactives' };
+    const t = this._str(sub);
+    return this._deliver(sub.chat_id, this._withLink(`<b>${t.labTitle}</b> · ${t.test}\n${t.stopHint}\n${t.disclaimer}`));
+  }
+
   // ---- Divers ----
+
+  _dayKey(nowMs = Date.now()) {
+    return dayKeyInTz(nowMs, String(this.cfg.alertQuietTz || 'Europe/Paris'));
+  }
+
+  // Seuls un blocage par l'utilisateur ou un chat disparu justifient une
+  // désactivation permanente ; les autres 400 (message invalide, trop
+  // long…) ne doivent pas couper l'abonnement.
+  _isBlockedChat(res) {
+    if (!res || res.ok) return false;
+    if (res.status === 403) return true;
+    if (res.status !== 400) return false;
+    return /chat not found|bot was blocked|user is deactivated|chat_id|member not found|user not found/i.test(String(res.description || ''));
+  }
 
   _str(sub) {
     return STR[sanitizeLang(sub?.lang) || 'fr'];
@@ -324,7 +432,10 @@ export class TelegramAlerts {
   }
 
   _labBaseEligible(obs, nowMs) {
-    if (!obs || obs.signature?.complet !== true) return false;
+    // La complétude de signature n'est plus un pré-filtre du tick : elle
+    // ne gate que le mode général (voir _labMatchedFollow). Un suivi de
+    // ligue/marché/zone doit aussi recevoir les signatures partielles.
+    if (!obs) return false;
     const day = String(obs.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dateKey(nowMs)) return false;
     if (Number.isFinite(obs.results?.homeScore)) return false;
@@ -337,14 +448,18 @@ export class TelegramAlerts {
   // les tests et tout appelant externe ; le tick utilise _labBaseEligible
   // puis le seuil propre à chaque suivi via _labFollowsMatch.
   _labEligible(obs, nowMs) {
-    return this._labBaseEligible(obs, nowMs) && ['forte', 'extreme'].includes(obs.intensity);
+    return this._labBaseEligible(obs, nowMs) && obs.signature?.complet === true && ['forte', 'extreme'].includes(obs.intensity);
   }
 
-  _labFollowsMatch(rules, obs) {
-    if (!rules.onlyFollowedObservatoire) return ['forte', 'extreme'].includes(obs.intensity);
+  // Retourne le suivi qui matche (pour construire le message dans son
+  // contexte, ex. marché suivi), un objet vide en mode général, ou null.
+  _labMatchedFollow(rules, obs) {
+    if (!rules.onlyFollowedObservatoire) {
+      return obs.signature?.complet === true && ['forte', 'extreme'].includes(obs.intensity) ? {} : null;
+    }
     const level = INTENSITY_LEVEL[obs.intensity] ?? 0;
-    return (rules.followedObservatoire || []).some((f) => {
-      if (f.cfg && obs.signature?.code !== f.cfg) return false;
+    return (rules.followedObservatoire || []).find((f) => {
+      if (f.cfg && !signatureMatchesPattern(f.cfg, obs.signature?.code)) return false;
       if (f.mk && !(obs.markets?.[f.mk] || []).length) return false;
       if (f.lg && obs.league !== f.lg) return false;
       if (f.zone && String(obs.league || '').split(':')[0].trim().toUpperCase() !== String(f.zone).toUpperCase()) return false;
@@ -353,69 +468,148 @@ export class TelegramAlerts {
       if (f.min === 'mid') return level >= 2;
       if (f.min === 'low') return level >= 1;
       return level >= 3;
-    });
+    }) || null;
+  }
+
+  _labFollowsMatch(rules, obs) {
+    return this._labMatchedFollow(rules, obs) !== null;
+  }
+
+  _labText(sub, obs, matched) {
+    const t = this._str(sub);
+    const marketKey = matched?.mk || '1x2';
+    const sides = obs.markets?.[marketKey] || obs.markets?.['1x2'] || [];
+    const fav = sides.reduce((best, s) => {
+      return Number.isFinite(s?.probPct) && (!best || s.probPct > best.probPct) ? s : best;
+    }, null);
+    const favLine = marketKey !== '1x2'
+      ? `${t.favorite} ${MARKET_LABELS[marketKey] || marketKey} : ${esc(fav?.label || '?')} ${fav ? Math.round(fav.probPct) : '—'} %`
+      : `${t.favorite} ${esc(fav?.label || '?')} ${fav ? Math.round(fav.probPct) : '—'} %`;
+    let dateLine = '';
+    if (typeof obs.date === 'string' && /T\d{2}:/.test(obs.date)) {
+      const d = new Date(obs.date);
+      if (Number.isFinite(d.getTime())) {
+        const lang = sanitizeLang(sub?.lang) || 'fr';
+        try {
+          dateLine = `${new Intl.DateTimeFormat(LOCALES[lang], { timeZone: String(this.cfg.alertQuietTz || 'Europe/Paris'), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d)}\n`;
+        } catch { dateLine = ''; }
+      }
+    }
+    return this._withLink(
+      `<b>${t.labTitle}</b> · ${esc(obs.home)} – ${esc(obs.away)} · ${esc(obs.league)}\n` +
+      `${dateLine}` +
+      `${esc(obs.signature?.code || '?')} · ${favLine}\n` +
+      `${t.stopHint}\n${t.disclaimer}`
+    );
   }
 
   async _evaluateLab({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
     // Budget de tentatives d'envoi pour ce tick (défaut : illimité). Le
     // Worker borne ce budget pour garder de la marge sous la limite de
     // subrequests par invocation ; le solde est repris au tick suivant,
-    // l'état envoyé étant persisté en fin de passe réussie.
+    // l'état envoyé étant persisté après chaque envoi réussi.
     const cap = Number.isFinite(maxAttempts) ? Math.max(0, Math.trunc(maxAttempts)) : Infinity;
     const state = this._prune(this._state(), nowMs);
-    const day = dateKey(nowMs);
+    const day = this._dayKey(nowMs);
     const sent = state.sent[day] || {};
     const active = Object.entries(state.subs)
       .filter(([, s]) => s?.actif)
       .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
     if (active.length === 0) return { envoyees: 0, raison: 'aucun abonné' };
+    const subById = new Map(active.map((s) => [s.telegram_user_id, s]));
 
+    let envoyees = 0;
+    let attempts = 0;
+    const deactivated = new Set();
+    const persist = () => {
+      state.sent[day] = sent;
+      this._persistTick(state, nowMs, day, deactivated);
+    };
+    const retrySoon = (userId) => (state.retryAfter[userId] || 0) > nowMs;
+    const recordFailure = (sub, res) => {
+      if (this._isBlockedChat(res)) {
+        deactivated.add(sub.telegram_user_id);
+        state.deferred[sub.telegram_user_id] = [];
+        delete state.retryAfter[sub.telegram_user_id];
+      } else {
+        state.retryAfter[sub.telegram_user_id] = nowMs + 5 * 60_000;
+      }
+    };
+    const recordSuccess = (sub, key, dailyKey, count, fixtureId) => {
+      sent[key] = true;
+      state.daily[dailyKey] = count + 1;
+      state.lastSent[sub.telegram_user_id] = { at: new Date(nowMs).toISOString(), fixtureId: fixtureId ?? null };
+      delete state.retryAfter[sub.telegram_user_id];
+      envoyees += 1;
+      persist();
+    };
+
+    // 1) Différés des heures calmes : rattrapés au premier tick hors
+    //    heures calmes (expiration 24 h gérée par _prune), dans le
+    //    plafond du jour courant. Un opt-out entre-temps les annule.
+    for (const userId of Object.keys(state.deferred)) {
+      const sub = subById.get(userId);
+      if (!sub) { state.deferred[userId] = []; continue; }
+      const rules = this.rulesFor(sub);
+      if (rules.observatoire === false) { state.deferred[userId] = []; continue; }
+      if (this.isQuiet(rules, nowMs) || retrySoon(userId)) continue;
+      const entries = [...state.deferred[userId]];
+      for (const entry of entries) {
+        if (attempts >= cap) break;
+        if (sent[entry.key]) {
+          state.deferred[userId] = state.deferred[userId].filter((e) => e.key !== entry.key);
+          continue;
+        }
+        const dailyKey = `${userId}|${day}`;
+        const count = state.daily[dailyKey] || 0;
+        if (count >= rules.dailyCap) break;
+        attempts += 1;
+        const res = await this._deliver(sub.chat_id, entry.text);
+        if (!res.ok) { recordFailure(sub, res); break; }
+        state.deferred[userId] = state.deferred[userId].filter((e) => e.key !== entry.key);
+        recordSuccess(sub, entry.key, dailyKey, count, entry.fixtureId ?? null);
+      }
+      // liste vide conservée dans l'état local : la persistance la traduit en suppression
+      if (attempts >= cap) break;
+    }
+
+    // 2) Nouveautés du tick.
     const candidates = (observations || [])
       .filter((o) => this._labBaseEligible(o, nowMs))
       .sort((a, b) => String(a.firstCapturedAt).localeCompare(String(b.firstCapturedAt)))
       .slice(-MAX_CANDIDATES);
 
-    let envoyees = 0;
-    let attempts = 0;
-    const deactivated = new Set();
     for (const obs of candidates) {
       if (attempts >= cap) break;
       const signalKey = `observatoire::${obs.fixtureId}::${String(obs.date || '').slice(0, 10)}`;
-      const sides = obs.markets?.['1x2'] || [];
-      const fav = sides.reduce((best, s) => {
-        return Number.isFinite(s?.probPct) && (!best || s.probPct > best.probPct) ? s : best;
-      }, null);
       for (const sub of active) {
+        if (attempts >= cap && !this.isQuiet(this.rulesFor(sub), nowMs)) break;
         const rules = this.rulesFor(sub);
         if (rules.observatoire === false) continue;
-        if (this.isQuiet(rules, nowMs)) continue;
-        if (!this._labFollowsMatch(rules, obs)) continue;
+        const matched = this._labMatchedFollow(rules, obs);
+        if (!matched) continue;
         const key = `${sub.telegram_user_id}|${signalKey}`;
         if (sent[key]) continue;
+        if (retrySoon(sub.telegram_user_id)) continue;
+        const text = this._labText(sub, obs, matched);
+        if (this.isQuiet(rules, nowMs)) {
+          const list = state.deferred[sub.telegram_user_id] || (state.deferred[sub.telegram_user_id] = []);
+          if (!list.some((e) => e.key === key)) list.push({ key, text, ts: nowMs, fixtureId: obs.fixtureId ?? null });
+          continue;
+        }
         const dailyKey = `${sub.telegram_user_id}|${day}`;
         const count = state.daily[dailyKey] || 0;
         if (count >= rules.dailyCap) continue;
-        const t = this._str(sub);
-        const text = this._withLink(
-          `<b>${t.labTitle}</b> · ${esc(obs.home)} – ${esc(obs.away)} · ${esc(obs.league)}\n` +
-          `${esc(obs.signature?.code || '?')} · ${t.favorite} ${esc(fav?.label || '?')} ${fav ? Math.round(fav.probPct) : '—'} %\n` +
-          `${t.stopHint}\n${t.disclaimer}`
-        );
         if (attempts >= cap) break;
         attempts += 1;
         const res = await this._deliver(sub.chat_id, text);
-        if (!res.ok) {
-          if (res.status === 403 || res.status === 400) deactivated.add(sub.telegram_user_id);
-          continue;
-        }
-        sent[key] = true;
-        state.daily[dailyKey] = count + 1;
-        envoyees += 1;
+        if (!res.ok) { recordFailure(sub, res); continue; }
+        recordSuccess(sub, key, dailyKey, count, obs.fixtureId ?? null);
       }
     }
-    state.sent[day] = sent;
-    this._persistTick(state, nowMs, day, deactivated);
-    return { envoyees, compared: candidates.length };
+    persist();
+    const deferredCount = Object.values(state.deferred).reduce((n, l) => n + l.length, 0);
+    return { envoyees, compared: candidates.length, deferred: deferredCount };
   }
 
   // ---- Envoi bas niveau ----
@@ -427,7 +621,7 @@ export class TelegramAlerts {
         return { ok: true, status: 200 };
       } catch (err) {
         console.error('Envoi Telegram impossible:', err?.message || err);
-        return { ok: false, status: Number(err?.status) || 0 };
+        return { ok: false, status: Number(err?.status) || 0, description: String(err?.description || err?.message || '') };
       }
     }
     const token = this.cfg.telegramBotToken;
@@ -449,7 +643,9 @@ export class TelegramAlerts {
           continue;
         }
         console.error(`Envoi Telegram impossible: HTTP ${res.status} ${detail}`);
-        return { ok: false, status: res.status };
+        let description = detail;
+        try { description = JSON.parse(detail)?.description || detail; } catch { /* corps non-JSON : détail brut */ }
+        return { ok: false, status: res.status, description: String(description || '') };
       } catch (err) {
         if (attempt === 0) {
           await new Promise((r) => setTimeout(r, 500));
@@ -465,13 +661,27 @@ export class TelegramAlerts {
   // ---- Commandes du bot ----
   // Le webhook est déjà authentifié par secret partagé en amont.
   async handleUpdate(update = {}) {
-    const msg = update.message || update.edited_message || {};
+    // edited_message ignoré : éditer un ancien message ne doit ni
+    // activer ni désabonner qui que ce soit.
+    const msg = update.message || {};
     const text = typeof msg.text === 'string' ? msg.text.trim() : '';
     const command = text.split(/\s/)[0]?.split('@')[0]?.toLocaleLowerCase('fr');
     if (!['/start', '/alertes', '/stop'].includes(command)) return { handled: false };
     const user = msg.from || {};
     const userId = String(user.id || '');
     if (!userId) return { handled: true, command, error: 'utilisateur inconnu' };
+    // Conversations privées uniquement : un groupe ne devient jamais le
+    // destinataire des alertes d'un de ses membres.
+    if (msg.chat?.type && msg.chat.type !== 'private') return { handled: true, command, ignored: 'chat non privé' };
+    // Déduplication des réessais Telegram (même update_id) : la fenêtre
+    // persistée est bornée aux 200 derniers identifiants.
+    const updateId = update.update_id;
+    if (updateId != null) {
+      const st = this._state();
+      if (st.updates.includes(updateId)) return { handled: true, command, duplicate: true };
+      st.updates = [...st.updates, updateId].slice(-200);
+      this._save(st);
+    }
     const chatId = msg.chat?.id ?? userId;
     const lang = sanitizeLang(user.language_code);
 

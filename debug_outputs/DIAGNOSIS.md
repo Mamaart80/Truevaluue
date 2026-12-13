@@ -187,3 +187,85 @@ pas être le tri par défaut.
 3. Explorer cfg-lg : seuil de départ ≥5 et tri par volume (25 cellules au
    lieu de 404), « Tous » et le tri par taux restant disponibles.
 4. Notes de l'Explorer remises en cohérence (ROI poolé, seuil par groupe).
+
+---
+
+# Audit système d'alerte Telegram (2026-12-13, safe-debug)
+
+Symptôme (utilisateur) : « audit et critique le système d'alerte ».
+Méthode : lecture du module `src/telegramAlerts.js`, des routes
+`/api/v2/alertes` + webhook (Express `server.js`, Worker `worker/index.js`),
+du client (suivis `core.js`, page Alertes `views.js`, handlers `app.js`),
+des 25 tests alertes existants (verts), et simulations locales à envoi
+simulé (`/tmp/opencode/audit-alerts.mjs`, aucun Telegram réel touché).
+Plan entier approuvé par l'utilisateur (« en entier ») après présentation.
+
+## Preuves (numérotées pour le patch plan)
+
+- **A. Suivis marginaux muets.** `_labFollowsMatch` compare le code de
+  signature exactement (`telegramAlerts.js:347`) ; une observation n'a
+  jamais de `*` dans son code, donc un suivi marge (`* | Oui | * | *`,
+  `1 | * | * | *` + ligue) ne matche jamais. Simulation : 0 envoi sur
+  observation conforme au motif. Même défaut client : `followMatches`
+  (`core.js:717`) exige `m.signature === f.cfg` et
+  `configurationHasMarket` ne connaît pas les marges → compteur « à
+  venir » du dialogue toujours 0 pour une marge.
+- **B. Suivis locaux, écrasement serveur au boot.** Suivis en
+  `localStorage` seul (`state.js:31`) ; le GET `/alertes` renvoie
+  `regles.followedObservatoire` mais `loadAlerts()` ne l'hydrate jamais ;
+  `ensureData` appelle `syncFollows()` qui pousse le périmètre local
+  (vide sur un nouvel appareil) en écrasant celui du serveur.
+- **C. Toggle off destructeur.** `POST {actif:false}` appelle
+  `unsubscribe()` qui supprime l'abonnement (chat + règles + périmètre)
+  côté serveur et Worker. Réactivation = défauts :
+  `onlyFollowedObservatoire:false` (vérifié par simulation), jusqu'à une
+  resynchronisation ultérieure non garantie par le handler de toggle.
+- **D. Message hors sujet pour les suivis marché.** Le favori annoncé est
+  toujours celui du 1X2 (`telegramAlerts.js:384,400-401`). Simulation :
+  suivi BTTS (favori Non 70 %) → message « Favori 1 · 61 % ». Ni date/
+  heure du match, ni lien vers la fiche.
+- **E. Heures calmes = perte définitive.** Saut pendant les heures
+  calmes (`:391`) + fenêtre de fraîcheur 6 h (`:333`) : simulation
+  nouveauté 23 h 30, re-contrôle lendemain 8 h → 0 envoi, jamais rattrapé.
+- **F. Signature complète exigée avant les suivis.** `_labBaseEligible`
+  rejette `signature.complet !== true` (`:327`) avant tout filtre par
+  abonné : un suivi ligue/marché/zone seul ne reçoit jamais une
+  observation à signature partielle (simulation : 0).
+- **G. Échecs Telegram mal classés.** Tout 400 désactive l'abonné
+  (`:408`) — simulation « message too long » → `actif:false`. Les 5xx/
+  réseau ne sont pas marqués ni espacés : retentés à chaque tick.
+  Persistance de l'état « envoyé » uniquement en fin de boucle (`:416`) :
+  invocation tuée mi-boucle (Worker) = doublons au tick suivant.
+- **H. Synchronisation sans garantie.** `syncFollows()` fire-and-forget,
+  `catch(() => null)` (`core.js:666-668`) : pas de sérialisation (deux
+  POST peuvent se croiser), pas de retry, et le toast « Vos alertes sont
+  actives » (`app.js:965`) est affiché sans attendre l'accusé serveur.
+- **I. Sémantique général vs suivis.** Défaut serveur
+  `onlyFollowedObservatoire:false` (alertes générales fortes via bot) ;
+  la Mini App impose `true` dès le premier boot, même avec zéro suivi →
+  silence total alors que la page affiche « Activées ».
+- **J. Fuseaux incohérents.** Plafond quotidien indexé par jour UTC
+  (`dateKey:124`), heures calmes en `Europe/Paris` fixe pour tous.
+- **K. Webhook.** `edited_message` déclenche les commandes (`:468`),
+  aucun contrôle `chat.type` (un groupe peut devenir destinataire,
+  `:475`), pas de déduplication par `update_id`.
+- **L. Alertes admin santé.** L'état « alerté » est persisté **avant**
+  l'envoi (`server.js:317`, `worker/index.js:1150`) : un échec d'envoi
+  ne sera jamais ré-alerté sur l'épisode. Le log lit `sent.sent`,
+  propriété inexistante (le retour est `{ok, status}`) : les succès sont
+  loggés « non envoyée ».
+
+## Ce qui est sain (à conserver)
+
+`chat_id` uniquement depuis le bot (409 sinon), secret webhook des deux
+côtés, `sanitizeRules` borné, dédup par (abonné, fixture, jour),
+plafond quotidien, budget Worker 25 tentatives/tick, `/stop` immédiat
+avec fusion qui préserve le webhook pendant un tick, exemption des
+suivis `mode:'none'` de la synchronisation.
+
+## Catégorie de cause
+
+Contrat client↔serveur des périmètres suivis (motif jamais appliqué,
+état local/serveur non réconcilié, toggle destructeur) + moteur d'envoi
+(filtrage avant contexte par abonné, échecs mal classés, pas de
+persistance incrémentale). Pas un problème d'auth ni de transport.

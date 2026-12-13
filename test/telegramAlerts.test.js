@@ -442,3 +442,189 @@ test('budget de tick : maxAttempts borne les envois, le solde part au tick suiva
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('suivi marginal : le motif * reçoit les nouveautés conformes, le ? reste exact', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', {
+      onlyFollowedObservatoire: true,
+      followedObservatoire: [{ cfg: '* | Oui | * | *', lg: 'FRANCE: Ligue 1', min: 'all' }],
+    });
+    // Observation complète conforme au motif marginal (même ligue).
+    const ok = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 201, league: 'FRANCE: Ligue 1' })],
+      nowMs: NOW,
+    });
+    assert.equal(ok.envoyees, 1, 'la marge suivie reçoit la nouveauté conforme');
+    // Même motif, bloc BTTS différent : aucun envoi.
+    const no = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 202, league: 'FRANCE: Ligue 1', signature: { code: '1 | Non | 1 | G3', complet: true } })],
+      nowMs: NOW,
+    });
+    assert.equal(no.envoyees, 0, 'le bloc connu de la marge reste exact');
+    assert.equal(sent.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('toggle Mini App : deactivate conserve chat et règles, /stop supprime toujours', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async () => {} });
+    a.subscribe('u1', 'chat1', {}, 'fr');
+    a.updateRules('u1', { onlyFollowedObservatoire: true, followedObservatoire: [{ lg: 'Ligue A', min: 'mid' }] });
+    const off = a.deactivate('u1');
+    assert.equal(off.actif, false);
+    assert.equal(off.chat_id, 'chat1', 'le chat connu survit au toggle off');
+    assert.deepEqual(a.rulesFor(a.getSubscription('u1')).followedObservatoire, [{ cfg: null, mk: null, lg: 'Ligue A', zone: null, min: 'mid' }]);
+    const on = a.subscribe('u1', null, {}, 'fr');
+    assert.equal(on.actif, true);
+    assert.equal(a.rulesFor(a.getSubscription('u1')).onlyFollowedObservatoire, true, 'le périmètre survit au off/on');
+    a.unsubscribe('u1');
+    assert.equal(a.getSubscription('u1'), null, '/stop continue de supprimer');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('message : favori du marché suivi et date/heure du match', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', { onlyFollowedObservatoire: true, followedObservatoire: [{ mk: 'btts', min: 'all' }] });
+    const r = await a.evaluateLabAndSend({
+      observations: [labObs({
+        date: '2026-11-25T20:00:00Z',
+        markets: {
+          '1x2': [{ label: '1', probPct: 61 }, { label: 'X', probPct: 25 }, { label: '2', probPct: 14 }],
+          btts: [{ label: 'Non', probPct: 70 }, { label: 'Oui', probPct: 30 }],
+        },
+      })],
+      nowMs: NOW,
+    });
+    assert.equal(r.envoyees, 1);
+    assert.ok(sent[0].text.includes('Favori BTTS : Non 70'), 'le message annonce le favori du marché suivi');
+    assert.ok(sent[0].text.includes('21:00'), 'date/heure convertie à Paris (hiver UTC+1)');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('heures calmes : la nouveauté de nuit part en digest le matin', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1', { quietHours: true });
+    const night = Date.parse('2026-11-25T22:30:00Z');
+    const morning = Date.parse('2026-11-26T07:00:00Z'); // 8 h à Paris
+    await a.evaluateLabAndSend({ observations: [labObs({ firstCapturedAt: '2026-11-25T20:00:00Z' })], nowMs: night });
+    assert.equal(sent.length, 0, 'rien pendant les heures calmes');
+    const deferred = JSON.parse(calibration.getSetting('telegram_alerts_state')).deferred;
+    assert.equal(deferred.u1?.length, 1, 'la nouveauté est différée, pas perdue');
+    const digest = await a.evaluateLabAndSend({ observations: [], nowMs: morning });
+    assert.equal(digest.envoyees, 1, 'digest envoyé le matin, même sans l’observation au tick');
+    assert.equal(sent.length, 1);
+    const again = await a.evaluateLabAndSend({ observations: [], nowMs: morning });
+    assert.equal(again.envoyees, 0, 'pas de double digest');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('signature partielle : reçue par un suivi ligue, jamais en mode général', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('general', 'chat-g');
+    a.subscribe('suivi', 'chat-s');
+    a.updateRules('suivi', { onlyFollowedObservatoire: true, followedObservatoire: [{ lg: 'Ligue A', min: 'low' }] });
+    const r = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 301, intensity: 'faible', signature: { code: '1 | Oui | ? | G2', complet: false } })],
+      nowMs: NOW,
+    });
+    assert.equal(r.envoyees, 1);
+    assert.deepEqual(sent.map((m) => m.chat_id), ['chat-s']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('échecs Telegram : 400 générique espacé sans désactivation, chat introuvable désactive', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    let calls = 0;
+    const a = new TelegramAlerts({
+      cfg: {}, calibration,
+      sendMessage: async () => { calls += 1; throw Object.assign(new Error('Bad Request: message is too long'), { status: 400 }); },
+    });
+    a.subscribe('u1', 'chat1');
+    await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
+    assert.equal(a.getSubscription('u1').actif, true, 'un 400 générique ne coupe pas l’abonnement');
+    await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
+    assert.equal(calls, 1, 'retryAfter espace le second essai');
+    await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW + 6 * 60_000 });
+    assert.equal(calls, 2, 'nouvel essai après le délai');
+
+    const b = new TelegramAlerts({
+      cfg: {}, calibration,
+      sendMessage: async () => { throw Object.assign(new Error('Bad Request: chat not found'), { status: 400 }); },
+    });
+    b.subscribe('u2', 'chat2');
+    await b.evaluateLabAndSend({ observations: [labObs({ fixtureId: 302 })], nowMs: NOW });
+    assert.equal(b.getSubscription('u2').actif, false, 'chat introuvable : désactivation');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dernier envoi mémorisé pour le statut Alertes', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async () => {} });
+    a.subscribe('u1', 'chat1');
+    await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
+    const state = JSON.parse(calibration.getSetting('telegram_alerts_state'));
+    assert.equal(state.lastSent.u1.fixtureId, 42);
+    assert.ok(state.lastSent.u1.at);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('webhook durci : édition ignorée, groupe ignoré, doublon dédupliqué, message test', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    const upd = (over) => ({ update_id: 555, message: { text: '/alertes', from: { id: 7, language_code: 'fr' }, chat: { id: 70, type: 'private' } }, ...over });
+    const edited = await a.handleUpdate({ update_id: 556, edited_message: { text: '/stop', from: { id: 7 }, chat: { id: 70, type: 'private' } } });
+    assert.equal(edited.handled, false, 'edited_message ne déclenche rien');
+    const group = await a.handleUpdate(upd({ message: { text: '/alertes', from: { id: 7 }, chat: { id: -100, type: 'group' } } }));
+    assert.equal(group.ignored, 'chat non privé');
+    assert.equal(a.getSubscription('7'), null, 'un groupe ne devient pas destinataire');
+    const first = await a.handleUpdate(upd());
+    assert.equal(first.handled, true);
+    assert.equal(a.getSubscription('7')?.chat_id, '70');
+    const dup = await a.handleUpdate(upd());
+    assert.equal(dup.duplicate, true, 'même update_id : ignoré');
+    await a.handleUpdate({ update_id: 557, message: { text: '/stop', from: { id: 7 }, chat: { id: 70, type: 'private' } } });
+    assert.equal(a.getSubscription('7'), null, '/stop reste effectif');
+
+    a.subscribe('9', 'chat9', {}, 'fr');
+    const testRes = await a.sendTestMessage('9');
+    assert.equal(testRes.ok, true);
+    assert.ok(sent.at(-1).text.includes('Message test'));
+    const noChat = await a.sendTestMessage('inconnu');
+    assert.equal(noChat.ok, false, 'pas de chat connu : pas d’envoi simulé');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
