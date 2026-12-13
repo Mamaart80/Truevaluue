@@ -628,36 +628,3 @@ test('webhook durci : édition ignorée, groupe ignoré, doublon dédupliqué, m
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test('gate Pro alertes : paiements actifs, seuls les abonnés actifs reçoivent', async () => {
-  const { dir, calibration } = makeCalibration();
-  try {
-    const sent = [];
-    const pros = new Set(['pro']);
-    const a = new TelegramAlerts({
-      cfg: { paymentsEnabled: true },
-      calibration,
-      sendMessage: async (m) => sent.push(m),
-      isProUser: (uid) => pros.has(uid),
-    });
-    a.subscribe('pro', 'chat-pro');
-    a.subscribe('free', 'chat-free');
-    const r = await a.evaluateLabAndSend({ observations: [labObs()], nowMs: NOW });
-    assert.equal(r.envoyees, 1);
-    assert.deepEqual(sent.map((m) => m.chat_id), ['chat-pro'], 'le gratuit ne reçoit rien quand les paiements sont actifs');
-    // Paiements éteints : le gate disparaît (comportement actuel gratuit).
-    const second = makeCalibration();
-    try {
-      const b = new TelegramAlerts({
-        cfg: { paymentsEnabled: false }, calibration: second.calibration, sendMessage: async (m) => sent.push(m), isProUser: () => false,
-      });
-      b.subscribe('free2', 'chat-free2');
-      const r2 = await b.evaluateLabAndSend({ observations: [labObs({ fixtureId: 777 })], nowMs: NOW });
-      assert.equal(r2.envoyees, 1, 'paiements éteints : aucun gate');
-    } finally {
-      fs.rmSync(second.dir, { recursive: true, force: true });
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});

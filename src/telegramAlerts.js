@@ -166,20 +166,12 @@ export function signatureMatchesPattern(pattern, code) {
 }
 
 export class TelegramAlerts {
-  constructor({ cfg = {}, calibration = null, sendMessage = null, isProUser = null } = {}) {
+  constructor({ cfg = {}, calibration = null, sendMessage = null } = {}) {
     this.cfg = cfg;
     this.calibration = calibration;
     this.rules = sanitizeRules({ dailyCap: cfg.alertDailyCap });
     this.sendMessage = typeof sendMessage === 'function' ? sendMessage : null;
-    // Gate Pro (quand les paiements sont actifs) : fonction injectée par
-    // l'appelant qui connaît le magasin d'abonnements.
-    this.isProUser = typeof isProUser === 'function' ? isProUser : null;
     this._queue = Promise.resolve();
-  }
-
-  _proAllowed(userId) {
-    if (!this.cfg.paymentsEnabled || !this.isProUser) return true;
-    try { return Boolean(this.isProUser(userId)); } catch { return false; }
   }
 
   // Sérialise les ticks entre eux : deux évaluations ne lisent/sauvent
@@ -559,7 +551,7 @@ export class TelegramAlerts {
       const sub = subById.get(userId);
       if (!sub) { state.deferred[userId] = []; continue; }
       const rules = this.rulesFor(sub);
-      if (rules.observatoire === false || !this._proAllowed(userId)) { state.deferred[userId] = []; continue; }
+      if (rules.observatoire === false) { state.deferred[userId] = []; continue; }
       if (this.isQuiet(rules, nowMs) || retrySoon(userId)) continue;
       const entries = [...state.deferred[userId]];
       for (const entry of entries) {
@@ -594,7 +586,6 @@ export class TelegramAlerts {
         if (attempts >= cap && !this.isQuiet(this.rulesFor(sub), nowMs)) break;
         const rules = this.rulesFor(sub);
         if (rules.observatoire === false) continue;
-        if (!this._proAllowed(sub.telegram_user_id)) continue;
         const matched = this._labMatchedFollow(rules, obs);
         if (!matched) continue;
         const key = `${sub.telegram_user_id}|${signalKey}`;

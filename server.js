@@ -266,7 +266,7 @@ export function createApp(sourcesOrCfg = null) {
   const remoteStorage = sources.remoteStorage || createSupabaseStorage({ cfg });
   sources.remoteStorage = remoteStorage;
   // Alertes Telegram : mêmes réglages et abonnements que le reste de l'application.
-  const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration, isProUser: (uid) => Boolean(calibration.getSubscription(uid)?.active) });
+  const alerts = sources.alerts || new TelegramAlerts({ cfg, calibration });
   sources.alerts = alerts;
 
   // Déclenchement des alertes après chaque synchronisation (5.1), sans jamais
@@ -445,7 +445,7 @@ export function createApp(sourcesOrCfg = null) {
       authenticated: req.auth.authenticated,
       role: req.auth.role,
       is_admin: req.auth.isAdmin,
-      is_pro: req.auth.proPreviewOff ? false : (paymentsEnabled ? req.auth.isPro : true),
+      is_pro: paymentsEnabled ? req.auth.isPro : true,
       payments_enabled: paymentsEnabled,
       telegram_user_id: req.auth.telegramUserId,
       username: req.auth.username,
@@ -573,6 +573,9 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.post('/api/auth/admin/pro-preview', requireAdmin, (req, res) => {
+    if (!cfg.paymentsEnabled) {
+      return sendError(req, res, 410, 'Le paiement est actuellement désactivé.');
+    }
     const enabled = req.body?.enabled !== false;
     const token = signSessionToken({
       role: 'admin',
@@ -624,7 +627,7 @@ export function createApp(sourcesOrCfg = null) {
           body: JSON.stringify({
             title: 'Truevalue Pro · 30 jours',
             description:
-              'Accès complet : prochains matchs sans limite, alertes Telegram sur vos suivis, croisements avancés et mouvements de cotes.',
+              'Accès complet aux configurations, seuils ajustables et 72 signatures sans limite.',
             payload: invoicePayload,
             currency: 'XTR',
             prices: [{ label: 'Abonnement Truevalue Pro (30 jours)', amount: amountStars }],
@@ -710,24 +713,14 @@ export function createApp(sourcesOrCfg = null) {
       const userId = parsedPayload.telegramUserId || update.message?.from?.id;
       const minStars = Math.max(1, Number(cfg.telegramProStarsPrice || 1500));
       if (userId && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= minStars) {
-        const chargeId = sp.telegram_payment_charge_id || null;
-        const existingSub = calibration.getSubscription(String(userId));
-        // Idempotence : un webhook rejoué (retry Telegram) avec le même
-        // charge_id ne prolonge pas une seconde fois. Renouvellement :
-        // les jours restants d'un abonnement actif sont conservés.
-        if (!chargeId || existingSub?.charge_id !== chargeId) {
-          const nowMs = Date.now();
-          const prevExpiry = existingSub?.active ? Date.parse(existingSub.expires_at || '') : NaN;
-          const baseMs = Number.isFinite(prevExpiry) && prevExpiry > nowMs ? prevExpiry : nowMs;
-          const expiresAt = new Date(baseMs + 30 * 86_400_000).toISOString();
-          calibration.upsertSubscription({
-            telegramUserId: String(userId),
-            status: 'active',
-            plan: parsedPayload.plan || 'pro_monthly',
-            expiresAt,
-            chargeId,
-          });
-        }
+        const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+        calibration.upsertSubscription({
+          telegramUserId: String(userId),
+          status: 'active',
+          plan: parsedPayload.plan || 'pro_monthly',
+          expiresAt,
+          chargeId: sp.telegram_payment_charge_id || null,
+        });
       }
     }
 
@@ -1885,9 +1878,6 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/movements', (req, res) => {
-    if (cfg.paymentsEnabled && !req.auth?.isPro) {
-      return sendJson(req, res, 403, { ok: false, error: 'Mouvements réservés aux abonnés Pro.', proRequired: true });
-    }
     const payload = cachedLab(`movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}`, () => {
     const items = [];
     for (const o of labStore.observations || []) {

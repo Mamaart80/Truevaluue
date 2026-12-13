@@ -395,10 +395,7 @@ function proCtaHtml() {
 }
 function proBlockHtml(note = 'Prochains matchs complets, alertes sur vos suivis et lecture sans verrou.') {
   const i = proInfo();
-  if (isProUser() && i?.paymentsEnabled) {
-    const expiry = i.expiresAt ? ` jusqu’au ${dayLabel(Date.parse(i.expiresAt))}` : '';
-    return `<p class="note pro-note"><b>Pro actif${expiry}.</b> ${esc(note)}</p>`;
-  }
+  if (isProUser() && i?.paymentsEnabled) return `<p class="note pro-note"><b>Pro actif.</b> ${esc(note)}</p>`;
   return `<div class="pro-lock"><div><h2 class="pro-title">Truevalue Pro</h2><p>${esc(note)} Offre&nbsp;: ${fmtInt(PRO_PRICE())} Stars pour 30 jours.</p></div>${proCtaHtml()}</div>`;
 }
 function topScopes(data) {
@@ -540,7 +537,7 @@ export function renderConfigurationDetail(data, code) {
   let body = '';
   if (tab === 'ligues') body = configLeaguesHtml(data, c);
   else if (tab === 'matchs') body = configMatchesHtml(data, c);
-  else if (tab === 'mouvements') body = isProUser() ? configMovementsHtml(data, c) : proBlockHtml('Les mouvements de cotes sont réservés aux abonnés Pro.');
+  else if (tab === 'mouvements') body = configMovementsHtml(data, c);
   else body = configMarketsHtml(c);
 
   // Échelle unique d'échantillon (cf. GLOSSARY.md), via sampleBadge.
@@ -605,7 +602,7 @@ export function renderMarginalDetail(data, code) {
   let body = '';
   if (tab === 'ligues') body = configLeaguesHtml(data, c);
   else if (tab === 'matchs') body = configMatchesHtml(data, c);
-  else if (tab === 'mouvements') body = isProUser() ? configMovementsHtml(data, c) : proBlockHtml('Les mouvements de cotes sont réservés aux abonnés Pro.');
+  else if (tab === 'mouvements') body = configMovementsHtml(data, c);
   else body = configMarketsHtml(c);
   const datasetMin = data.overview?.periode?.min || null;
   const recentFull = Boolean(c.recent?.depuis && datasetMin && c.recent.depuis <= datasetMin);
@@ -752,19 +749,6 @@ export function renderCrossDetail(data, type, a, b) {
     tauxLabel = `Taux du marché ${marketLabel(b)}`;
   }
   const roiBest = row.roiLabel ? { label: row.roiLabel, roiPct: row.roi } : row.roi != null ? { pooled: true, roiPct: row.roi } : null;
-  if (!isProUser()) {
-    return `${backLink(back)}
-  <div class="detail-head">
-    <div>
-      <p class="eyebrow">${esc(eyebrow)}</p>
-      <h1 tabindex="-1">${esc(title)}</h1>
-      <p class="page-sub">${esc(row.detail || '')}</p>
-    </div>
-    ${followHeadButtons(scope)}
-  </div>
-  ${proBlockHtml('Les croisements avancés sont réservés aux abonnés Pro.')}
-  <p class="foot">${FOOT}</p>`;
-  }
   const [roiTileLabel, roiTileValue, roiTileCls] = bestTile(roiBest);
   const isZone = type === 'zone-marche';
   const sample = isZone
@@ -1114,7 +1098,7 @@ export function renderMatchDetail(data, id) {
   </section>` : ''}
   <section class="panel">
     <h2>Mouvements de cotes</h2>
-    ${isProUser() ? matchMovementsHtml(id) : proBlockHtml('Les mouvements de cotes sont réservés aux abonnés Pro.')}
+    ${matchMovementsHtml(id)}
   </section>
   <p class="foot">${FOOT}</p>`;
 }
@@ -1224,11 +1208,6 @@ function explorerHref(r) {
 
 export function explorerListHtml(data) {
   const min = Number(state.expMin) || 0;
-  // Croisements avancés réservés Pro (quand les paiements sont actifs) :
-  // la liste n'est ni calculée ni les marges téléchargées pour un gratuit.
-  if (!isProUser() && ADVANCED_GROUPS.some(([v]) => v === state.expGroup)) {
-    return `<section class="section">${proBlockHtml('Les croisements avancés sont réservés aux abonnés Pro.')}</section>`;
-  }
   // Les groupes par bloc lisent data.marges, chargées à la demande.
   // Afficher un état explicite évite de confondre « pas encore chargé »
   // avec « aucun résultat ».
@@ -1473,7 +1452,6 @@ export function renderAlerts(data) {
       <button type="button" class="btn" data-action="alerts-reload">Actualiser le statut</button>
       ${a.actif && a.chat_id_connu !== false ? '<button type="button" class="btn" data-action="alerts-test">Envoyer un message test</button>' : ''}
       ${a.dernier_envoi?.at ? `<p class="muted">Dernier envoi : ${esc(dayLabel(Date.parse(a.dernier_envoi.at)) || '')} ${esc(timeLabel(Date.parse(a.dernier_envoi.at)) || '')}</p>` : ''}
-      ${proInfo()?.paymentsEnabled ? (isProUser() ? proBlockHtml('Alertes sur vos suivis actives.') : proBlockHtml('Les alertes Telegram sur vos suivis sont réservées aux abonnés Pro.')) : ''}
       ${!state.follows.length ? '<p class="note">Aucun suivi pour le moment : même activées, les alertes ne partiront pas. Ajoutez un suivi (configuration, marché, ligue ou zone) pour recevoir ses nouveautés.</p>' : ''}
       <p class="muted">Alertes sur les nouveautés de vos suivis uniquement (configuration, marché ou ligue), dans la limite fixée ci-dessous.</p>
       <div class="row-between"><span>Plafond par jour</span>
