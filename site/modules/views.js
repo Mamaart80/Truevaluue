@@ -201,11 +201,11 @@ export function followDialogHtml(data, draft) {
   ${followSelect('follow-zone', 'Zone', 'Toutes les zones', zoneOptions.join(''), d.zone)}
   <p class="muted" aria-live="polite">${hasScope ? `${plur(upcoming, 'match à venir concerné', 'matchs à venir concernés')} par ce périmètre.` : 'Choisissez au moins un critère.'}</p>
   <p class="follow-label">Alertes</p>
-  <div class="seg" role="group" aria-label="Alertes de ce suivi">
+  <div class="seg" role="group" aria-label="${esc(t('Alertes de ce suivi'))}">
     <button type="button" aria-pressed="${mode === 'all'}" class="${mode === 'all' ? 'on' : ''}" data-action="follow-draft-mode" data-value="all">Toutes</button>
     <button type="button" aria-pressed="${mode === 'none'}" class="${mode === 'none' ? 'on' : ''}" data-action="follow-draft-mode" data-value="none">Aucune</button>
   </div>
-  ${mode === 'all' ? `<p class="follow-label">Intensité minimale</p>${seg(' aria-label="Intensité minimale"')}<p class="muted">Niveau du favori Résultat (1X2) à partir duquel alerter, dans ce périmètre. Hors périmètre suivi, seules les nouveautés fortes partent.</p>` : '<p class="muted">Le suivi reste dans Mes suivis, sans alerte.</p>'}
+  ${mode === 'all' ? `<p class="follow-label">Intensité minimale</p>${seg(` aria-label="${esc(t('Intensité minimale'))}"`)}<p class="muted">Niveau du favori Résultat (1X2) à partir duquel alerter, dans ce périmètre. Hors périmètre suivi, seules les nouveautés fortes partent.</p>` : '<p class="muted">Le suivi reste dans Mes suivis, sans alerte.</p>'}
   <div class="follow-dialog-actions">
     <button type="button" class="btn btn-primary" data-action="follow-save" ${hasScope ? '' : 'disabled'}>${d.oldKey ? 'Enregistrer' : 'Suivre'}</button>
     ${d.oldKey ? '<button type="button" class="btn btn-danger" data-action="follow-delete">Ne plus suivre</button>' : ''}
@@ -279,7 +279,7 @@ function matchGroups(list, emptyHtml, marketKey = null) {
 
 
 function detailSelectorHtml(items, current, label = 'Détail') {
-  return `<div class="seg detail-selector" role="group" aria-label="${esc(label)}">
+  return `<div class="seg detail-selector" role="group" aria-label="${esc(t(label))}">
     ${items.map(([v, l]) => `<button type="button" aria-pressed="${current === v}" class="${current === v ? 'on' : ''}" data-action="tab" data-tab="${v}" data-value="${v}">${esc(l)}</button>`).join('')}
   </div>`;
 }
@@ -866,12 +866,12 @@ function configMatchesHtml(data, c) {
   const emptyHtml = filtersNonDefault
     ? '<p class="empty">Aucun match pour ce filtre. <button type="button" class="btn" data-action="detail-reset">Réinitialiser les filtres</button></p>'
     : undefined;
-  return `<div class="seg" role="group" aria-label="Statut des matchs">
+  return `<div class="seg" role="group" aria-label="${esc(t('Statut des matchs'))}">
       <button type="button" aria-pressed="${when === 'up'}" class="${when === 'up' ? 'on' : ''}" data-action="detail-when" data-value="up">À venir · ${upCount}</button>
       <button type="button" aria-pressed="${when !== 'up'}" class="${when !== 'up' ? 'on' : ''}" data-action="detail-when" data-value="past">Joués · ${pastCount}</button>
     </div>
     <div class="select-row"><label for="detail-league-select">Ligue</label>
-    <select id="detail-league-select" class="admin-input" data-action="detail-league-select" aria-label="Filtrer les matchs par ligue">
+    <select id="detail-league-select" class="admin-input" data-action="detail-league-select" aria-label="${esc(t('Filtrer les matchs par ligue'))}">
       <option value="all" ${league === 'all' ? 'selected' : ''}>Toutes les ligues</option>
       ${leagues.map((name) => `<option value="${esc(name)}" ${name === league ? 'selected' : ''}>${esc(name)}</option>`).join('')}
     </select></div>
@@ -1154,7 +1154,7 @@ export function renderFollows(data, embedded = false) {
         <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux Résultat (1X2) ${fmtPct(s.taux)}${onAlertsPage ? ` · ${esc(alertState)}` : ''} · ${bestRoiHtml(followBestRoi(f))}</span></a>
         <span class="follow-actions">
           ${onAlertsPage ? `<button type="button" class="btn btn-small" data-action="follow-edit" data-k="${esc(f.k)}">Modifier</button>` : ''}
-          <button type="button" class="btn btn-small btn-danger" data-action="follow-remove" data-k="${esc(f.k)}" aria-label="Retirer ce suivi">Retirer</button>
+          <button type="button" class="btn btn-small btn-danger" data-action="follow-remove" data-k="${esc(f.k)}" aria-label="${esc(t('Retirer ce suivi'))}">Retirer</button>
         </span>
       </div>`;
     }).join('')}</div>
@@ -1299,8 +1299,8 @@ function explorerControlsHtml(data, resultCount = null) {
   if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
   const panelOpen = state.expOpen !== false;
   const grpCell = ([v, l]) => fcell('exp-group', v, l, state.expGroup, counts[v] ? `${counts[v]} groupes` : '');
-  return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="Filtres de l'Explorer">
-    <div class="search exp-searchrow"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="Rechercher dans les résultats" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
+  return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="${esc(t("Filtres de l'Explorer"))}">
+    <div class="search exp-searchrow"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="${esc(t('Rechercher dans les résultats'))}" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
     <div class="exp-summary">
       <button type="button" class="exp-summary-toggle" data-action="exp-toggle" aria-expanded="${panelOpen}" aria-controls="exp-body">
         <span class="exp-summary-text">${resultCount != null ? `<b>${resultCount}</b> résultat${resultCount > 1 ? 's' : ''} · ` : ''}${esc(summaryParts.join(' · '))}</span>
@@ -1311,25 +1311,25 @@ function explorerControlsHtml(data, resultCount = null) {
     <div id="exp-body" class="exp-body" ${panelOpen ? '' : 'hidden'}>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>01</span> Regrouper par</h2>
-      <div class="exp-grid" role="group" aria-label="Regrouper par">
+      <div class="exp-grid" role="group" aria-label="${esc(t('Regrouper par'))}">
         ${PRIMARY_GROUPS.map(grpCell).join('')}
       </div>
       <details class="exp-advanced" open>
         <summary>Combinaisons avancées ${ADVANCED_GROUPS.some(([v]) => v === state.expGroup) ? `· ${esc(groupOf())}` : ''}</summary>
-        <div class="exp-grid" role="group" aria-label="Combinaisons avancées">
+        <div class="exp-grid" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
           ${ADVANCED_GROUPS.map(grpCell).join('')}
         </div>
       </details>
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>02</span> Trier par</h2>
-      <div class="exp-grid exp-grid-4" role="group" aria-label="Trier par">
+      <div class="exp-grid exp-grid-4" role="group" aria-label="${esc(t('Trier par'))}">
         ${fcell('exp-sort', 't', 'Taux', state.expSort)}${fcell('exp-sort', 'br', 'Précision', state.expSort)}${fcell('exp-sort', 'roi', 'ROI', state.expSort)}${fcell('exp-sort', 'n', 'Volume', state.expSort)}
       </div>
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>03</span> Échantillon minimum</h2>
-      <div class="exp-grid exp-grid-4" role="group" aria-label="Échantillon minimal">
+      <div class="exp-grid exp-grid-4" role="group" aria-label="${esc(t('Échantillon minimal'))}">
         ${minOptions.map(([v, l]) => fcell('exp-min', v, l, state.expMin)).join('')}
       </div>
       <p class="exp-sec-note">${state.expGroup === 'cfg-lg'
@@ -1403,7 +1403,7 @@ function adminPanelHtml() {
       ? `<div class="kpis kpis-3">${tiles.map(([l, v]) => `<div class="kpi"><span class="kpi-label">${esc(l)}</span><b>${v}</b></div>`).join('')}</div>
         <p class="muted">Détail réservé à l’administration : statut de la source de collecte, hors de la vue des utilisateurs.</p>
         <div class="row-between"><label for="admin-date">Date à collecter</label>
-          <input id="admin-date" name="admin-date" class="admin-input" type="date" aria-label="Date à collecter" value="${esc(state.adminDate || '')}"></div>
+          <input id="admin-date" name="admin-date" class="admin-input" type="date" aria-label="${esc(t('Date à collecter'))}" value="${esc(state.adminDate || '')}"></div>
         <div class="chip-row">
           <button type="button" class="btn btn-primary" data-action="admin-collect" ${state.adminBusy ? 'disabled' : ''}>${state.adminBusy ? 'Collecte en cours…' : 'Lancer une collecte (un lot)'}</button>
           <button type="button" class="btn" data-action="admin-reload" ${state.adminBusy ? 'disabled' : ''}>Actualiser</button>
@@ -1417,7 +1417,7 @@ function adminPanelHtml() {
     <p class="muted">Diagnostic de la collecte et déclenchement manuel, réservés à l’administrateur.</p>
     <form id="admin-login-form" novalidate>
       <div class="row-between"><label for="admin-passcode">Code administrateur</label>
-        <input id="admin-passcode" name="admin-passcode" class="admin-input" type="password" spellcheck="false" aria-label="Code administrateur" autocomplete="current-password" value="${esc(state.adminPasscodeDraft || '')}"${state.adminError ? ' aria-invalid="true" aria-describedby="admin-passcode-error"' : ''}></div>
+        <input id="admin-passcode" name="admin-passcode" class="admin-input" type="password" spellcheck="false" aria-label="${esc(t('Code administrateur'))}" autocomplete="current-password" value="${esc(state.adminPasscodeDraft || '')}"${state.adminError ? ' aria-invalid="true" aria-describedby="admin-passcode-error"' : ''}></div>
       ${state.adminError ? `<p class="error-text" id="admin-passcode-error" role="alert">${esc(state.adminError)}</p>` : ''}
       <button type="submit" class="btn" data-action="admin-login" ${state.adminBusy ? 'disabled' : ''}>${state.adminBusy ? 'Connexion…' : configured ? 'Se connecter' : 'Initialiser l’accès admin'}</button>
     </form>
@@ -1458,7 +1458,7 @@ export function renderAlerts(data) {
         <span class="chips">${chip('alerts-cap', '5', '5', String(a.regles?.dailyCap ?? state.prefs.cap))}${chip('alerts-cap', '10', '10', String(a.regles?.dailyCap ?? state.prefs.cap))}</span></div>
       <p class="muted">Au maximum, par jour.</p>
       <div class="row-between"><span>Heures calmes (22 h – 8 h)</span>
-        <span class="quiet-state"><span class="muted">${(a.regles?.quietHours ?? state.prefs.quiet) ? 'Activées' : 'Désactivées'}</span><button type="button" class="switch ${(a.regles?.quietHours ?? state.prefs.quiet) ? 'on' : ''}" data-action="alerts-quiet" role="switch" aria-checked="${a.regles?.quietHours ?? state.prefs.quiet}" aria-label="Heures calmes"></button></span></div>`}
+        <span class="quiet-state"><span class="muted">${(a.regles?.quietHours ?? state.prefs.quiet) ? 'Activées' : 'Désactivées'}</span><button type="button" class="switch ${(a.regles?.quietHours ?? state.prefs.quiet) ? 'on' : ''}" data-action="alerts-quiet" role="switch" aria-checked="${a.regles?.quietHours ?? state.prefs.quiet}" aria-label="${esc(t('Heures calmes'))}"></button></span></div>`}
     </div></section>
   ${renderFollows(data, true)}
   <p class="foot">${FOOT}</p>`;
@@ -1470,7 +1470,6 @@ export function renderSettings(embedded = false) {
   <section class="sx">
     <h2>Langue</h2><div>
     <div class="chips">${[['auto', 'Auto'], ['en', 'English'], ['fr', 'Français'], ['ru', 'Русский'], ['es', 'Español']].map(([v, l]) => `<button type="button" class="chip ${(state.prefs.lang || 'auto') === v ? 'on' : ''}" data-action="lang" data-value="${v}" aria-pressed="${(state.prefs.lang || 'auto') === v}">${l}</button>`).join('')}</div>
-    <p class="muted">Certains textes restent en français le temps de leur traduction.</p>
     </div></section>
   <section class="sx">
     <h2>Apparence</h2><div><div class="chips">${themeBtn('auto', 'Automatique')}${themeBtn('light', 'Clair')}${themeBtn('dark', 'Sombre')}</div></div>

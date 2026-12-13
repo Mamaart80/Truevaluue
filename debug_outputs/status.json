@@ -1,52 +1,48 @@
 {
-  "current_subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Audit systeme d'alerte Telegram)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section correctif systeme d'alerte Telegram)",
-  "status": "deployed-verified",
-  "approval": "Utilisateur : « en entier » le 2026-12-13, puis commit/push/deploiement autorises. Code commit 933dd41 pousse sur origin/main ; Worker deploye et verifie en prod.",
-  "likely_cause_category": "Contrat client-serveur des perimetres suivis (motif jamais applique cote moteur, etat local/serveur non reconcilie, toggle destructeur) + moteur d'envoi (filtrage avant contexte par abonne, echecs mal classes, persistance en fin de tick seulement). Corrige par lots 1 a 7.",
+  "current_subject": "Textes mal traduits : restes de francais visibles en en/es/ru sur la plupart des ecrans",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Textes mal traduits)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section traduction complete en/es/ru)",
+  "status": "implemented-locally-awaiting-commit-deploy-approval",
+  "approval": "Utilisateur : corrige entierement et verifier lang par lang (2026-12-13). Dictionnaires en/es/ru completes, captures navigateur par langue propres ; commit/push/deploiement en attente d'une demande separee.",
+  "likely_cause_category": "Traduction progressive jamais achevee : les dictionnaires en/es/ru (~170 cles) ne couvrent pas les chaines ajoutees par les lots recents ; sans entree, le texte reste en francais.",
   "evidence": [
-    "simulation A : suivi cfg='* | Oui | * | *' et cfg+ligue marginaux -> 0 envoi avant correctif ; apres : 1 envoi chacun.",
-    "simulation B : suivi marche btts (favori Non 70 %) -> message 'Favori 1 61 %' avant ; apres : 'Favori BTTS : Non 70 %'.",
-    "simulation D : nouveaute 23h30 sautee avant, perdue le lendemain ; apres : differee puis envoyee au tick du matin (digest).",
-    "simulation E : suivi ligue + signature incomplete -> 0 avant ; apres : 1 envoi (mode general toujours gele par la completude).",
-    "simulation J : 400 generique desactivait avant ; apres : abonnement conserve + retryAfter 5 min ; 400 'chat not found' desactive toujours.",
-    "toggle off/on : apres correctif, deactivate() conserve chat et regles (test unitaire) ; /stop supprime toujours.",
-    "syncFollows serialisee avec hydration serveur si local vide ; toast d'enregistrement apres accuse serveur uniquement.",
-    "sante collecte : etat persiste apres envoi reussi seulement (revertUndeliveredAlert), log corrige sur sent.ok."
+    "Inventaire statique initial : ~296 segments FR absents des dictionnaires ; captures navigateurs en/es/ru : centaines de lignes mixtes (fragments traduits, restes francais).",
+    "Apres lots A-I : captures locales par langue (22 ecrans/langue) — en : seul reste 'FRANCAIS' (nom de langue) ; es/ru : seuls faux positifs (guillemets et accents legitimes).",
+    "Corruptions par reapplication de fragments courts corrigees ('volumenn', 'ineestable' : cles volume/stable retirees, remplacees par fragments contextualises).",
+    "190 tests verts dont test/i18n.test.js de non-regression (reste francais sur echantillon recent + decimales de locale)."
   ],
-  "implemented_fix": [
-    "Lot 1 : signatureMatchesPattern (* joker, ? exact) partage serveur/client ; followMatches et configurationHasMarket conscients des marges.",
-    "Lot 2 : syncFollows en file serialisee dernier-etat-gagnant, importServerFollows si local vide, GET avant POST vide (abort si GET echoue), ack avant toasts.",
-    "Lot 3 : POST actif:false -> deactivate() non destructeur (Express + Worker), /stop inchange, resync client apres reactivation.",
-    "Lot 4 : _labText avec favori du marche suivi et date/heure du match dans le fuseau configure.",
-    "Lot 5 : file deferred persistee pour heures calmes (digest, expiration 24 h, annulee par opt-out) ; completude exigee seulement en mode general.",
-    "Lot 6 : _isBlockedChat (403 ou 400 chat introuvable/bloque seulement), retryAfter 5 min par abonne, persistance fusionnee apres chaque envoi reussi.",
-    "Lot 7 : sendTestMessage + POST {test:true} + bouton page Alertes, dernier_envoi expose (GET + page), avertissement zero-suivi, jour de plafond dans le fuseau calme, webhook durci (edited ignore, chat prive, dedup update_id), sante collecte revert si envoi echoue."
+  "proposed_fix": [
+    "Captures navigateur par ecran et par langue (en/es/ru) pour inventorier les restes reels.",
+    "Completude des dictionnaires en/es/ru (chaines + fragments + pluriels), correction des traductions fausses.",
+    "Rejeu des captures jusqu'a zero reste francais reel, inventaire statique en appui.",
+    "build/lint/test/verify:ui ; commit/push/deploy sur demande separee."
   ],
-  "verification": {
-    "unit_and_e2e": "189 tests passent au total (dont 34 alertes/telegram/sante) ; nouveaux tests par lot : motif marginal, hydration, toggle, message marche+date, digest heures calmes, signature partielle suivie, classification 400/retry, dernier envoi, webhook durci, revert sante.",
-    "replay_audit_simulations": "A/B/D/E/J basculent comme attendu (script /tmp/opencode/audit-alerts.mjs rejoue apres correctif)",
-    "build_lint": "npm run build OK ; npm run lint OK",
-    "verify_ui": "npm run verify:ui OK (dialogue suivre, page Alertes, suivis)"
-  },
   "not_done": [
-    "Deep-link Mini App dans les messages : aucune URL publique configuree (hors perimetre, note au plan)",
-    "Chaine de boutons inline Telegram : non implementee (le lien bot texte subsiste)",
-    "Veritable envoi de bout en bout a verifier par un abonné reel via le bouton Message test"
+    "Aucun commit/push/deploiement",
+    "Meta description HTML (SEO, head) : reste en francais, non visible dans l'app",
+    "Attributs title= des blocs de signature : passes par t() sur les titres de blocs, les valeurs Oui/Non sont traduites par fragments dans le texte rendu"
   ],
   "previous_fix": {
-    "subject": "Pages dediees marges et croisements Explorer",
+    "subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
     "status": "deployed-verified",
-    "commit": "8753e04",
-    "worker_version": "94073e09-54e9-49f4-9d4d-8b2913d835e8"
+    "deployment": {
+      "code_commit": "933dd41",
+      "origin": "origin/main",
+      "worker_version": "a1e2a440-febb-48be-ba63-48a011a24637",
+      "date": "2026-12-13",
+      "url": "https://truevalue.ratdepromo80.workers.dev",
+      "proof": "health 200 ; /api/v2/alertes anonyme 401 (attendu) ; navigateur prod 390px : accueil, page marge dediee depuis cfg3, page Alertes anonyme rendue, aucune erreur JS. Les envois Telegram reels ne sont pas verifies ici (aucun message envoye aux abonnes pendant le controle)."
+    }
   },
-  "deployment": {
-    "code_commit": "933dd41",
-    "origin": "origin/main",
-    "worker_version": "a1e2a440-febb-48be-ba63-48a011a24637",
-    "date": "2026-12-13",
-    "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "health 200 ; /api/v2/alertes anonyme 401 (attendu) ; navigateur prod 390px : accueil, page marge dediee depuis cfg3, page Alertes anonyme rendue, aucune erreur JS. Les envois Telegram reels ne sont pas verifies ici (aucun message envoye aux abonnes pendant le controle)."
+  "implemented_fix": [
+    "Dictionnaires en/es/ru completes (~1190 lignes ajoutees) : chaines completes, fragments dynamiques, pluriels, glossaire entier, dialogue Suivre, Alertes, Profil, admin, toasts, ticker.",
+    "translateText exporte et utilise pour les toasts dynamiques ; followTitle via t() ; decimales des marches de buts selon la locale (fmt1).",
+    "Libelles d'accessibilite (aria-label/placeholder) branches sur t() et traduits.",
+    "Mention 'certains textes restent en francais' retiree des reglages."
+  ],
+  "verification": {
+    "captures_par_langue": "Script local (serveur en memoire, 36 observations) : 22 ecrans x fr/en/es/ru, comparaison lignes identiques au FR et lignes suspectes : en=1 suspecte (FRANCAIS), es/ru = faux positifs guillemets uniquement.",
+    "tests": "190/190 dont test/i18n.test.js",
+    "build_lint_verify": "build OK, lint OK, verify:ui OK (fr)"
   }
 }

@@ -9,7 +9,7 @@ import {
   crossMatchesParams, crossPageKey, importServerFollows,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
-import { currentLang, locale, setLang, translateHtml, t } from './modules/i18n.js';
+import { currentLang, locale, setLang, translateHtml, translateText, t } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
@@ -215,7 +215,7 @@ function chromeTicker(data) {
   if (cfg) parts.push(`Meilleure configuration ${cfg.code} · ${cfg.taux}% (${cfg.joues} joués)`);
   if (motifs) parts.push(`${motifs} motif${motifs > 1 ? 's' : ''} significatif${motifs > 1 ? 's' : ''}`);
   parts.push('Résultats vérifiés, échantillons affichés');
-  const txt = parts.join('  ✦  ') + '  ✦  ';
+  const txt = translateText(parts.join('  ✦  ') + '  ✦  ');
   if (a.textContent !== txt) { a.textContent = txt; b.textContent = txt; }
 }
 function renderNav() {
@@ -267,6 +267,11 @@ function renderNav() {
   if (brandSub) {
     if (!brandSub.dataset.fr) brandSub.dataset.fr = brandSub.textContent;
     brandSub.textContent = translateHtml(brandSub.dataset.fr);
+  }
+  const skipLink = document.querySelector('.skip-link');
+  if (skipLink) {
+    if (!skipLink.dataset.fr) skipLink.dataset.fr = skipLink.textContent;
+    skipLink.textContent = translateText(skipLink.dataset.fr);
   }
   document.querySelectorAll('.topbar [aria-label]').forEach((el) => {
     if (!el.dataset.frLabel) el.dataset.frLabel = el.getAttribute('aria-label');

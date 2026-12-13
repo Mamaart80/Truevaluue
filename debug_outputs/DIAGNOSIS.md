@@ -269,3 +269,40 @@ Contrat client↔serveur des périmètres suivis (motif jamais appliqué,
 état local/serveur non réconcilié, toggle destructeur) + moteur d'envoi
 (filtrage avant contexte par abonné, échecs mal classés, pas de
 persistance incrémentale). Pas un problème d'auth ni de transport.
+
+---
+
+# Textes mal traduits / restés en français (2026-12-13, safe-debug)
+
+Symptôme (utilisateur) : « il y a encore des textes mal traduits, corrige ça entièrement et vérifie langue par langue ».
+Méthode : inventaire statique des chaînes des vues vs les dictionnaires
+`site/modules/i18n.js` (en 173 clés, es/ru 168), puis captures navigateur
+réelles de chaque écran en en/es/ru sur la prod (textes visibles restants).
+
+## Constat statique initial
+
+- Les dictionnaires ne couvrent qu'une partie des chaînes : sur ~385
+  segments de texte candidats extraits des vues, ~296 sont absents des
+  trois dictionnaires (dont des fragments dynamiques à nettoyer).
+- es et ru n'ont pas 5 clés présentes en anglais (« Meilleurs résultats »,
+  « Prochains matchs des meilleurs résultats/périmètres », « Truevalue Pro »,
+  « Voir l'abonnement Pro dans Profil »).
+- Les lots récents (pages marges/croisements, notes ROI, alertes test,
+  digest) ont ajouté des chaînes FR sans entrées de dictionnaire.
+- Le mécanisme `translateHtml` remplace des sous-chaînes exactes des
+  nœuds texte : les fragments statiques de phrases dynamiques et les
+  formes singulier/pluriel de `plur()` doivent être des clés à part entière.
+
+## Catégorie de cause
+
+Traduction progressive assumée dans le code (« une chaîne sans entrée
+reste en français ») jamais achevée : les dictionnaires n'ont pas suivi
+l'ajout de fonctionnalités. Aucun risque calculatoire ; défaut de
+présentation/appareil (hanzi : tout écran en en/es/ru affiche du français).
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+Compléter les trois dictionnaires (en/es/ru) pour toutes les chaînes
+visibles inventoriées, corriger les 5 clés manquantes es/ru, puis
+vérifier écran par écran en navigateur dans chaque langue jusqu'à zéro
+reste français réel (hors noms propres, codes, ligues/équipes).

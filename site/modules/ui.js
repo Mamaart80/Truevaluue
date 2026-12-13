@@ -2,12 +2,12 @@
 // modal (glossaire, confirmations). Le détail des objets se fait en pleine
 // page via les routes (#/...), pas en feuille superposée.
 
-import { t, translateHtml } from './i18n.js';
+import { t, translateHtml, translateText } from './i18n.js';
 
 export function toast(message, kind = 'info', action = null) {
   const root = document.getElementById('toast-root');
   if (!root) return;
-  const text = t(message);
+  const text = translateText(t(message));
   const isError = kind === 'error';
   const el = document.createElement('div');
   el.className = `toast${isError ? ' toast-error' : ''}`;
@@ -26,7 +26,7 @@ export function toast(message, kind = 'info', action = null) {
   if (action) {
     const act = document.createElement('a');
     act.className = 'toast-action';
-    act.textContent = t(action.label);
+    act.textContent = translateText(t(action.label));
     if (action.href) {
       act.href = action.href;
       if (!action.href.startsWith('#')) {
@@ -69,9 +69,9 @@ export function openDialog(html, label = 'Dialogue') {
   const root = document.getElementById('sheet-root');
   if (!root) return;
   lastFocused = document.activeElement;
-  root.innerHTML = `<button type="button" class="overlay" data-action="close-dialog" aria-label="Fermer"></button>
+  root.innerHTML = `<button type="button" class="overlay" data-action="close-dialog" aria-label="${t('Fermer')}"></button>
     <section class="dialog" role="dialog" aria-modal="true" aria-label="${t(label)}" tabindex="-1">
-      <button type="button" class="icon-btn dialog-close" data-action="close-dialog" aria-label="Fermer">✕</button>
+      <button type="button" class="icon-btn dialog-close" data-action="close-dialog" aria-label="${t('Fermer')}">✕</button>
       ${translateHtml(html)}
     </section>`;
   root.querySelector('.dialog')?.focus({ preventScroll: true });

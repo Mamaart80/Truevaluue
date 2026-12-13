@@ -3,7 +3,7 @@
 
 import { api, getToken } from './api.js';
 import { state, saveFollows, followKey } from './state.js';
-import { locale } from './i18n.js';
+import { locale, t } from './i18n.js';
 
 export const esc = (value) =>
   String(value ?? '')
@@ -184,7 +184,7 @@ export const marketLabel = (key) => MARKET_LABELS[String(key || '').toLowerCase(
 export function goalMarketLabel(key, favorite = null) {
   const parts = /^over-under-(\d)-(\d)$/.exec(String(key || ''));
   if (!parts || (favorite !== 'Over' && favorite !== 'Under')) return marketLabel(key);
-  return `${favorite === 'Over' ? 'Plus de' : 'Moins de'} ${parts[1]},${parts[2]} buts`;
+  return `${favorite === 'Over' ? 'Plus de' : 'Moins de'} ${fmt1(Number(`${parts[1]}.${parts[2]}`))} buts`;
 }
 
 export const GOALS_PROFILE_LABELS = Object.freeze({
@@ -834,11 +834,11 @@ export function followRoi(f) {
 
 export function followTitle(f) {
   const parts = [];
-  if (f.cfg) parts.push(`Configuration ${f.cfg}`);
+  if (f.cfg) parts.push(`${t('Configuration')} ${f.cfg}`);
   if (f.mk) parts.push(marketLabel(f.mk));
   if (f.lg) parts.push(f.lg);
-  if (f.zone) parts.push(`Zone ${f.zone}`);
-  return parts.join(' · ') || 'Suivi';
+  if (f.zone) parts.push(`${t('Zone')} ${f.zone}`);
+  return parts.join(' · ') || t('Suivi');
 }
 
 /* ---------- Explorateur dynamique (regroupements croisés) ---------- */

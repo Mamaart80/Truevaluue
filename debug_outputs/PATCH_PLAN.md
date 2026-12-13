@@ -285,3 +285,25 @@ demande séparée.
 2. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`.
 3. Rejeu des simulations de l'audit : A/B/E/C/D/J doivent basculer.
 4. Commit/push/déploiement = accord explicite séparé.
+
+---
+
+# Plan — traduction complète en/es/ru (safe-debug, approuvé « entièrement »)
+
+Diagnostic : section « Textes mal traduits » de `debug_outputs/DIAGNOSIS.md`.
+Approbation : l'utilisateur demande la correction entièrement, langue par langue.
+
+1. **Inventaire navigateur** : capturer le texte visible de chaque écran
+   principal (Accueil, Explorer + groupes cfg/cfg-lg/mk-lg/cfg-par-blocs,
+   fiches configuration/marge/marché/ligue/zone/match, croisement dédié,
+   dialogue Suivre, page Alertes, Profil, glossaire) en en, es, ru sur la
+   prod ; extraire les restes français réels (hors noms propres/codes).
+2. **Dictionnaires** : ajouter à en/es/ru toutes les clés manquantes
+   (chaînes complètes et fragments statiques des phrases dynamiques,
+   formes singulier/pluriel), combler les 5 clés es/ru absentes, corriger
+   les traductions fausses repérées en relecture des captures.
+3. **Vérification langue par langue** : rejouer les captures par langue
+   jusqu'à zéro reste français réel ; repasser l'inventaire statique.
+4. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`
+   (+ assertions par langue si le harnais le permet sans alourdir).
+5. Commit/push/déploiement seulement sur demande séparée.
