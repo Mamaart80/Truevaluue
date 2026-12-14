@@ -45,6 +45,49 @@ const STR = {
     activated: (r, d) => `Alertes activées : nouveautés Observatoire fortes, matchs à venir. Plafond ${r.dailyCap}/jour. ${d}`,
     test: 'Message test : vos alertes Truevalue fonctionnent.',
     deactivated: (d) => `Alertes désactivées immédiatement. ${d}`,
+    menuTitle: '🔔 Truevalue · Alertes',
+    welcome: 'Bienvenue ! Gérez vos alertes avec les boutons ci-dessous : activation, suivis, réglages.',
+    statusOn: '✅ <b>Alertes activées</b> — nouveautés Observatoire',
+    statusOff: '⏸️ <b>Alertes coupées</b>',
+    capLine: (n) => `Plafond : ${n}/jour`,
+    followsLine: (n) => `Suivis : ${n}`,
+    lastAlertLine: (label) => `Dernière alerte : ${label}`,
+    lastNone: 'aucune pour le moment',
+    btnActivate: '✅ Activer les alertes',
+    btnDeactivate: '⛔ Couper les alertes',
+    btnFollows: (n) => `📋 Mes suivis (${n})`,
+    btnSettings: '⚙️ Réglages',
+    btnTest: '✉️ Message test',
+    btnBackMenu: '⬅️ Menu',
+    btnBackList: '⬅️ Mes suivis',
+    btnRemove: '🗑 Retirer ce suivi',
+    btnConfirmRemove: '✅ Oui, retirer',
+    btnCancel: 'Annuler',
+    btnOpenApp: '📱 Ouvrir la Mini App',
+    followsTitle: '📋 <b>Mes suivis</b>',
+    followsIntro: 'Touchez un suivi pour le détail.',
+    followsEmpty: 'Aucun suivi pour le moment.\nCréez vos périmètres (configuration, marché, ligue, zone) dans la Mini App.',
+    followTitle: '📋 <b>Suivi</b>',
+    scopeConfig: 'Configuration',
+    scopeMarket: 'Marché',
+    scopeLeague: 'Ligue',
+    scopeZone: 'Zone',
+    intensityMin: 'Intensité minimale',
+    intensityAll: 'Forte et +',
+    intensityMid: 'Modérée et +',
+    intensityLow: 'Faible et +',
+    confirmRemoveQ: 'Retirer ce suivi ?',
+    settingsTitle: '⚙️ <b>Réglages</b>',
+    setOnly: 'Uniquement mes suivis',
+    setObs: 'Nouveautés Observatoire',
+    setQuiet: 'Heures calmes (22h–8h)',
+    setCap: (n) => `Plafond quotidien : ${n}/jour`,
+    toastEnabled: 'Alertes activées',
+    toastDisabled: 'Alertes coupées',
+    toastTestSent: 'Message test envoyé',
+    toastRemoved: 'Suivi retiré',
+    toastExpired: 'Bouton expiré — rouvrez le menu',
+    toastNoChat: 'Chat inconnu ou alertes inactives',
   },
   en: {
     disclaimer: '18+ · Statistical analysis tool, no guaranteed gains.',
@@ -55,6 +98,49 @@ const STR = {
     activated: (r, d) => `Alerts enabled: strong Observatoire novelties, upcoming matches. Cap ${r.dailyCap}/day. ${d}`,
     test: 'Test message: your Truevalue alerts work.',
     deactivated: (d) => `Alerts turned off immediately. ${d}`,
+    menuTitle: '🔔 Truevalue · Alerts',
+    welcome: 'Welcome! Manage your alerts with the buttons below: activation, follows, settings.',
+    statusOn: '✅ <b>Alerts enabled</b> — Observatoire news',
+    statusOff: '⏸️ <b>Alerts off</b>',
+    capLine: (n) => `Cap: ${n}/day`,
+    followsLine: (n) => `Follows: ${n}`,
+    lastAlertLine: (label) => `Last alert: ${label}`,
+    lastNone: 'none yet',
+    btnActivate: '✅ Enable alerts',
+    btnDeactivate: '⛔ Turn alerts off',
+    btnFollows: (n) => `📋 My follows (${n})`,
+    btnSettings: '⚙️ Settings',
+    btnTest: '✉️ Test message',
+    btnBackMenu: '⬅️ Menu',
+    btnBackList: '⬅️ My follows',
+    btnRemove: '🗑 Remove this follow',
+    btnConfirmRemove: '✅ Yes, remove',
+    btnCancel: 'Cancel',
+    btnOpenApp: '📱 Open the Mini App',
+    followsTitle: '📋 <b>My follows</b>',
+    followsIntro: 'Tap a follow for details.',
+    followsEmpty: 'No follows yet.\nCreate your scopes (configuration, market, league, zone) in the Mini App.',
+    followTitle: '📋 <b>Follow</b>',
+    scopeConfig: 'Configuration',
+    scopeMarket: 'Market',
+    scopeLeague: 'League',
+    scopeZone: 'Zone',
+    intensityMin: 'Minimum intensity',
+    intensityAll: 'Strong and +',
+    intensityMid: 'Moderate and +',
+    intensityLow: 'Weak and +',
+    confirmRemoveQ: 'Remove this follow?',
+    settingsTitle: '⚙️ <b>Settings</b>',
+    setOnly: 'Only my follows',
+    setObs: 'Observatoire news',
+    setQuiet: 'Quiet hours (10pm–8am)',
+    setCap: (n) => `Daily cap: ${n}/day`,
+    toastEnabled: 'Alerts enabled',
+    toastDisabled: 'Alerts off',
+    toastTestSent: 'Test message sent',
+    toastRemoved: 'Follow removed',
+    toastExpired: 'Button expired — reopen the menu',
+    toastNoChat: 'Unknown chat or alerts inactive',
   },
   es: {
     disclaimer: '18+ · Herramienta de análisis estadístico, sin ganancias garantizadas.',
@@ -65,6 +151,49 @@ const STR = {
     activated: (r, d) => `Alertas activadas: novedades fuertes del Observatorio, partidos próximos. Límite ${r.dailyCap}/día. ${d}`,
     test: 'Mensaje de prueba: tus alertas de Truevalue funcionan.',
     deactivated: (d) => `Alertas desactivadas inmediatamente. ${d}`,
+    menuTitle: '🔔 Truevalue · Alertas',
+    welcome: '¡Bienvenido! Gestiona tus alertas con los botones: activación, seguimientos, ajustes.',
+    statusOn: '✅ <b>Alertas activadas</b> — novedades del Observatorio',
+    statusOff: '⏸️ <b>Alertas desactivadas</b>',
+    capLine: (n) => `Límite: ${n}/día`,
+    followsLine: (n) => `Seguimientos: ${n}`,
+    lastAlertLine: (label) => `Última alerta: ${label}`,
+    lastNone: 'ninguna por ahora',
+    btnActivate: '✅ Activar alertas',
+    btnDeactivate: '⛔ Desactivar alertas',
+    btnFollows: (n) => `📋 Mis seguimientos (${n})`,
+    btnSettings: '⚙️ Ajustes',
+    btnTest: '✉️ Mensaje de prueba',
+    btnBackMenu: '⬅️ Menú',
+    btnBackList: '⬅️ Mis seguimientos',
+    btnRemove: '🗑 Eliminar este seguimiento',
+    btnConfirmRemove: '✅ Sí, eliminar',
+    btnCancel: 'Cancelar',
+    btnOpenApp: '📱 Abrir la Mini App',
+    followsTitle: '📋 <b>Mis seguimientos</b>',
+    followsIntro: 'Toca un seguimiento para ver el detalle.',
+    followsEmpty: 'Aún no hay seguimientos.\nCrea tus ámbitos (configuración, mercado, liga, zona) en la Mini App.',
+    followTitle: '📋 <b>Seguimiento</b>',
+    scopeConfig: 'Configuración',
+    scopeMarket: 'Mercado',
+    scopeLeague: 'Liga',
+    scopeZone: 'Zona',
+    intensityMin: 'Intensidad mínima',
+    intensityAll: 'Fuerte y +',
+    intensityMid: 'Moderada y +',
+    intensityLow: 'Débil y +',
+    confirmRemoveQ: '¿Eliminar este seguimiento?',
+    settingsTitle: '⚙️ <b>Ajustes</b>',
+    setOnly: 'Solo mis seguimientos',
+    setObs: 'Novedades del Observatorio',
+    setQuiet: 'Horas tranquilas (22h–8h)',
+    setCap: (n) => `Límite diario: ${n}/día`,
+    toastEnabled: 'Alertas activadas',
+    toastDisabled: 'Alertas desactivadas',
+    toastTestSent: 'Mensaje de prueba enviado',
+    toastRemoved: 'Seguimiento eliminado',
+    toastExpired: 'Botón caducado — abre el menú',
+    toastNoChat: 'Chat desconocido o alertas inactivas',
   },
   ru: {
     disclaimer: '18+ · Инструмент статистического анализа, без гарантии выигрыша.',
@@ -75,6 +204,49 @@ const STR = {
     activated: (r, d) => `Оповещения включены: сильные новинки Обсерватории, предстоящие матчи. Лимит ${r.dailyCap} в день. ${d}`,
     test: 'Тестовое сообщение: оповещения Truevalue работают.',
     deactivated: (d) => `Оповещения немедленно отключены. ${d}`,
+    menuTitle: '🔔 Truevalue · Оповещения',
+    welcome: 'Добро пожаловать! Управляйте оповещениями кнопками ниже: включение, подписки, настройки.',
+    statusOn: '✅ <b>Оповещения включены</b> — новости Обсерватории',
+    statusOff: '⏸️ <b>Оповещения выключены</b>',
+    capLine: (n) => `Лимит: ${n}/день`,
+    followsLine: (n) => `Подписки: ${n}`,
+    lastAlertLine: (label) => `Последнее оповещение: ${label}`,
+    lastNone: 'пока нет',
+    btnActivate: '✅ Включить оповещения',
+    btnDeactivate: '⛔ Выключить оповещения',
+    btnFollows: (n) => `📋 Мои подписки (${n})`,
+    btnSettings: '⚙️ Настройки',
+    btnTest: '✉️ Тестовое сообщение',
+    btnBackMenu: '⬅️ Меню',
+    btnBackList: '⬅️ Мои подписки',
+    btnRemove: '🗑 Убрать эту подписку',
+    btnConfirmRemove: '✅ Да, убрать',
+    btnCancel: 'Отмена',
+    btnOpenApp: '📱 Открыть Mini App',
+    followsTitle: '📋 <b>Мои подписки</b>',
+    followsIntro: 'Нажмите подписку для деталей.',
+    followsEmpty: 'Подписок пока нет.\nСоздайте свои области (конфигурация, рынок, лига, зона) в Mini App.',
+    followTitle: '📋 <b>Подписка</b>',
+    scopeConfig: 'Конфигурация',
+    scopeMarket: 'Рынок',
+    scopeLeague: 'Лига',
+    scopeZone: 'Зона',
+    intensityMin: 'Минимальная интенсивность',
+    intensityAll: 'Сильная и +',
+    intensityMid: 'Умеренная и +',
+    intensityLow: 'Слабая и +',
+    confirmRemoveQ: 'Убрать эту подписку?',
+    settingsTitle: '⚙️ <b>Настройки</b>',
+    setOnly: 'Только мои подписки',
+    setObs: 'Новости Обсерватории',
+    setQuiet: 'Тихие часы (22:00–08:00)',
+    setCap: (n) => `Дневной лимит: ${n}/день`,
+    toastEnabled: 'Оповещения включены',
+    toastDisabled: 'Оповещения выключены',
+    toastTestSent: 'Тестовое сообщение отправлено',
+    toastRemoved: 'Подписка убрана',
+    toastExpired: 'Кнопка устарела — откройте меню',
+    toastNoChat: 'Чат неизвестен или оповещения выключены',
   },
 };
 
@@ -417,6 +589,142 @@ export class TelegramAlerts {
     return link ? `${text}\n${link}` : text;
   }
 
+  // ---- Menu du chat (boutons inline) ----
+  // Un seul message édité en place : accueil, liste des suivis, détail
+  // d'un suivi (retrait en deux temps) et réglages. Les callback_data
+  // restent courts (« tv:… ») ; chaque tap relit l'abonné frais, aucun
+  // état de navigation n'est stocké.
+
+  _appUrl() {
+    const u = String(this.cfg.publicBaseUrl || '').replace(/\/+$/, '');
+    return u && /^https:\/\//.test(u) ? u : null;
+  }
+
+  _cbBtn(text, data) { return { text, callback_data: data }; }
+
+  _appBtn(t) {
+    const url = this._appUrl();
+    return url ? [{ text: t.btnOpenApp, web_app: { url } }] : null;
+  }
+
+  _menuScreen(userId, sub, { welcome = false } = {}) {
+    const t = this._str(sub);
+    if (!sub) {
+      return {
+        text: `<b>${t.menuTitle}</b>\n\n${t.welcome}\n${t.disclaimer}`,
+        reply_markup: { inline_keyboard: [[this._cbBtn(t.btnActivate, 'tv:tog')]] },
+      };
+    }
+    const rules = this.rulesFor(sub);
+    const follows = rules.followedObservatoire || [];
+    const last = this.lastSentFor(userId);
+    let lastLabel = t.lastNone;
+    if (last?.at) {
+      try {
+        lastLabel = new Intl.DateTimeFormat(LOCALES[sanitizeLang(sub.lang) || 'fr'], {
+          timeZone: String(this.cfg.alertQuietTz || 'Europe/Paris'),
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+        }).format(new Date(last.at));
+      } catch { lastLabel = String(last.at).slice(0, 10); }
+    }
+    const lines = [`<b>${t.menuTitle}</b>`, ''];
+    if (welcome) lines.push(t.welcome, '');
+    lines.push(
+      sub.actif ? t.statusOn : t.statusOff,
+      t.capLine(rules.dailyCap),
+      t.followsLine(follows.length),
+      t.lastAlertLine(lastLabel),
+      t.disclaimer,
+    );
+    return {
+      text: lines.join('\n'),
+      reply_markup: {
+        inline_keyboard: [
+          [this._cbBtn(sub.actif ? t.btnDeactivate : t.btnActivate, 'tv:tog')],
+          [this._cbBtn(t.btnFollows(follows.length), 'tv:follows'), this._cbBtn(t.btnSettings, 'tv:set')],
+          [this._cbBtn(t.btnTest, 'tv:test')],
+        ],
+      },
+    };
+  }
+
+  _followLabel(f, t) {
+    const parts = [];
+    if (f.cfg) parts.push(`${t.scopeConfig} · ${f.cfg}`);
+    if (f.mk) parts.push(`${t.scopeMarket} · ${MARKET_LABELS[f.mk] || f.mk}`);
+    if (f.lg) parts.push(`${t.scopeLeague} · ${f.lg}`);
+    if (f.zone) parts.push(`${t.scopeZone} · ${f.zone}`);
+    const label = parts.join(' · ') || '—';
+    return label.length > 64 ? `${label.slice(0, 63)}…` : label;
+  }
+
+  _intensityLabel(f, t) {
+    return f.min === 'mid' ? t.intensityMid : f.min === 'low' ? t.intensityLow : t.intensityAll;
+  }
+
+  _followsScreen(sub) {
+    const t = this._str(sub);
+    const follows = this.rulesFor(sub).followedObservatoire || [];
+    const rows = follows.map((f, i) => [this._cbBtn(this._followLabel(f, t), `tv:det:${i}`)]);
+    const appBtn = this._appBtn(t);
+    if (appBtn) rows.push(appBtn);
+    rows.push([this._cbBtn(t.btnBackMenu, 'tv:home')]);
+    return {
+      text: follows.length ? `${t.followsTitle}\n${t.followsIntro}` : `${t.followsTitle}\n\n${t.followsEmpty}`,
+      reply_markup: { inline_keyboard: rows },
+    };
+  }
+
+  _followDetailScreen(sub, idx, { confirmRemove = false } = {}) {
+    const t = this._str(sub);
+    const f = (this.rulesFor(sub).followedObservatoire || [])[idx];
+    if (!f) return this._followsScreen(sub);
+    if (confirmRemove) {
+      return {
+        text: `${t.followTitle}\n\n${esc(t.confirmRemoveQ)}\n<b>${esc(this._followLabel(f, t))}</b>`,
+        reply_markup: {
+          inline_keyboard: [
+            [this._cbBtn(t.btnConfirmRemove, `tv:rmok:${idx}`), this._cbBtn(t.btnCancel, `tv:det:${idx}`)],
+          ],
+        },
+      };
+    }
+    const lines = [t.followTitle, ''];
+    if (f.cfg) lines.push(`<b>${esc(t.scopeConfig)}</b> : ${esc(f.cfg)}`);
+    if (f.mk) lines.push(`<b>${esc(t.scopeMarket)}</b> : ${esc(MARKET_LABELS[f.mk] || f.mk)}`);
+    if (f.lg) lines.push(`<b>${esc(t.scopeLeague)}</b> : ${esc(f.lg)}`);
+    if (f.zone) lines.push(`<b>${esc(t.scopeZone)}</b> : ${esc(f.zone)}`);
+    lines.push(`<b>${esc(t.intensityMin)}</b> : ${esc(this._intensityLabel(f, t))}`);
+    return {
+      text: lines.join('\n'),
+      reply_markup: {
+        inline_keyboard: [
+          [this._cbBtn(t.btnRemove, `tv:rm:${idx}`)],
+          [this._cbBtn(t.btnBackList, 'tv:follows')],
+        ],
+      },
+    };
+  }
+
+  _settingsScreen(sub) {
+    const t = this._str(sub);
+    const rules = this.rulesFor(sub);
+    const mark = (on) => (on ? '✅' : '⬜');
+    return {
+      text: t.settingsTitle,
+      reply_markup: {
+        inline_keyboard: [
+          [this._cbBtn(sub?.actif ? t.btnDeactivate : t.btnActivate, 'tv:tog')],
+          [this._cbBtn(`${mark(rules.onlyFollowedObservatoire)} ${t.setOnly}`, 'tv:setonly')],
+          [this._cbBtn(`${mark(rules.observatoire !== false)} ${t.setObs}`, 'tv:setobs')],
+          [this._cbBtn(`${mark(rules.quietHours)} ${t.setQuiet}`, 'tv:setquiet')],
+          [this._cbBtn(t.setCap(rules.dailyCap), 'tv:setcap')],
+          [this._cbBtn(t.btnBackMenu, 'tv:home')],
+        ],
+      },
+    };
+  }
+
   // Notification ponctuelle à l'administrateur (santé de la collecte) :
   // jamais configurée par le client, jamais journalisée avec le chat_id.
   async notifyAdmin(text) {
@@ -699,9 +1007,10 @@ export class TelegramAlerts {
   // ---- Envoi bas niveau ----
 
   async _deliver(chatId, text, opts = {}) {
+    const replyMarkup = opts.replyMarkup || null;
     if (this.sendMessage) {
       try {
-        await this.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML' });
+        await this.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML', ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
         return { ok: true, status: 200 };
       } catch (err) {
         console.error('Envoi Telegram impossible:', err?.message || err);
@@ -720,7 +1029,7 @@ export class TelegramAlerts {
         const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' }),
+          body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML', ...(replyMarkup ? { reply_markup: replyMarkup } : {}) }),
           signal: AbortSignal.timeout(8000),
         });
         if (res.ok) return { ok: true, status: res.status };
@@ -747,9 +1056,198 @@ export class TelegramAlerts {
     return { ok: false, status: 0 };
   }
 
+  // Édition d'un message du menu (navigation par boutons). Un échec
+  // « message not modified » est bénin ; tout autre échec fait
+  // retomber _showScreen sur l'envoi d'un nouveau message.
+  async _editMessage(chatId, messageId, text, replyMarkup) {
+    const payload = { chat_id: chatId, message_id: messageId, text, parse_mode: 'HTML' };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
+    if (this.sendMessage) {
+      try {
+        await this.sendMessage({ method: 'editMessageText', ...payload });
+        return { ok: true, status: 200 };
+      } catch (err) {
+        return { ok: false, status: Number(err?.status) || 0, description: String(err?.description || err?.message || '') };
+      }
+    }
+    const token = this.cfg.telegramBotToken;
+    if (!token || !chatId || !messageId) return { ok: false, status: 0 };
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) return { ok: true, status: res.status };
+      const detail = (await res.text().catch(() => '')).slice(0, 200);
+      let description = detail;
+      try { description = JSON.parse(detail)?.description || detail; } catch { /* corps non-JSON */ }
+      return { ok: false, status: res.status, description: String(description || '') };
+    } catch (err) {
+      return { ok: false, status: 0, description: String(err?.message || err || '') };
+    }
+  }
+
+  async _answerCallback(callbackId, text) {
+    if (!callbackId) return;
+    const payload = { callback_query_id: callbackId };
+    if (text) payload.text = String(text).slice(0, 200);
+    if (this.sendMessage) {
+      try { await this.sendMessage({ method: 'answerCallbackQuery', ...payload }); } catch { /* best effort */ }
+      return;
+    }
+    const token = this.cfg.telegramBotToken;
+    if (!token) return;
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch { /* best effort : le spinner Telegram expire seul */ }
+  }
+
+  async _showScreen(chatId, messageId, screen) {
+    if (messageId) {
+      const res = await this._editMessage(chatId, messageId, screen.text, screen.reply_markup);
+      if (res.ok || /not modified/i.test(String(res.description || ''))) return res;
+    }
+    return this._deliver(chatId, screen.text, { replyMarkup: screen.reply_markup });
+  }
+
   // ---- Commandes du bot ----
   // Le webhook est déjà authentifié par secret partagé en amont.
+  // Taps sur les boutons du menu. Même garde-fous que les commandes
+  // texte : chat privé uniquement, déduplication par update_id, et
+  // chaque action relit l'abonnement frais (aucun état stocké).
+  async _handleCallback(update) {
+    const cb = update.callback_query || {};
+    const userId = String(cb.from?.id || '');
+    const chatId = cb.message?.chat?.id ?? cb.from?.id ?? null;
+    const messageId = cb.message?.message_id ?? null;
+    const data = String(cb.data || '');
+    const callbackId = cb.id || null;
+    if (!userId || !data.startsWith('tv:')) {
+      await this._answerCallback(callbackId, '');
+      return { handled: false };
+    }
+    if (cb.message?.chat?.type && cb.message.chat.type !== 'private') {
+      await this._answerCallback(callbackId, '');
+      return { handled: true, ignored: 'chat non privé' };
+    }
+    const updateId = update.update_id;
+    if (updateId != null) {
+      const st = this._state();
+      if (st.updates.includes(updateId)) {
+        await this._answerCallback(callbackId, '');
+        return { handled: true, duplicate: true };
+      }
+      st.updates = [...st.updates, updateId].slice(-200);
+      this._save(st);
+    }
+    const [, action, param] = data.split(':');
+    let sub = this.getSubscription(userId);
+    const t = this._str(sub);
+    const showMenu = async (toast) => {
+      await this._answerCallback(callbackId, toast || '');
+      await this._showScreen(chatId, messageId, this._menuScreen(userId, this.getSubscription(userId)));
+    };
+    const needSub = ['follows', 'det', 'rm', 'rmok', 'set', 'setonly', 'setobs', 'setquiet', 'setcap'].includes(action);
+    if (needSub && !sub) {
+      await showMenu(t.toastExpired);
+      return { handled: true, action };
+    }
+    const followsOf = () => this.rulesFor(this.getSubscription(userId)).followedObservatoire || [];
+    const idxOf = () => {
+      const idx = Number.parseInt(param || '', 10);
+      return Number.isInteger(idx) && idx >= 0 && idx < followsOf().length ? idx : -1;
+    };
+    switch (action) {
+      case 'home': {
+        await showMenu('');
+        return { handled: true, action };
+      }
+      case 'tog': {
+        let toast;
+        if (sub?.actif) {
+          this.deactivate(userId);
+          toast = t.toastDisabled;
+        } else {
+          this.subscribe(userId, chatId, {}, cb.from?.language_code);
+          toast = t.toastEnabled;
+        }
+        await showMenu(toast);
+        return { handled: true, action };
+      }
+      case 'follows': {
+        await this._answerCallback(callbackId, '');
+        await this._showScreen(chatId, messageId, this._followsScreen(this.getSubscription(userId)));
+        return { handled: true, action };
+      }
+      case 'det':
+      case 'rm': {
+        const idx = idxOf();
+        if (idx < 0) {
+          await this._answerCallback(callbackId, t.toastExpired);
+          await this._showScreen(chatId, messageId, this._followsScreen(this.getSubscription(userId)));
+          return { handled: true, action };
+        }
+        await this._answerCallback(callbackId, '');
+        await this._showScreen(chatId, messageId, this._followDetailScreen(this.getSubscription(userId), idx, { confirmRemove: action === 'rm' }));
+        return { handled: true, action };
+      }
+      case 'rmok': {
+        const idx = idxOf();
+        if (idx < 0) {
+          await this._answerCallback(callbackId, t.toastExpired);
+          await this._showScreen(chatId, messageId, this._followsScreen(this.getSubscription(userId)));
+          return { handled: true, action };
+        }
+        const list = [...followsOf()];
+        list.splice(idx, 1);
+        this.updateRules(userId, { followedObservatoire: list });
+        await this._answerCallback(callbackId, t.toastRemoved);
+        await this._showScreen(chatId, messageId, this._followsScreen(this.getSubscription(userId)));
+        return { handled: true, action };
+      }
+      case 'set': {
+        await this._answerCallback(callbackId, '');
+        await this._showScreen(chatId, messageId, this._settingsScreen(this.getSubscription(userId)));
+        return { handled: true, action };
+      }
+      case 'setonly':
+      case 'setobs':
+      case 'setquiet':
+      case 'setcap': {
+        const cur = this.rulesFor(this.getSubscription(userId));
+        if (action === 'setonly') this.updateRules(userId, { onlyFollowedObservatoire: !cur.onlyFollowedObservatoire });
+        else if (action === 'setobs') this.updateRules(userId, { observatoire: cur.observatoire === false ? true : false });
+        else if (action === 'setquiet') this.updateRules(userId, { quietHours: !cur.quietHours });
+        else {
+          const steps = [5, 10, 20, 50];
+          const next = steps.find((s) => s > cur.dailyCap) ?? 5;
+          this.updateRules(userId, { dailyCap: next });
+        }
+        await this._answerCallback(callbackId, '');
+        await this._showScreen(chatId, messageId, this._settingsScreen(this.getSubscription(userId)));
+        return { handled: true, action };
+      }
+      case 'test': {
+        const res = await this.sendTestMessage(userId);
+        await this._answerCallback(callbackId, res.ok ? t.toastTestSent : t.toastNoChat);
+        return { handled: true, action };
+      }
+      default: {
+        await showMenu(t.toastExpired);
+        return { handled: true, action };
+      }
+    }
+  }
+
   async handleUpdate(update = {}) {
+    if (update.callback_query) return this._handleCallback(update);
     // edited_message ignoré : éditer un ancien message ne doit ni
     // activer ni désabonner qui que ce soit.
     const msg = update.message || {};
@@ -775,18 +1273,22 @@ export class TelegramAlerts {
     const lang = sanitizeLang(user.language_code);
 
     if (command === '/start') {
-      this.rememberChat(userId, chatId, lang);
-      await this._deliver(chatId, STR[lang || 'fr'].start(STR[lang || 'fr'].disclaimer));
+      const sub = this.rememberChat(userId, chatId, lang);
+      const screen = this._menuScreen(userId, sub, { welcome: true });
+      await this._deliver(chatId, screen.text, { replyMarkup: screen.reply_markup });
       return { handled: true, command };
     }
     if (command === '/alertes') {
       const sub = this.subscribe(userId, chatId, {}, lang);
-      const t = this._str(sub);
-      await this._deliver(chatId, t.activated(this.rulesFor(sub), t.disclaimer));
+      const screen = this._menuScreen(userId, sub);
+      await this._deliver(chatId, screen.text, { replyMarkup: screen.reply_markup });
       return { handled: true, command };
     }
     this.unsubscribe(userId);
-    await this._deliver(chatId, STR[lang || 'fr'].deactivated(STR[lang || 'fr'].disclaimer));
+    const tStop = STR[lang || 'fr'];
+    await this._deliver(chatId, tStop.deactivated(tStop.disclaimer), {
+      replyMarkup: { inline_keyboard: [[this._cbBtn(tStop.btnActivate, 'tv:tog')]] },
+    });
     return { handled: true, command };
   }
 }

@@ -85,12 +85,20 @@ de l'Observatoire). Les anciennes routes Écarts (`/api/compare`,
 
 Uniquement les nouveautés Observatoire : observation jamais signalée,
 signature complète d'intensité forte/extrême, match du jour non terminé,
-découverte récente (< 6 h). Anti-spam par abonné et par jour (plafond
+découverte récente (< 6 h ; les périmètres suivis sont dispensés de cette
+fenêtre et reçoivent les matchs à venir déjà en base). Anti-spam par abonné
+et par fixture — bucket du jour du match (plafond
 `ALERT_DAILY_CAP` + réglages validés/bornés côté serveur), filtre optionnel
 « suivis Observatoire », opt-out par abonné (`observatoire: false`), heures
 calmes 22 h–8 h (`ALERT_QUIET_TZ`), désabonnement immédiat via `/stop` ou
 `POST /api/v2/alertes {actif:false}`. Le `chat_id` ne vient que des commandes
-du bot. `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
+du bot. Dans le chat, `/start` et `/alertes` ouvrent un menu à boutons
+inline (un seul message édité en place) : activation, liste des suivis
+avec détail et retrait en deux temps, réglages (suivis uniquement,
+nouveautés, heures calmes, plafond quotidien cyclique) et message test ;
+les callbacks (`callback_query`) suivent les mêmes garde-fous que les
+commandes texte (chat privé, dédup `update_id`). La création de suivis
+reste dans la Mini App (bouton web_app quand `PUBLIC_BASE_URL` est connu). `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
 Stars ne sont pas modifiés. Une alerte admin distincte (chat privé
 configuré par `TELEGRAM_ADMIN_CHAT_ID`) signale les épisodes de santé de
 collecte — blocage anti-abus, absence de succès depuis 2 h, désactivation —

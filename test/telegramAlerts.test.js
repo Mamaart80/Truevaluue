@@ -732,3 +732,168 @@ test('lot 1 : bail — un second tick concurrent sur le même magasin ne renvoie
   assert.equal(rA.envoyees, 1);
   assert.equal(sent.length, 1);
 });
+
+test('menu chat : /start et /alertes répondent avec des boutons, /stop propose la réactivation', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    const cmd = (id, text) => ({ update_id: id, message: { text, from: { id: 42, language_code: 'fr' }, chat: { id: 4242, type: 'private' } } });
+    await a.handleUpdate(cmd(1, '/start'));
+    assert.ok(sent[0].text.includes('Bienvenue'), 'accueil /start');
+    assert.ok(sent[0].text.includes('18+'), 'mention 18+ conservée');
+    const kb0 = sent[0].reply_markup.inline_keyboard.flat();
+    assert.ok(kb0.some((b) => b.callback_data === 'tv:tog'), 'bouton activation présent');
+    assert.equal(a.getSubscription('42').actif, false, '/start n’active toujours pas');
+
+    await a.handleUpdate(cmd(2, '/alertes'));
+    assert.equal(a.getSubscription('42').actif, true);
+    assert.ok(sent[1].text.includes('Alertes activées'));
+    const kb1 = sent[1].reply_markup.inline_keyboard.flat();
+    assert.ok(kb1.some((b) => b.callback_data === 'tv:follows'));
+    assert.ok(kb1.some((b) => b.callback_data === 'tv:set'));
+    assert.ok(kb1.some((b) => b.callback_data === 'tv:test'));
+
+    await a.handleUpdate(cmd(3, '/stop'));
+    assert.equal(a.getSubscription('42'), null, '/stop supprime toujours');
+    const kb2 = sent[2].reply_markup.inline_keyboard.flat();
+    assert.ok(kb2.some((b) => b.callback_data === 'tv:tog' && b.text.includes('Activer')), 'réactivation en un tap après /stop');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('menu chat : bascule activation par bouton en conservant les réglages', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('42', '4242', {}, 'fr');
+    a.updateRules('42', { dailyCap: 20, followedObservatoire: [{ lg: 'Ligue A', min: 'all' }] });
+    const cb = (id, data) => ({ update_id: id, callback_query: { id: `cb${id}`, data, from: { id: 42 }, message: { message_id: 900, chat: { id: 4242, type: 'private' } } } });
+    const edits = () => sent.filter((m) => m.method === 'editMessageText');
+    const answers = () => sent.filter((m) => m.method === 'answerCallbackQuery');
+
+    await a.handleUpdate(cb(10, 'tv:tog'));
+    assert.equal(a.getSubscription('42').actif, false, 'tap couper');
+    assert.ok(answers().at(-1).text.includes('coupées'));
+    assert.ok(edits().at(-1).text.includes('Alertes coupées'));
+
+    await a.handleUpdate(cb(11, 'tv:tog'));
+    const sub = a.getSubscription('42');
+    assert.equal(sub.actif, true, 'tap activer');
+    assert.equal(a.rulesFor(sub).dailyCap, 20, 'plafond conservé');
+    assert.equal(a.rulesFor(sub).followedObservatoire.length, 1, 'suivis conservés');
+    assert.ok(edits().at(-1).text.includes('Suivis : 1'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('menu chat : liste des suivis, détail, confirmation de retrait, index invalide', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('42', '4242', {}, 'fr');
+    a.updateRules('42', {
+      followedObservatoire: [
+        { lg: 'ANGLETERRE : Premier League', min: 'all' },
+        { cfg: '1 | Oui | 1 | G2', mk: 'btts', min: 'mid' },
+      ],
+    });
+    const cb = (id, data) => ({ update_id: id, callback_query: { id: `cb${id}`, data, from: { id: 42 }, message: { message_id: 901, chat: { id: 4242, type: 'private' } } } });
+    const edits = () => sent.filter((m) => m.method === 'editMessageText');
+
+    await a.handleUpdate(cb(20, 'tv:follows'));
+    let kb = edits().at(-1).reply_markup.inline_keyboard.flat();
+    assert.ok(kb.some((b) => b.callback_data === 'tv:det:0' && b.text.includes('Premier League')));
+    assert.ok(kb.some((b) => b.callback_data === 'tv:det:1' && b.text.includes('BTTS')));
+
+    await a.handleUpdate(cb(21, 'tv:det:1'));
+    assert.ok(edits().at(-1).text.includes('Modérée et +'), 'détail avec intensité du suivi');
+    kb = edits().at(-1).reply_markup.inline_keyboard.flat();
+    assert.ok(kb.some((b) => b.callback_data === 'tv:rm:1'));
+
+    await a.handleUpdate(cb(22, 'tv:det:9'));
+    assert.ok(edits().at(-1).text.includes('Mes suivis'), 'index invalide → retour liste');
+    assert.equal(a.rulesFor(a.getSubscription('42')).followedObservatoire.length, 2, 'rien retiré');
+
+    await a.handleUpdate(cb(23, 'tv:rm:0'));
+    kb = edits().at(-1).reply_markup.inline_keyboard.flat();
+    assert.ok(kb.some((b) => b.callback_data === 'tv:rmok:0'), 'confirmation en deux temps');
+
+    await a.handleUpdate(cb(24, 'tv:rmok:0'));
+    const restants = a.rulesFor(a.getSubscription('42')).followedObservatoire;
+    assert.equal(restants.length, 1);
+    assert.equal(restants[0].cfg, '1 | Oui | 1 | G2', 'le second suivi survit');
+    assert.ok(sent.filter((m) => m.method === 'answerCallbackQuery').at(-1).text.includes('retiré'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('menu chat : réglages (mode suivis, heures calmes, plafond cyclique) et message test', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('42', '4242', {}, 'fr');
+    const cb = (id, data) => ({ update_id: id, callback_query: { id: `cb${id}`, data, from: { id: 42 }, message: { message_id: 902, chat: { id: 4242, type: 'private' } } } });
+    const rules = () => a.rulesFor(a.getSubscription('42'));
+
+    await a.handleUpdate(cb(30, 'tv:setonly'));
+    assert.equal(rules().onlyFollowedObservatoire, true);
+    await a.handleUpdate(cb(31, 'tv:setonly'));
+    assert.equal(rules().onlyFollowedObservatoire, false);
+    await a.handleUpdate(cb(32, 'tv:setquiet'));
+    assert.equal(rules().quietHours, true);
+    await a.handleUpdate(cb(33, 'tv:setobs'));
+    assert.equal(rules().observatoire, false);
+    await a.handleUpdate(cb(34, 'tv:setcap'));
+    assert.equal(rules().dailyCap, 20, 'cycle 10 → 20');
+    await a.handleUpdate(cb(35, 'tv:setcap'));
+    assert.equal(rules().dailyCap, 50);
+    await a.handleUpdate(cb(36, 'tv:setcap'));
+    assert.equal(rules().dailyCap, 5, 'cycle bouclé');
+
+    const before = sent.length;
+    await a.handleUpdate(cb(37, 'tv:test'));
+    const news = sent.slice(before);
+    assert.ok(news.some((m) => m.text && m.text.includes('Message test')), 'message de test réellement envoyé');
+    assert.ok(news.some((m) => m.method === 'answerCallbackQuery' && m.text.includes('envoyé')), 'accusé bouton');
+    assert.equal(news.filter((m) => m.method === 'editMessageText').length, 0, 'le menu ne se ferme pas sur le test');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('menu chat : groupe ignoré, update_id dupliqué ignoré, abonné inconnu renvoyé au menu', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('42', '4242', {}, 'fr');
+    const cbGroup = { update_id: 40, callback_query: { id: 'cbg', data: 'tv:tog', from: { id: 42 }, message: { message_id: 5, chat: { id: -100, type: 'group' } } } };
+    const rG = await a.handleUpdate(cbGroup);
+    assert.equal(rG.ignored, 'chat non privé');
+    assert.equal(a.getSubscription('42').actif, true, 'aucun toggle en groupe');
+    assert.equal(sent.filter((m) => m.method === 'editMessageText').length, 0);
+
+    const cb = (id, data, fromId = 42) => ({ update_id: id, callback_query: { id: `cb${id}`, data, from: { id: fromId }, message: { message_id: 903, chat: { id: 4242, type: 'private' } } } });
+    await a.handleUpdate(cb(41, 'tv:tog'));
+    assert.equal(a.getSubscription('42').actif, false);
+    const dup = await a.handleUpdate(cb(41, 'tv:tog'));
+    assert.equal(dup.duplicate, true, 'même update_id : ignoré');
+    assert.equal(a.getSubscription('42').actif, false);
+
+    const stranger = await a.handleUpdate(cb(42, 'tv:follows', 777));
+    assert.equal(stranger.handled, true);
+    assert.equal(a.getSubscription('777'), null, 'aucun abonné créé par un tap de consultation');
+    const lastEdit = sent.filter((m) => m.method === 'editMessageText').at(-1);
+    assert.ok(lastEdit.text.includes('Bienvenue'), 'écran d’accueil invitation');
+    assert.ok(lastEdit.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'tv:tog'), 'bouton d’activation proposé');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
