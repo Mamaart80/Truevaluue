@@ -1315,7 +1315,9 @@ details.comptages > summary:hover { color: var(--accent); }
   border-top: 8px solid var(--volt);
   padding: 24px 22px calc(22px + env(safe-area-inset-bottom, 0px));
   z-index: 61;
-  animation: fade 0.3s ease-out;
+  /* Pas d'animation d'opacité à l'ouverture : le texte du dialogue
+     (glossaire, confirmations) doit rester au contraste nominal dès
+     la première image (audit axe + lecteurs en zoom). */
   transition: opacity 0.2s ease-out, transform 0.2s ease-out;
 }
 .dialog.leaving { opacity: 0; }

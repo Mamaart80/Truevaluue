@@ -17,6 +17,7 @@
     "audit:ui": "node scripts/audit-ui.mjs",
     "render:relink": "node scripts/render-relink.mjs",
     "backup:supabase": "node scripts/supabase-export.mjs",
+    "backup:restore": "node scripts/supabase-restore.mjs",
     "probe:flashscore": "node scripts/flashscore-probe.mjs",
     "worker:dev": "wrangler dev -c worker/wrangler.toml",
     "worker:deploy": "wrangler deploy -c worker/wrangler.toml",

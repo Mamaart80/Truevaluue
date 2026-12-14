@@ -62,7 +62,7 @@ Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS
 
 En production, le démarrage **échoue explicitement** si `ADMIN_PASSCODE`, `SESSION_SECRET` (≥ 16 caractères) ou — selon le mode — les variables Supabase / `CRON_SECRET` manquent, plutôt que de servir un état dégradé silencieux. `GET /api/ready` (503 si stockage incohérent, persistance en erreur ou aucune source fraîche passé le délai de grâce) complète `GET /api/health` (liveness).
 
-Sauvegarde applicative de `app_state` : `npm run backup:supabase` exporte toutes les lignes vers `backups/app_state-<horodatage>.json` (dossier gitignoré). Les observations de l'Observatoire terminées sont purgées au-delà de `LAB_RETENTION_DAYS` (défaut 365, 0 = désactivé).
+Sauvegarde applicative de `app_state` : `npm run backup:supabase` exporte toutes les lignes vers `backups/app_state-<horodatage>.json` (dossier gitignoré). En complément, le tick cron du Worker écrit chaque jour une sauvegarde de `store-meta.json` (réglages, abonnements, promos, commissions) sous la clé `backup-store-meta-<date>.json` (rétention 14 jours) ; restauration : `RESTORE_CONFIRM=1 npm run backup:restore [-- --date=YYYY-MM-DD]` (l'état courant est d'abord recopié en `backup-store-meta-pre-restore-…`). Les observations de l'Observatoire terminées sont purgées au-delà de `LAB_RETENTION_DAYS` (défaut 365, 0 = désactivé).
 
 ## Alertes Telegram
 

@@ -48,6 +48,7 @@ import {
   verifyIpnSignature,
 } from '../src/nowpayments.js';
 import { sendDueExpiryReminders } from '../src/expiryReminders.js';
+import { runDailyBackup } from '../src/backup.js';
 import {
   affiliateCodeForUserId,
   affiliateIdFromStartParam,
@@ -1396,8 +1397,18 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       console.error('[worker] rappels d’échéance impossibles:', err?.message || err);
     }
     await mergeAlertsStateBeforeFlush();
+    // Sauvegarde quotidienne de store-meta (une fois par jour, puis
+    // flushée avec le reste du tick) : protection contre les pertes
+    // d'état (restauration via `npm run backup:restore`).
+    let sauvegarde = null;
+    try {
+      sauvegarde = await runDailyBackup({ blobStore, settings });
+      if (sauvegarde?.done) console.log('[worker] sauvegarde quotidienne:', sauvegarde.key);
+    } catch (err) {
+      console.error('[worker] sauvegarde quotidienne impossible:', err?.message || err);
+    }
     const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
-    return { tick, tickError: tickError?.message || null, alertes, rappelsExpiration, stockage };
+    return { tick, tickError: tickError?.message || null, alertes, rappelsExpiration, sauvegarde, stockage };
   }
 
   // Cle de cache edge canonique : parametres effectifs seulement, pour
