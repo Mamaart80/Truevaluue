@@ -34,7 +34,7 @@ import {
   verifySessionToken,
   verifyTelegramInitData,
 } from '../src/auth.js';
-import { TelegramAlerts } from '../src/telegramAlerts.js';
+import { TelegramAlerts, aggregateAlertStats } from '../src/telegramAlerts.js';
 import { bumpUsageSetting } from '../src/usageCounters.js';
 import { evaluateCollectionHealth, revertUndeliveredAlert } from '../src/collectionHealth.js';
 import { renderLegalPage } from '../site/legal.js';
@@ -526,6 +526,15 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       try { remoteState = JSON.parse(remoteAlertsRaw); localState = JSON.parse(localAlertsRaw); } catch { return; }
       const mergedRaw = JSON.stringify(mergeAlertStates(localState, remoteState));
       if (mergedRaw !== remoteAlertsRaw) settings.setSetting('telegram_alerts_state', mergedRaw);
+      const remoteSnapRaw = remoteMeta?.settings?.alert_stats_snapshot;
+      const localSnapRaw = settings.getSetting('alert_stats_snapshot');
+      if (typeof remoteSnapRaw === 'string' && remoteSnapRaw !== localSnapRaw) {
+        try {
+          const rAt = JSON.parse(remoteSnapRaw)?.at || 0;
+          const lAt = localSnapRaw ? (JSON.parse(localSnapRaw)?.at || 0) : 0;
+          if (rAt > lAt) settings.setSetting('alert_stats_snapshot', remoteSnapRaw);
+        } catch { /* instantanés illisibles : on garde la copie locale */ }
+      }
     } catch (err) {
       console.error('[worker] fusion etat alertes avant flush impossible:', err?.message || err);
     }
@@ -1306,7 +1315,29 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     let alertes = null;
     try {
-      const labResult = await alerts.evaluateLabAndSend({ observations: alertObservations, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
+      // Instantané statistique des alertes (configuration/ligue/marchés) :
+      // persisté dans les réglages, rafraîchi au plus toutes les 30 min
+      // depuis l'ensemble des observations chargées. Un échec ici ne
+      // bloque jamais les envois (stats = instantané précédent ou null).
+      let alertStats = null;
+      try {
+        let snap = null;
+        try { snap = JSON.parse(settings.getSetting('alert_stats_snapshot') || 'null'); } catch { snap = null; }
+        const stale = !snap || !Number.isFinite(snap.at) || (Date.now() - snap.at > 30 * 60_000);
+        if (stale) {
+          obsLoaded = false; obsLoadPromise = null;
+          await ensureObservationsLoaded();
+          const agg = aggregateAlertStats(labStore.observations || []);
+          if (Object.keys(agg.byConfig).length || Object.keys(agg.byLeague).length) {
+            snap = { at: Date.now(), ...agg };
+            settings.setSetting('alert_stats_snapshot', JSON.stringify(snap));
+          }
+        }
+        alertStats = snap && snap.byConfig ? snap : null;
+      } catch (err) {
+        console.error('[worker] instantané statistique des alertes impossible:', err?.message || err);
+      }
+      const labResult = await alerts.evaluateLabAndSend({ observations: alertObservations, stats: alertStats, maxAttempts: ALERT_MAX_ATTEMPTS_PER_TICK });
       if (labResult.envoyees > 0) bumpUsageSetting(settings, 'alert_sent', { by: labResult.envoyees });
       alertes = { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {

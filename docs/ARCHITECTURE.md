@@ -98,7 +98,13 @@ avec détail et retrait en deux temps, réglages (suivis uniquement,
 nouveautés, heures calmes, plafond quotidien cyclique) et message test ;
 les callbacks (`callback_query`) suivent les mêmes garde-fous que les
 commandes texte (chat privé, dédup `update_id`). La création de suivis
-reste dans la Mini App (bouton web_app quand `PUBLIC_BASE_URL` est connu). `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
+reste dans la Mini App (bouton web_app quand `PUBLIC_BASE_URL` est connu).
+Les messages d'alerte joignent un bloc Statistiques — configuration du
+match (taux 1X2, Brier, meilleur marché ROI ≥10 paris cotés), ligue, marché
+suivi, favoris des six marchés, concordance et intensité — alimenté par un
+instantané d'agrégats persisté (`alert_stats_snapshot`, rafraîchi au plus
+toutes les 30 min depuis les observations jouées) ; sans instantané, seuls
+les éléments du match lui-même sont affichés, rien n'est inventé. `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
 Stars ne sont pas modifiés. Une alerte admin distincte (chat privé
 configuré par `TELEGRAM_ADMIN_CHAT_ID`) signale les épisodes de santé de
 collecte — blocage anti-abus, absence de succès depuis 2 h, désactivation —

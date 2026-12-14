@@ -88,6 +88,15 @@ const STR = {
     toastRemoved: 'Suivi retiré',
     toastExpired: 'Bouton expiré — rouvrez le menu',
     toastNoChat: 'Chat inconnu ou alertes inactives',
+    statsTitle: 'Statistiques',
+    statsConfig: (taux, n, brier) => `Configuration : taux ${taux} % (${n === 1 ? '1 joué' : `${n} joués`}) · Brier ${brier}`,
+    statsLeague: (taux, n) => `Ligue : taux ${taux} % (${n === 1 ? '1 joué' : `${n} joués`})`,
+    statsMarketHist: (label, taux, n) => `Marché ${label} : taux ${taux} % (${n === 1 ? '1 joué' : `${n} joués`})`,
+    bestMarket: (label, roi, staked) => `Meilleur marché (config) : ${label} ${roi} % (${staked} paris cotés)`,
+    marketsLine: (parts) => `Marchés : ${parts}`,
+    concordanceLine: (c, n, x) => `Concordance : ${c} convergence${c > 1 ? 's' : ''} · ${n} neutre${n > 1 ? 's' : ''} · ${x} contradiction${x > 1 ? 's' : ''}`,
+    intensityLine: (label) => `Intensité : ${label}`,
+    intensityWord: (v) => ({ faible: 'faible', moderee: 'modérée', forte: 'forte', extreme: 'extrême', equilibre: 'équilibrée' }[v] || String(v || '—')),
   },
   en: {
     disclaimer: '18+ · Statistical analysis tool, no guaranteed gains.',
@@ -141,6 +150,15 @@ const STR = {
     toastRemoved: 'Follow removed',
     toastExpired: 'Button expired — reopen the menu',
     toastNoChat: 'Unknown chat or alerts inactive',
+    statsTitle: 'Statistics',
+    statsConfig: (taux, n, brier) => `Configuration: ${taux}% rate (${n} played) · Brier ${brier}`,
+    statsLeague: (taux, n) => `League: ${taux}% rate (${n} played)`,
+    statsMarketHist: (label, taux, n) => `Market ${label}: ${taux}% rate (${n} played)`,
+    bestMarket: (label, roi, staked) => `Best market (config): ${label} ${roi}% (${staked} bets)`,
+    marketsLine: (parts) => `Markets: ${parts}`,
+    concordanceLine: (c, n, x) => `Concordance: ${c} agreement${c === 1 ? '' : 's'} · ${n} neutral${n === 1 ? '' : 's'} · ${x} contradiction${x === 1 ? '' : 's'}`,
+    intensityLine: (label) => `Intensity: ${label}`,
+    intensityWord: (v) => ({ faible: 'weak', moderee: 'moderate', forte: 'strong', extreme: 'extreme', equilibre: 'balanced' }[v] || String(v || '—')),
   },
   es: {
     disclaimer: '18+ · Herramienta de análisis estadístico, sin ganancias garantizadas.',
@@ -194,6 +212,15 @@ const STR = {
     toastRemoved: 'Seguimiento eliminado',
     toastExpired: 'Botón caducado — abre el menú',
     toastNoChat: 'Chat desconocido o alertas inactivas',
+    statsTitle: 'Estadísticas',
+    statsConfig: (taux, n, brier) => `Configuración: tasa ${taux} % (${n} jugados) · Brier ${brier}`,
+    statsLeague: (taux, n) => `Liga: tasa ${taux} % (${n} jugados)`,
+    statsMarketHist: (label, taux, n) => `Mercado ${label}: tasa ${taux} % (${n} jugados)`,
+    bestMarket: (label, roi, staked) => `Mejor mercado (configuración): ${label} ${roi} % (${staked} apuestas)`,
+    marketsLine: (parts) => `Mercados: ${parts}`,
+    concordanceLine: (c, n, x) => `Concordancia: ${c} convergencia${c === 1 ? '' : 's'} · ${n} neutra${n === 1 ? '' : 's'} · ${x} contradicción${x === 1 ? '' : 'es'}`,
+    intensityLine: (label) => `Intensidad: ${label}`,
+    intensityWord: (v) => ({ faible: 'débil', moderee: 'moderada', forte: 'fuerte', extreme: 'extrema', equilibre: 'equilibrada' }[v] || String(v || '—')),
   },
   ru: {
     disclaimer: '18+ · Инструмент статистического анализа, без гарантии выигрыша.',
@@ -247,6 +274,15 @@ const STR = {
     toastRemoved: 'Подписка убрана',
     toastExpired: 'Кнопка устарела — откройте меню',
     toastNoChat: 'Чат неизвестен или оповещения выключены',
+    statsTitle: 'Статистика',
+    statsConfig: (taux, n, brier) => `Конфигурация: ${taux} % (сыграно: ${n}) · Brier ${brier}`,
+    statsLeague: (taux, n) => `Лига: ${taux} % (сыграно: ${n})`,
+    statsMarketHist: (label, taux, n) => `Рынок ${label}: ${taux} % (сыграно: ${n})`,
+    bestMarket: (label, roi, staked) => `Лучший рынок (конфигурация): ${label} ${roi} % (${staked} ставок)`,
+    marketsLine: (parts) => `Рынки: ${parts}`,
+    concordanceLine: (c, n, x) => `Согласованность: конвергенций ${c} · нейтральных ${n} · противоречий ${x}`,
+    intensityLine: (label) => `Интенсивность: ${label}`,
+    intensityWord: (v) => ({ faible: 'слабая', moderee: 'умеренная', forte: 'сильная', extreme: 'экстремальная', equilibre: 'сбалансированная' }[v] || String(v || '—')),
   },
 };
 
@@ -326,6 +362,85 @@ const MARKET_LABELS = Object.freeze({
   'over-under-1-5': 'Buts 1,5', 'over-under-2-5': 'Buts 2,5', 'over-under-3-5': 'Buts 3,5',
 });
 const LOCALES = Object.freeze({ fr: 'fr-FR', en: 'en-GB', es: 'es-ES', ru: 'ru-RU' });
+
+const ALERT_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+const ALERT_MARKET_SHORT = Object.freeze({
+  '1x2': '1X2', btts: 'BTTS', 'half-time': 'MT', 'over-under-1-5': '+1,5', 'over-under-2-5': '+2,5', 'over-under-3-5': '+3,5',
+});
+
+const alertScore = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+
+function alertOutcomeLabel(marketKey, obs) {
+  const r = obs?.results || {};
+  const hs = alertScore(r.homeScore); const as = alertScore(r.awayScore);
+  if (hs === null || as === null) return null;
+  if (marketKey === '1x2') return hs > as ? '1' : hs < as ? '2' : 'X';
+  if (marketKey === 'btts') return hs > 0 && as > 0 ? 'Oui' : 'Non';
+  if (marketKey === 'half-time') {
+    const hh = alertScore(r.homeHt); const ah = alertScore(r.awayHt);
+    if (hh === null || ah === null) return null;
+    return hh > ah ? '1' : hh < ah ? '2' : 'X';
+  }
+  const threshold = marketKey === 'over-under-1-5' ? 1.5 : marketKey === 'over-under-2-5' ? 2.5 : 3.5;
+  return hs + as > threshold ? 'Over' : 'Under';
+}
+
+function alertFavorite(sides) {
+  let best = null;
+  for (const s of sides || []) {
+    if (Number.isFinite(s?.probPct) && (!best || s.probPct > best.probPct)) best = s;
+  }
+  return best;
+}
+
+// Agrégats historiques légers pour les messages d'alerte : taux de
+// confirmation du favori par configuration et par ligue (1X2, comme les
+// fiches), taux par marché, Brier du favori 1X2 et ROI simulé par
+// marché de configuration (mise fixe 1 unité sur le favori quand sa
+// cote est connue). Pur, un passage sur les observations jouées.
+export function aggregateAlertStats(observations = []) {
+  const byConfig = {};
+  const byLeague = {};
+  const byMarket = {};
+  for (const obs of observations || []) {
+    if (!obs) continue; // scores absents (null) : outcome null par marché, rien compté
+    const code = obs.signature?.code || null;
+    const league = obs.league || null;
+    for (const mk of ALERT_MARKETS) {
+      const fav = alertFavorite(obs.markets?.[mk]);
+      if (!fav) continue;
+      const outcome = alertOutcomeLabel(mk, obs);
+      if (!outcome) continue;
+      const hit = fav.label === outcome ? 1 : 0;
+      const mAgg = byMarket[mk] || (byMarket[mk] = { n: 0, h: 0 });
+      mAgg.n += 1; mAgg.h += hit;
+      if (code) {
+        const c = byConfig[code] || (byConfig[code] = { n: 0, h: 0, brierSum: 0, roiByMarket: {} });
+        if (mk === '1x2') {
+          const p = fav.probPct / 100;
+          c.n += 1; c.h += hit; c.brierSum += (p - hit) * (p - hit);
+        }
+        const odds = Number(fav.consensusOdds ?? fav.odds?.[0]);
+        if (Number.isFinite(odds) && odds > 1) {
+          const r = c.roiByMarket[mk] || (c.roiByMarket[mk] = { staked: 0, profit: 0 });
+          r.staked += 1; r.profit += hit ? odds - 1 : -1;
+        }
+      }
+      if (league && mk === '1x2') {
+        const p = fav.probPct / 100;
+        const l = byLeague[league] || (byLeague[league] = { n: 0, h: 0, brierSum: 0 });
+        l.n += 1; l.h += hit; l.brierSum += (p - hit) * (p - hit);
+      }
+    }
+  }
+  for (const agg of [...Object.values(byConfig), ...Object.values(byLeague)]) {
+    agg.brierSum = Math.round((agg.brierSum || 0) * 10000) / 10000;
+  }
+  for (const c of Object.values(byConfig)) {
+    for (const r of Object.values(c.roiByMarket || {})) r.profit = Math.round(r.profit * 100) / 100;
+  }
+  return { byConfig, byLeague, byMarket };
+}
 
 // Motif de signature d'un suivi : « * » est le seul joker (bloc libre
 // d'une marge : tous les matchs, quel que soit ce bloc). Le « ? » reste
@@ -798,8 +913,9 @@ export class TelegramAlerts {
     return this._labMatchedFollow(rules, obs, fresh) !== null;
   }
 
-  _labText(sub, obs, matched) {
+  _labText(sub, obs, matched, stats = null) {
     const t = this._str(sub);
+    const lang = sanitizeLang(sub?.lang) || 'fr';
     const marketKey = matched?.mk || '1x2';
     const sides = obs.markets?.[marketKey] || obs.markets?.['1x2'] || [];
     const fav = sides.reduce((best, s) => {
@@ -812,16 +928,57 @@ export class TelegramAlerts {
     if (typeof obs.date === 'string' && /T\d{2}:/.test(obs.date)) {
       const d = new Date(obs.date);
       if (Number.isFinite(d.getTime())) {
-        const lang = sanitizeLang(sub?.lang) || 'fr';
         try {
           dateLine = `${new Intl.DateTimeFormat(LOCALES[lang], { timeZone: String(this.cfg.alertQuietTz || 'Europe/Paris'), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d)}\n`;
         } catch { dateLine = ''; }
       }
     }
+    // Statistiques jointes : agrégats historiques (instantané fourni
+    // par l'appelant, jamais inventés) + lecture du match lui-même
+    // (favoris des six marchés, concordance, intensité).
+    const fmtNum = (v, dec) => {
+      try { return new Intl.NumberFormat(LOCALES[lang], { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(v); }
+      catch { return String(v); }
+    };
+    const fmtPct = (v) => (v == null || !Number.isFinite(v) ? '—' : fmtNum(Math.round(v * 10) / 10, Number.isInteger(Math.round(v * 10) / 10) ? 0 : 1));
+    const tauxOf = (agg) => (agg && agg.n > 0 ? (agg.h / agg.n) * 100 : null);
+    const statLines = [];
+    const code = obs.signature?.code || null;
+    const cfgAgg = code && stats?.byConfig ? stats.byConfig[code] : null;
+    if (cfgAgg && cfgAgg.n >= 1) {
+      const brier = fmtNum((cfgAgg.brierSum || 0) / cfgAgg.n, 3);
+      statLines.push(esc(t.statsConfig(fmtPct(tauxOf(cfgAgg)), cfgAgg.n, brier)));
+      let best = null;
+      for (const [mk, r] of Object.entries(cfgAgg.roiByMarket || {})) {
+        if (!r || !(r.staked >= 10)) continue;
+        const roiPct = (r.profit / r.staked) * 100;
+        if (!best || roiPct > best.roiPct) best = { label: MARKET_LABELS[mk] || mk, roiPct, staked: r.staked };
+      }
+      if (best) statLines.push(esc(t.bestMarket(best.label, fmtPct(best.roiPct), best.staked)));
+    }
+    const lgAgg = obs.league && stats?.byLeague ? stats.byLeague[obs.league] : null;
+    if (lgAgg && lgAgg.n >= 1) statLines.push(esc(t.statsLeague(fmtPct(tauxOf(lgAgg)), lgAgg.n)));
+    const mkAgg = matched?.mk && stats?.byMarket ? stats.byMarket[matched.mk] : null;
+    if (mkAgg && mkAgg.n >= 1) {
+      statLines.push(esc(t.statsMarketHist(MARKET_LABELS[matched.mk] || matched.mk, fmtPct(tauxOf(mkAgg)), mkAgg.n)));
+    }
+    const parts = [];
+    for (const mk of ALERT_MARKETS) {
+      const f = alertFavorite(obs.markets?.[mk]);
+      if (f) parts.push(`${ALERT_MARKET_SHORT[mk]} ${esc(f.label)}·${Math.round(f.probPct)}%`);
+    }
+    if (parts.length) statLines.push(esc(t.marketsLine(parts.join(' · '))));
+    const conc = obs.concordance;
+    if (conc && (conc.convergences || conc.neutrals || conc.contradictions)) {
+      statLines.push(esc(t.concordanceLine(conc.convergences || 0, conc.neutrals || 0, conc.contradictions || 0)));
+    }
+    if (obs.intensity) statLines.push(esc(t.intensityLine(t.intensityWord(obs.intensity))));
+    const statsBlock = statLines.length ? `<b>${esc(t.statsTitle)}</b>\n${statLines.join('\n')}\n` : '';
     return this._withLink(
       `<b>${t.labTitle}</b> · ${esc(obs.home)} – ${esc(obs.away)} · ${esc(obs.league)}\n` +
       `${dateLine}` +
-      `${esc(obs.signature?.code || '?')} · ${favLine}\n` +
+      `${esc(code || '?')} · ${favLine}\n` +
+      `${statsBlock}` +
       `${t.stopHint}\n${t.disclaimer}`
     );
   }
@@ -870,7 +1027,7 @@ export class TelegramAlerts {
     }
   }
 
-  async _evaluateLabInner({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
+  async _evaluateLabInner({ observations = [], nowMs = Date.now(), maxAttempts = Infinity, stats = null } = {}) {
     // Budget de tentatives d'envoi pour ce tick (défaut : illimité). Le
     // Worker borne ce budget pour garder de la marge sous la limite de
     // subrequests par invocation ; le solde est repris au tick suivant,
@@ -983,7 +1140,7 @@ export class TelegramAlerts {
         const key = `${sub.telegram_user_id}|${signalKey}`;
         if ((state.sent[bucket] || {})[key]) continue;
         if (retrySoon(sub.telegram_user_id)) continue;
-        const text = this._labText(sub, obs, matched);
+        const text = this._labText(sub, obs, matched, stats);
         if (this.isQuiet(rules, nowMs)) {
           const list = state.deferred[sub.telegram_user_id] || (state.deferred[sub.telegram_user_id] = []);
           if (!list.some((e) => e.key === key)) list.push({ key, bucket, text, ts: nowMs, fixtureId: obs.fixtureId ?? null });

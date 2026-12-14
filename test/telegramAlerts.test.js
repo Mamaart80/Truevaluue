@@ -897,3 +897,98 @@ test('menu chat : groupe ignoré, update_id dupliqué ignoré, abonné inconnu r
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('stats d’alerte : agrégats configuration/ligue/marchés depuis les matchs joués', async () => {
+  const { aggregateAlertStats } = await import('../src/telegramAlerts.js');
+  const past = (fixtureId, hs, as, hHt, aHt) => labObs({
+    fixtureId,
+    date: '2026-11-20',
+    results: { homeScore: hs, awayScore: as, homeHt: hHt, awayHt: aHt },
+    markets: {
+      '1x2': [
+        { label: '1', probPct: 60, consensusOdds: 1.7 },
+        { label: 'X', probPct: 25, consensusOdds: 4 },
+        { label: '2', probPct: 15, consensusOdds: 6 },
+      ],
+      btts: [
+        { label: 'Oui', probPct: 60, consensusOdds: 1.6 },
+        { label: 'Non', probPct: 40, consensusOdds: 2.2 },
+      ],
+    },
+  });
+  const agg = aggregateAlertStats([
+    past(901, 2, 0, 1, 0), // 1X2 favori 1 ✓, BTTS Oui ✗
+    past(902, 1, 1, 0, 0), // 1X2 favori 1 ✗ (X), BTTS Oui ✓
+    past(903, 0, 2, 0, 1), // 1X2 favori 1 ✗ (2), BTTS Oui ✗
+    labObs({ fixtureId: 904 }), // à venir : ignoré
+  ]);
+  const cfg = agg.byConfig['1 | Oui | ? | G2'];
+  assert.equal(cfg.n, 3);
+  assert.equal(cfg.h, 1, 'un seul favori 1X2 confirmé (2-0)');
+  assert.ok(Math.abs(cfg.brierSum - 0.88) < 1e-9, `Brier cumulé ${cfg.brierSum}`);
+  assert.equal(agg.byLeague['Ligue A'].n, 3);
+  assert.equal(agg.byLeague['Ligue A'].h, 1);
+  assert.deepEqual(agg.byMarket['1x2'], { n: 3, h: 1 });
+  assert.deepEqual(agg.byMarket.btts, { n: 3, h: 1 });
+  assert.deepEqual(cfg.roiByMarket['1x2'], { staked: 3, profit: -1.3 });
+  assert.deepEqual(cfg.roiByMarket.btts, { staked: 3, profit: -1.4 });
+});
+
+test('stats d’alerte : le message joint configuration, ligue, marchés, concordance et intensité', async () => {
+  const { aggregateAlertStats } = await import('../src/telegramAlerts.js');
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    const history = Array.from({ length: 20 }, (_, i) => labObs({
+      fixtureId: 1000 + i,
+      date: '2026-11-20',
+      results: { homeScore: i < 15 ? 2 : 0, awayScore: i < 15 ? 0 : 1, homeHt: 1, awayHt: 0 },
+    }));
+    const stats = aggregateAlertStats(history);
+    const upcoming = labObs({
+      fixtureId: 2000,
+      concordance: { convergences: 4, neutrals: 1, contradictions: 1, unavailable: 0 },
+      markets: {
+        '1x2': [{ label: '1', probPct: 62 }, { label: 'X', probPct: 24 }, { label: '2', probPct: 14 }],
+        btts: [{ label: 'Oui', probPct: 65 }, { label: 'Non', probPct: 35 }],
+        'half-time': [{ label: '1', probPct: 50 }, { label: 'X', probPct: 30 }, { label: '2', probPct: 20 }],
+        'over-under-1-5': [{ label: 'Over', probPct: 70 }, { label: 'Under', probPct: 30 }],
+        'over-under-2-5': [{ label: 'Under', probPct: 55 }, { label: 'Over', probPct: 45 }],
+        'over-under-3-5': [{ label: 'Under', probPct: 75 }, { label: 'Over', probPct: 25 }],
+      },
+    });
+    const r = await a.evaluateLabAndSend({ observations: [upcoming], nowMs: NOW, stats });
+    assert.equal(r.envoyees, 1);
+    const text = sent[0].text;
+    assert.ok(text.includes('Statistiques'), 'bloc stats présent');
+    assert.ok(text.includes('Configuration : taux 75 % (20 joués)'), `ligne configuration: ${text}`);
+    assert.ok(text.includes('Ligue : taux 75 % (20 joués)'));
+    assert.ok(text.includes('Marchés :'), 'favoris des six marchés');
+    assert.ok(text.includes('1X2 1·62%'));
+    assert.ok(text.includes('BTTS Oui·65%'));
+    assert.ok(text.includes('+2,5 Under·55%'));
+    assert.ok(text.includes('Concordance : 4 convergences · 1 neutre · 1 contradiction'));
+    assert.ok(text.includes('Intensité : forte'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stats d’alerte : sans instantané, le bloc marché/concordance reste et rien n’est inventé', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    const upcoming = labObs({ fixtureId: 2001, concordance: { convergences: 2, neutrals: 1, contradictions: 0, unavailable: 0 } });
+    await a.evaluateLabAndSend({ observations: [upcoming], nowMs: NOW });
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].text.includes('Marchés :'));
+    assert.ok(sent[0].text.includes('Concordance'));
+    assert.ok(!sent[0].text.includes('Configuration : taux'), 'pas d’historique inventé sans instantané');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

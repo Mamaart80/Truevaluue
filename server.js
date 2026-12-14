@@ -44,7 +44,7 @@ import { buildProPlans, loadConfig, proPlanById } from './src/config.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 
-import { TelegramAlerts } from './src/telegramAlerts.js';
+import { TelegramAlerts, aggregateAlertStats } from './src/telegramAlerts.js';
 import { bumpUsageSetting } from './src/usageCounters.js';
 import { evaluateCollectionHealth, revertUndeliveredAlert } from './src/collectionHealth.js';
 
@@ -273,7 +273,7 @@ export function createApp(sourcesOrCfg = null) {
   // exposer de promesse de gain. Sans bot token ou sans abonné, aucun appel réseau.
   const runAlertTick = async () => {
     try {
-      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations });
+      const labResult = await alerts.evaluateLabAndSend({ observations: labStore.observations, stats: aggregateAlertStats(labStore.observations || []) });
       if (labResult.envoyees > 0) bumpUsageSetting(calibration, 'alert_sent', { by: labResult.envoyees });
       return { envoyees: labResult.envoyees || 0, observatoire: labResult };
     } catch (err) {
