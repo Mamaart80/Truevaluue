@@ -434,7 +434,7 @@ test('SupabaseBlobStore : charge les seules clés du magasin, ne réenvoie que l
   assert.equal(body.raw, '{"a":2}');
 });
 
-test('MiniSettings : claim unique et abonnement actif/expiré', () => {
+test('MiniSettings : claim unique et abonnement actif/expiré (grâce 3 j incluse)', () => {
   const store = new MemoryBlobStore({});
   const settings = new MiniSettings(store);
   assert.equal(settings.claimSettingOnce('k', 'v1'), true);
@@ -443,8 +443,10 @@ test('MiniSettings : claim unique et abonnement actif/expiré', () => {
 
   const future = new Date(Date.now() + 86_400_000).toISOString();
   const past = new Date(Date.now() - 86_400_000).toISOString();
+  const pastGrace = new Date(Date.now() - 4 * 86_400_000).toISOString();
   assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: future }).active, true);
-  assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: past }).active, false);
+  assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: past }).active, true, 'expiré hier : période de grâce');
+  assert.equal(settings.upsertSubscription({ telegramUserId: '42', expiresAt: pastGrace }).active, false, 'expiré depuis 4 j : au-delà de la grâce');
   assert.equal(settings.getSubscription('inconnu'), null);
 });
 

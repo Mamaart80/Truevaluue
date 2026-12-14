@@ -848,6 +848,17 @@ export class TelegramAlerts {
     return this._deliver(String(chatId), text);
   }
 
+  // Message ponctuel à un utilisateur (rappel d'échéance Pro) : uniquement
+  // si le bot connaît déjà son chat (commande reçue), sinon aucun envoi —
+  // l'appelant bascule alors sur l'affichage in-app. Heures calmes de
+  // l'abonné respectées : l'appelant retentera au tick suivant.
+  async sendMessageToUser(userId, text) {
+    const sub = this.getSubscription(userId);
+    if (!sub?.chat_id) return { ok: false, reason: 'chat inconnu' };
+    if (this.isQuiet(this.rulesFor(sub))) return { ok: false, reason: 'heures calmes' };
+    return this._deliver(String(sub.chat_id), text);
+  }
+
   // ---- Évaluation des nouveautés (tick) ----
 
   // Nouveauté = observation jamais signalée, signature complète,

@@ -234,9 +234,13 @@ try {
     check('Bulle de suivi : uniquement sur la cloche, jamais sur le profil', (await page.locator('#profile-badge').count()) === 0 && (await page.locator('#alerts-badge:visible').count()) === 1 && (await page.locator('#alerts-badge').innerText()) !== '');
     check('Profil : aucun bouton d’alerte par suivi', (await page.locator('[data-action="follow-edit"][data-k]').count()) === 0 && !ci(profil, 'Alertes Telegram') && !ci(profil, 'alertes coupées') && !ci(profil, 'int. forte+'));
     check('Profil public : aucun panneau admin visible', !ci(profil, 'Administration — collecte') && !ci(profil, 'Code administrateur') && (await page.locator('#admin-passcode').count()) === 0);
+    check('Profil public : aucun lien visible vers #/admin', (await page.locator('a[href="#/admin"]').count()) === 0);
     await page.evaluate(() => { window.location.hash = '#/espace?admin=1'; });
     await page.waitForTimeout(800);
-    check('Accès admin non lié (#/espace?admin=1) : panneau présent pour le propriétaire', ci(await text(), 'Administration — collecte') && (await page.locator('#admin-passcode').count()) === 1);
+    check('Ancien accès #/espace?admin=1 retiré : aucun panneau admin sur Profil', !ci(await text(), 'Administration — collecte') && (await page.locator('#admin-passcode').count()) === 0);
+    await page.evaluate(() => { window.location.hash = '#/admin'; });
+    await page.waitForTimeout(500);
+    check('Page dédiée #/admin : formulaire administrateur présent', ci(await text(), 'Administration') && ci(await text(), 'Code administrateur') && (await page.locator('#admin-passcode').count()) === 1);
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(500);
   }

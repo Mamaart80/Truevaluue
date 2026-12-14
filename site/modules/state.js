@@ -66,7 +66,6 @@ export const state = {
   adminBusy: false,
   adminPasscodeDraft: '',
   adminError: null,
-  adminOpen: false,
   adminDate: '',
   // Abonnement Pro (/api/auth/status) : null tant que non chargé.
   proInfo: null,

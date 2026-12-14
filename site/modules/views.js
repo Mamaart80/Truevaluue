@@ -390,7 +390,7 @@ const isProUser = () => { const i = proInfo(); return !i || i.paymentsEnabled ==
 const PRO_PRICE = () => proInfo()?.priceStars || 2000;
 function proCtaHtml() {
   const i = proInfo();
-  if (i?.paymentsEnabled) return `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(PRO_PRICE())} Stars / 30 j`}</button>`;
+  if (i?.paymentsEnabled) return `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(PRO_PRICE())} Stars / 30 j`}</button>${cryptoButtonHtml(selectedCryptoPlan())}`;
   return `<a class="btn btn-primary" href="#/espace">Voir l'abonnement Pro dans Profil</a>`;
 }
 function proBlockHtml(note = 'Prochains matchs complets, alertes sur vos suivis et lecture sans verrou.') {
@@ -417,6 +417,55 @@ function selectedProPlan() {
   const plans = proPlans();
   return plans.find((p) => p.id === state.proPlan) || plans.find((p) => p.id === 'monthly') || plans[0];
 }
+function fmtUsd(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $` : '';
+}
+// Formules crypto servies par /api/auth/status (crypto_plans, prix USD) ;
+// replis alignés sur les défauts serveur (équivalent Stars 500/2000/20000).
+function cryptoPlans() {
+  const fromApi = Array.isArray(proInfo()?.cryptoPlans) ? proInfo().cryptoPlans : [];
+  const clean = fromApi
+    .filter((p) => p && p.id && Number(p.priceUsd) > 0 && Number(p.days) >= 1)
+    .map((p) => ({ id: String(p.id), days: Number(p.days), priceUsd: Number(p.priceUsd) }));
+  if (clean.length) return clean;
+  return [
+    { id: 'weekly', days: 7, priceUsd: 6.5 },
+    { id: 'monthly', days: 30, priceUsd: 26 },
+    { id: 'annual', days: 365, priceUsd: 260 },
+  ];
+}
+function selectedCryptoPlan() {
+  const plans = cryptoPlans();
+  return plans.find((p) => p.id === state.proPlan) || plans.find((p) => p.id === 'monthly') || plans[0];
+}
+function cryptoButtonHtml(selPlan) {
+  const i = proInfo();
+  if (!i?.nowPaymentsEnabled) return `<button type="button" class="btn" disabled title="Pas encore disponible">Payer en crypto — prochainement</button>`;
+  const cp = cryptoPlans().find((p) => p.id === selPlan?.id) || selectedCryptoPlan();
+  return `<button type="button" class="btn" data-action="pro-subscribe-crypto" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Payer en crypto — ${fmtUsd(cp.priceUsd)} / ${cp.days} jours`}</button>`;
+}
+// Bloc Pro de l'espace Profil : statut, échéance/grâce (rappel in-app)
+// et renouvellement Stars ou crypto.
+function proSpaceHtml() {
+  const i = proInfo();
+  if (!i?.paymentsEnabled) return '';
+  const sel = selectedProPlan();
+  const subscribe = `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Pro — ${fmtInt(sel.priceStars)} Stars / ${sel.days} jours`}</button>`;
+  const exp = Date.parse(i.expiresAt || '');
+  const grace = Date.parse(i.graceUntil || '') || (Number.isFinite(exp) ? exp + 3 * 86_400_000 : NaN);
+  const now = Date.now();
+  let status;
+  if (Number.isFinite(exp)) {
+    if (now >= grace) status = `<p class="note">Abonnement Pro expiré le ${esc(isoDayLabel(i.expiresAt))}. Renouvelez pour retrouver l’accès complet et vos alertes.</p>`;
+    else if (now >= exp) status = `<p class="note"><b>Période de grâce :</b> votre Pro reste actif jusqu’au ${esc(isoDayLabel(i.graceUntil || new Date(grace).toISOString()))}. Renouvelez avant cette date pour éviter l’interruption.</p>`;
+    else if (exp - now <= 3 * 86_400_000) status = `<p class="note"><b>Expiration proche :</b> votre Pro expire le ${esc(isoDayLabel(i.expiresAt))} (grâce de 3 jours incluse).</p>`;
+    else status = `<p class="note"><b>Pro actif</b> jusqu’au ${esc(isoDayLabel(i.expiresAt))}.</p>`;
+  } else {
+    status = i.isPro ? '<p class="note"><b>Pro actif.</b></p>' : '<p class="note">Aucun abonnement Pro actif.</p>';
+  }
+  return `<section class="sx"><h2>Truevalue Pro</h2>${status}<div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div></section>`;
+}
 const PRO_PLAN_LABELS = { weekly: 'Hebdomadaire', monthly: 'Mensuel', annual: 'Annuel' };
 
 // Écran de verrouillage de l'app entière (paiements actifs, non-abonné) :
@@ -432,8 +481,8 @@ export function proLockScreenHtml() {
   ${pageHead('Accès réservé aux abonnés', 'L’Observatoire complet est réservé aux abonnés Pro. Aucun gain garanti : outil d’analyse statistique, 18+.')}
   <section class="pro-lock-screen">
     <div class="pro-plans" role="group" aria-label="Choisir la formule">${planButtons}</div>
-    <div class="pro-lock-cta">${subscribe}<button type="button" class="btn" disabled title="Pas encore disponible">Payer en crypto — prochainement</button></div>
-    ${i?.authenticated ? '' : '<p class="note">Ouvrez Truevalue depuis Telegram pour souscrire : la session Telegram est requise pour le paiement Stars.</p>'}
+    <div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div>
+    ${i?.authenticated ? '' : '<p class="note">Ouvrez Truevalue depuis Telegram pour souscrire : la session Telegram est requise pour le paiement Stars ou crypto.</p>'}
     <h2>Ce que l’abonnement débloque</h2>
     <ul>
       <li>Accès complet à l’Observatoire (Découvrir, Explorer, fiches)</li>
@@ -441,7 +490,7 @@ export function proLockScreenHtml() {
       <li>Détail des comptages : marchés, ligues, matchs</li>
       <li>Alertes Telegram sur vos suivis</li>
     </ul>
-    <p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto : pas encore disponible, aucun réseau ni prix arrêté.</p>
+    ${i?.nowPaymentsEnabled ? '<p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto via NOWPayments : prix fixé en dollars, montant crypto calculé au moment du paiement sur la page NOWPayments ; l’accès s’active quand le paiement est terminé.</p>' : '<p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto : pas encore disponible, aucun réseau ni prix arrêté.</p>'}
     <p class="note"><b>18+</b> · Outil d’analyse statistique uniquement · <b>Aucun gain garanti</b>.</p>
   </section>`;
 }
@@ -1472,6 +1521,17 @@ function adminPanelHtml() {
   </div>`;
 }
 
+// Page dédiée #/admin : jamais liée depuis l'interface publique
+// (accès par URL directe uniquement), jamais verrouillée par
+// l'abonnement Pro (rendue avant le contrôle dans renderPage).
+// Le panneau reste protégé par le code administrateur côté serveur.
+export function renderAdminPage() {
+  return `<span class="kick">Administration</span>
+  ${pageHead('Administration', 'Diagnostic de la collecte et déclenchement manuel, réservés à l’administrateur.')}
+  <section class="sx">${adminPanelHtml()}</section>
+  <p class="foot"><a href="#/espace">← Retour au Profil</a></p>`;
+}
+
 export function renderAlerts(data) {
   const a = state.alertsInfo;
   return `${pageHead('Alertes', 'Recevez les nouveautés de vos suivis sur Telegram.')}
@@ -1531,10 +1591,6 @@ export function renderSettings(embedded = false) {
       <a class="link-row" href="/terms">CGU <span aria-hidden="true">›</span></a>
     </div>
     </div></section>
-  ${state.route?.adminMode ? `<details class="panel admin-disclosure" ${state.adminInfo?.isAdmin || state.adminOpen ? 'open' : ''}>
-    <summary data-action="admin-disclosure-toggle">Administration — collecte</summary>
-    ${adminPanelHtml()}
-  </details>` : ''}
   <section class="panel panel-danger">
     <h2>Mes données</h2>
     <p class="muted">Supprime sur cet appareil : vos suivis et votre thème (retour au mode automatique). Votre langue est conservée.</p>
@@ -1548,6 +1604,7 @@ export function renderSettings(embedded = false) {
 export function renderEspace(data) {
   return `<span class="kick">Profil · Vos suivis</span>
   ${pageHead('Profil', 'Vos suivis, votre langue et l’administration — tout au même endroit.')}
+  ${proSpaceHtml()}
   ${renderFollows(data, true)}
   ${renderSettings(true)}`;
 }

@@ -5,6 +5,8 @@
 
 import { createHash } from 'node:crypto';
 
+import { PRO_GRACE_MS } from '../src/nowpayments.js';
+
 export const STORE_FILES = ['lab-observations.json', 'lab-meta.json', 'store-meta.json'];
 
 // Cles par jour (Phase 2) : meme table app_state, un fichier par date de
@@ -331,8 +333,17 @@ export class MiniSettings {
     if (!telegramUserId) return null;
     const row = this._meta().subscriptions[String(telegramUserId)];
     if (!row) return null;
-    const active = row.status === 'active' && (!row.expires_at || Date.parse(row.expires_at) > Date.now());
+    // Parité src/subscriptions.js : grâce de 3 j après la date payée.
+    const expiry = Date.parse(row.expires_at || '');
+    const active =
+      row.status === 'active' &&
+      (!row.expires_at || (Number.isFinite(expiry) && expiry > Date.now() - PRO_GRACE_MS));
     return { ...row, active };
+  }
+
+  // Tous les abonnements connus (rappels d'échéance), parité Express.
+  listSubscriptions() {
+    return Object.values(this._meta().subscriptions).map((row) => this.getSubscription(row.telegram_user_id) || row);
   }
 
   upsertSubscription({ telegramUserId, status = 'active', plan = 'pro_monthly', expiresAt = null, chargeId = null } = {}) {

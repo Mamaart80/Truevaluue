@@ -114,3 +114,20 @@ Minimum 100 matchs joués évaluables.
 **Convergences**
 Sur un match, marchés où tous les bookmakers désignent le même favori
 (neutres et contradictions comptent les désaccords).
+
+## Paiements
+
+**Période de grâce**
+Délai de 3 jours suivant la date d'expiration payée d'un abonnement Pro,
+pendant lequel l'accès reste actif le temps de renouveler. La date payée
+ne change pas : la grâce se mesure à partir d'elle.
+
+**Rappel d'échéance**
+Avertissement envoyé à un abonné 3 jours puis 1 jour avant l'expiration
+de son accès Pro — par Telegram quand le bot peut lui écrire, sinon
+visible dans son espace de l'app.
+
+**Paiement partiel**
+Montant reçu inférieur au prix d'une formule : il ne donne aucun accès
+tant que le total dû n'est pas couvert. Seul un paiement soldé active ou
+prolonge l'abonnement.

@@ -151,6 +151,10 @@ export class CalibrationStore {
     return this._subscriptionStore().upsertSubscription(options);
   }
 
+  listSubscriptions() {
+    return this._subscriptionStore().listSubscriptions();
+  }
+
   close() {
     if (this.db) {
       try {

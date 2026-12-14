@@ -13,7 +13,7 @@ import { currentLang, locale, setLang, translateHtml, translateText, t } from '.
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
-  proLockScreenHtml,
+  proLockScreenHtml, renderAdminPage,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
@@ -37,6 +37,7 @@ const TITLES = {
   marche: 'Marché — Observatoire',
   ligue: 'Ligue — Observatoire',
   match: 'Match — Observatoire',
+  admin: 'Administration — Observatoire',
   introuvable: 'Introuvable — Observatoire',
 };
 
@@ -86,6 +87,7 @@ function parseRoute() {
   const aliases = {
     '': 'home', configuration: 'configuration', marge: 'marge', marche: 'marche', ligue: 'ligue',
     match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
+    admin: 'admin',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
     'config-ligue': 'croisement', 'config-marche': 'croisement', 'marche-ligue': 'croisement', 'zone-marche': 'croisement',
@@ -115,10 +117,9 @@ function parseRoute() {
     crossA,
     crossB,
     expGroup: presets[head] || pick(query.group, ['cfg', 'cfg3', 'cfg2', 'cfg1', 'mk', 'lg', 'zone', 'zone-mk', 'mk-lg', 'cfg-mk', 'cfg-lg']),
-    // Panneau admin : jamais lié depuis l'interface publique. Il n'existe
-    // que sur l'URL non publiée #/espace?admin=1 (toujours protégé par le
-    // code administrateur côté serveur).
-    adminMode: query.admin === '1',
+    // Panneau admin : jamais lié depuis l'interface publique. Il existe
+    // uniquement sur la page dédiée non publiée #/admin — toujours
+    // protégé par le code administrateur côté serveur.
     expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
@@ -456,7 +457,11 @@ function renderPage(preserveScroll = false) {
   // (l'admin n'est jamais verrouillé). proInfo null = statut pas encore
   // chargé : on laisse le chargement normal décider, pas de faux lock.
   const appLocked = Boolean(state.proInfo?.paymentsEnabled && !state.proInfo.isPro && !state.proInfo.isAdmin);
-  if (appLocked) html = proLockScreenHtml();
+  // Page admin dédiée (#/admin, jamais liée dans l'interface) : rendue
+  // avant le verrouillage Pro et avant le chargement des données —
+  // l'administrateur doit pouvoir se connecter même sans abonnement.
+  if (name === 'admin') html = renderAdminPage();
+  else if (appLocked) html = proLockScreenHtml();
   else if (!state.data && !state.error) html = loadingHtml();
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
@@ -542,7 +547,7 @@ function renderPage(preserveScroll = false) {
   if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
   if (!state.proInfo && !state._proLoading) loadProInfo();
   if (name === 'espace' || name === 'alertes') ensureFollowPages();
-  if (name === 'espace' && state.route.adminMode) ensureAdmin();
+  if (name === 'admin') ensureAdmin();
 }
 
 function setRefreshBusy(busy) {
@@ -574,6 +579,12 @@ async function loadProInfo() {
         { id: 'annual', days: 365, priceStars: 20000 },
       ],
       expiresAt: info?.subscription_expires_at || null,
+      graceUntil: info?.subscription_grace_until || null,
+      nowPaymentsEnabled: Boolean(info?.nowpayments_enabled),
+      cryptoPlans: Array.isArray(info?.crypto_plans)
+        ? info.crypto_plans.filter((p) => p && p.id && Number(p.priceUsd) > 0 && Number(p.days) >= 1)
+            .map((p) => ({ id: String(p.id), days: Number(p.days), priceUsd: Number(p.priceUsd) }))
+        : [],
       authenticated: Boolean(info?.authenticated),
     };
     if (state.proInfo.isPro !== prev) {
@@ -892,6 +903,25 @@ document.addEventListener('click', async (e) => {
     }
     return;
   }
+  if (action === 'pro-subscribe-crypto') {
+    if (state.proBusy) return;
+    state.proBusy = true;
+    renderPage(true);
+    try {
+      const body = await api.cryptoCheckout(state.proPlan);
+      if (!body?.invoice_url) throw new Error('Facture crypto indisponible.');
+      const tgWa = window.Telegram?.WebApp;
+      if (tgWa?.openLink) tgWa.openLink(body.invoice_url);
+      else window.open(body.invoice_url, '_blank', 'noopener');
+      toast('Ouverture du paiement crypto… Après le paiement, revenez ici : l’accès s’active automatiquement une fois le paiement terminé.', 'info');
+    } catch (err) {
+      toast(err?.message || 'Paiement crypto indisponible pour le moment.', 'error');
+    } finally {
+      state.proBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
   if (action === 'exp-group') {
     state.expGroup = value;
     state.expMore = false;
@@ -1042,10 +1072,6 @@ document.addEventListener('click', async (e) => {
     // tentative (clic + Entrée passent par le même chemin).
     if (el.type === 'submit') return;
     return doAdminLogin();
-  }
-  if (action === 'admin-disclosure-toggle') {
-    state.adminOpen = !state.adminOpen;
-    return renderPage(true);
   }
   if (action === 'admin-logout') {
     api.adminLogout();
@@ -1237,7 +1263,7 @@ async function initTelegram() {
       telegramBackButton = tg.BackButton;
       tg.BackButton.onClick?.(() => {
         const sectionFallback = state.navSection === 'explorer' ? '#/explorer' : '#/';
-        const fallbacks = { configuration: sectionFallback, marge: '#/explorer', croisement: '#/explorer', match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer' };
+        const fallbacks = { configuration: sectionFallback, marge: '#/explorer', croisement: '#/explorer', match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer', admin: '#/espace' };
         const prev = state._prevHash;
         backInProgress = true;
         window.location.hash = prev && prev !== window.location.hash ? prev : (fallbacks[state.route.name] || '#/');
@@ -1245,7 +1271,7 @@ async function initTelegram() {
       syncTelegramBackButton();
     }
     const auth = await authenticateTelegram(tg.initData);
-    if (auth) state.proInfo = { isPro: auth.is_pro !== false, isAdmin: false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 2000, plans: Array.isArray(auth.pro_plans) ? auth.pro_plans : undefined, expiresAt: auth.subscription_expires_at || null, authenticated: true };
+    if (auth) state.proInfo = { isPro: auth.is_pro !== false, isAdmin: false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 2000, plans: Array.isArray(auth.pro_plans) ? auth.pro_plans : undefined, expiresAt: auth.subscription_expires_at || null, graceUntil: auth.subscription_grace_until || null, nowPaymentsEnabled: Boolean(auth.nowpayments_enabled), cryptoPlans: Array.isArray(auth.crypto_plans) ? auth.crypto_plans : [], authenticated: true };
     loadProInfo();
   } catch {
     // Mini App indisponible : l'interface reste utilisable dans le navigateur.

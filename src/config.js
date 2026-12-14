@@ -48,6 +48,13 @@ function envInt(key, fallback) {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+function envFloat(key, fallback) {
+  const v = env(key);
+  if (v === null) return fallback;
+  const n = Number.parseFloat(v);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 export function loadConfig() {
   return {
     port: envInt('PORT', 3000),
@@ -65,6 +72,16 @@ export function loadConfig() {
     telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 2000),
     telegramProStarsPriceWeek: envInt('TELEGRAM_PRO_STARS_PRICE_WEEK', 500),
     telegramProStarsPriceYear: envInt('TELEGRAM_PRO_STARS_PRICE_YEAR', 20000),
+    // Paiement crypto NOWPayments (interrupteur séparé de PAYMENTS_ENABLED,
+    // qui reste le maître de l'accès payant). Prix USD des formules :
+    // défauts = équivalent valeur Stars (500/2000/20000 XTR à ~0,013 $).
+    nowPaymentsEnabled: env('NOWPAYMENTS_ENABLED') === '1',
+    nowPaymentsApiKey: env('NOWPAYMENTS_API_KEY'),
+    nowPaymentsIpnSecret: env('NOWPAYMENTS_IPN_SECRET'),
+    nowPaymentsSandbox: env('NOWPAYMENTS_SANDBOX') === '1',
+    nowPaymentsPriceWeekUsd: envFloat('NOWPAYMENTS_PRICE_WEEK_USD', 6.5),
+    nowPaymentsPriceMonthlyUsd: envFloat('NOWPAYMENTS_PRICE_MONTH_USD', 26),
+    nowPaymentsPriceYearUsd: envFloat('NOWPAYMENTS_PRICE_YEAR_USD', 260),
   alertDailyCap: envInt('ALERT_DAILY_CAP', 10),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',

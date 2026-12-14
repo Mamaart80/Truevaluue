@@ -3,6 +3,17 @@
 
 import fs from 'node:fs';
 
+import { PRO_GRACE_MS } from './nowpayments.js';
+
+// Actif tant que la date payée n'est pas dépassée de plus de la période
+// de grâce (3 j, voir GLOSSARY.md). expires_at reste la date payée.
+function isSubscriptionActive(row, now = Date.now()) {
+  if (!row || row.status !== 'active') return false;
+  if (!row.expires_at) return true;
+  const expiry = Date.parse(row.expires_at);
+  return Number.isFinite(expiry) && expiry > now - PRO_GRACE_MS;
+}
+
 export class SubscriptionStore {
   constructor({ db = null, metaFilePath, writeJson, reportError = () => {} }) {
     this.db = db;
@@ -112,10 +123,7 @@ export class SubscriptionStore {
     if (!this.db) {
       const row = this._readMeta().subscriptions[String(telegramUserId)];
       if (!row) return null;
-      const active =
-        row.status === 'active' &&
-        (!row.expires_at || Date.parse(row.expires_at) > Date.now());
-      return { ...row, active };
+      return { ...row, active: isSubscriptionActive(row) };
     }
     try {
       const row = this.db
@@ -124,12 +132,30 @@ export class SubscriptionStore {
         )
         .get(String(telegramUserId));
       if (!row) return null;
-      const active =
-        row.status === 'active' &&
-        (!row.expires_at || Date.parse(row.expires_at) > Date.now());
-      return { ...row, active };
+      return { ...row, active: isSubscriptionActive(row) };
     } catch {
       return null;
+    }
+  }
+
+  // Tous les abonnements connus (rappels d'échéance). Même forme que
+  // getSubscription, avec le champ `active` recalculé (grâce incluse).
+  listSubscriptions() {
+    if (!this.db) {
+      return Object.values(this._readMeta().subscriptions).map((row) => ({
+        ...row,
+        active: isSubscriptionActive(row),
+      }));
+    }
+    try {
+      const rows = this.db
+        .prepare(
+          'SELECT telegram_user_id, status, plan, expires_at, charge_id, updated_at FROM subscriptions'
+        )
+        .all();
+      return rows.map((row) => ({ ...row, active: isSubscriptionActive(row) }));
+    } catch {
+      return [];
     }
   }
 

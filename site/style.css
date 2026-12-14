@@ -1226,8 +1226,7 @@ a.grow { text-decoration: none; }
 }
 
 details.comptages, details.exp-advanced { margin: 18px 0; }
-details.comptages > summary, details.exp-advanced > summary,
-.admin-disclosure summary {
+details.comptages > summary, details.exp-advanced > summary {
   font: 800 italic 1.4rem var(--serif);
   text-transform: uppercase;
   cursor: pointer;
@@ -1237,7 +1236,7 @@ details.comptages > summary, details.exp-advanced > summary,
   color: var(--ink);
   list-style: none;
 }
-details.comptages > summary:hover, .admin-disclosure summary:hover { color: var(--accent); }
+details.comptages > summary:hover { color: var(--accent); }
 .lgl { border-top: 1px solid var(--line); padding: 12px 0; }
 .lgl:first-child { border-top: 0; padding-top: 0; }
 .lgl summary {

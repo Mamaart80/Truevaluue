@@ -37,6 +37,16 @@ import {
 import { TelegramAlerts, aggregateAlertStats } from '../src/telegramAlerts.js';
 import { bumpUsageSetting } from '../src/usageCounters.js';
 import { evaluateCollectionHealth, revertUndeliveredAlert } from '../src/collectionHealth.js';
+import {
+  PRO_GRACE_MS,
+  buildCryptoPlans,
+  cryptoPlanById,
+  createNowPaymentsInvoice,
+  evaluateIpnPayload,
+  nextExpiryAfterCredit,
+  verifyIpnSignature,
+} from '../src/nowpayments.js';
+import { sendDueExpiryReminders } from '../src/expiryReminders.js';
 import { renderLegalPage } from '../site/legal.js';
 import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
@@ -57,6 +67,10 @@ export function cfgFromEnv(env = {}) {
     const n = Number.parseInt(String(v ?? ''), 10);
     return Number.isFinite(n) ? n : d;
   };
+  const numFloat = (v, d) => {
+    const n = Number.parseFloat(String(v ?? ''));
+    return Number.isFinite(n) && n > 0 ? n : d;
+  };
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   return {
     adminPasscode: str(env.ADMIN_PASSCODE),
@@ -70,6 +84,15 @@ export function cfgFromEnv(env = {}) {
     telegramProStarsPrice: num(env.TELEGRAM_PRO_STARS_PRICE, 2000),
     telegramProStarsPriceWeek: num(env.TELEGRAM_PRO_STARS_PRICE_WEEK, 500),
     telegramProStarsPriceYear: num(env.TELEGRAM_PRO_STARS_PRICE_YEAR, 20000),
+    // Paiement crypto NOWPayments (parité src/config.js) : interrupteur
+    // séparé, clés sandbox/prod selon NOWPAYMENTS_SANDBOX, prix USD.
+    nowPaymentsEnabled: env.NOWPAYMENTS_ENABLED === '1',
+    nowPaymentsApiKey: str(env.NOWPAYMENTS_API_KEY),
+    nowPaymentsIpnSecret: str(env.NOWPAYMENTS_IPN_SECRET),
+    nowPaymentsSandbox: env.NOWPAYMENTS_SANDBOX === '1',
+    nowPaymentsPriceWeekUsd: numFloat(env.NOWPAYMENTS_PRICE_WEEK_USD, 6.5),
+    nowPaymentsPriceMonthlyUsd: numFloat(env.NOWPAYMENTS_PRICE_MONTH_USD, 26),
+    nowPaymentsPriceYearUsd: numFloat(env.NOWPAYMENTS_PRICE_YEAR_USD, 260),
     cronSecret: str(env.CRON_SECRET),
     flashscoreEnabled: env.FLASHSCORE_ENABLED !== '0',
     flashscoreFeedHost: str(env.FLASHSCORE_FEED_HOST) || undefined,
@@ -1343,9 +1366,25 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     } catch (err) {
       alertes = { envoyees: 0, erreur: err?.message || String(err) };
     }
+    // Rappels d'échéance Pro (J-3/J-1/grâce), parité Express : seulement
+    // quand l'accès est conditionné au paiement. Chaque envoi coûte une
+    // subrequest mais les fenêtres sont marquées une fois par échéance.
+    let rappelsExpiration = null;
+    try {
+      if (cfg.paymentsEnabled) {
+        rappelsExpiration = await sendDueExpiryReminders({
+          subscriptions: settings.listSubscriptions(),
+          getMarker: (key) => settings.getSetting(key),
+          claimMarker: (key, value) => settings.claimSettingOnce(key, value),
+          sendToUser: (uid, text) => alerts.sendMessageToUser(uid, text),
+        });
+      }
+    } catch (err) {
+      console.error('[worker] rappels d’échéance impossibles:', err?.message || err);
+    }
     await mergeAlertsStateBeforeFlush();
     const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
-    return { tick, tickError: tickError?.message || null, alertes, stockage };
+    return { tick, tickError: tickError?.message || null, alertes, rappelsExpiration, stockage };
   }
 
   // Cle de cache edge canonique : parametres effectifs seulement, pour
@@ -1427,7 +1466,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (isApi) {
       const lim = apiLimiter(clientIp);
       if (lim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(lim.retryAfter), 'X-RateLimit-Limit': '120', 'X-RateLimit-Remaining': String(lim.remaining) });
-      const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
+      const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
       if (sensitivePaths.some((p) => path.startsWith(p))) {
         const slim = sensitiveLimiter(clientIp);
         if (slim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(slim.retryAfter), 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': String(slim.remaining) });
@@ -1643,6 +1682,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         billing_configured: paymentsEnabled ? Boolean(cfg.telegramBotToken) : false,
         pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
         pro_plans: buildProPlans(cfg),
+        nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
+        crypto_plans: buildCryptoPlans(cfg),
+        subscription_grace_until:
+          sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
+            ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
+            : null,
       });
     }
     if (method === 'POST' && routePath === '/api/auth/telegram') {
@@ -1671,6 +1716,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           subscription_plan: sub?.plan || null,
           pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
           pro_plans: buildProPlans(cfg),
+          nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
+          crypto_plans: buildCryptoPlans(cfg),
+          subscription_grace_until:
+            sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
+              ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
+              : null,
         },
       });
     }
@@ -1807,6 +1858,72 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       }
       await flushState(ctx);
       return jsonRes({ ok: true });
+    }
+
+    // --- Paiement crypto NOWPayments (parité Express) ---
+    if (method === 'POST' && routePath === '/api/billing/crypto/checkout') {
+      if (!cfg.nowPaymentsEnabled) return errRes(410, 'Le paiement crypto est actuellement désactivé.');
+      if (!cfg.nowPaymentsApiKey || !cfg.nowPaymentsIpnSecret) return errRes(503, 'Paiement crypto non configuré sur ce serveur.');
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session avant de souscrire.');
+      const requestedPlan = body?.plan;
+      const plan = !requestedPlan ? cryptoPlanById(cfg, 'monthly') : cryptoPlanById(cfg, requestedPlan);
+      if (!plan) return errRes(400, 'Formule d’abonnement inconnue.');
+      try {
+        const invoice = await createNowPaymentsInvoice({
+          cfg,
+          fetchImpl: doFetch,
+          plan,
+          telegramUserId: auth.telegramUserId,
+          nonce: crypto.randomUUID(),
+          ipnCallbackUrl: `${cfg.publicBaseUrl}/api/billing/nowpayments-ipn`,
+          successUrl: `${cfg.publicBaseUrl}/?paiement=crypto-succes`,
+          cancelUrl: `${cfg.publicBaseUrl}/?paiement=crypto-annule`,
+        });
+        return jsonRes({
+          ok: true,
+          invoice_url: invoice.invoiceUrl,
+          invoice_id: invoice.invoiceId,
+          plan: plan.id,
+          days: plan.days,
+          price_usd: plan.priceUsd,
+          price_currency: 'usd',
+          sandbox: invoice.sandbox,
+        });
+      } catch {
+        return errRes(502, 'Service de paiement crypto temporairement indisponible.');
+      }
+    }
+    if (method === 'POST' && routePath === '/api/billing/nowpayments-ipn') {
+      if (!cfg.nowPaymentsEnabled || !cfg.nowPaymentsIpnSecret) return errRes(503, 'NOWPayments non configuré sur ce serveur.');
+      const payload = body || {};
+      const signature = request.headers.get('x-nowpayments-sig') || '';
+      if (!verifyIpnSignature(payload, signature, cfg.nowPaymentsIpnSecret)) return errRes(401, 'Signature IPN invalide.');
+      const decision = evaluateIpnPayload(payload, cfg);
+      if (decision.action !== 'credit') return jsonRes({ ok: true, ignored: true, reason: decision.reason });
+      const { telegramUserId, plan, paymentId, chargeId } = decision;
+      const existing = settings.getSubscription(telegramUserId);
+      // Anti-rejeu par payment_id (parité Express).
+      const ledgerKey = `processed_crypto_payments:${telegramUserId}`;
+      let processed = [];
+      try { processed = JSON.parse(settings.getSetting(ledgerKey) || '[]'); } catch { processed = []; }
+      if (!Array.isArray(processed)) processed = [];
+      let credited = false;
+      if (!processed.includes(paymentId) && existing?.charge_id !== chargeId) {
+        settings.upsertSubscription({
+          telegramUserId: String(telegramUserId),
+          status: 'active',
+          plan: plan.id,
+          expiresAt: nextExpiryAfterCredit(existing, plan),
+          chargeId,
+        });
+        const seeded = String(existing?.charge_id || '').startsWith('np:') ? existing.charge_id.slice(3) : null;
+        settings.setSetting(ledgerKey, JSON.stringify([...processed, ...(seeded && !processed.includes(seeded) ? [seeded] : []), paymentId]));
+        credited = true;
+      } else if (existing?.charge_id === chargeId && !processed.includes(paymentId)) {
+        settings.setSetting(ledgerKey, JSON.stringify([...processed, paymentId]));
+      }
+      await flushState(ctx);
+      return jsonRes({ ok: true, credited });
     }
 
     // --- Alertes ---

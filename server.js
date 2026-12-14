@@ -47,6 +47,16 @@ import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 import { TelegramAlerts, aggregateAlertStats } from './src/telegramAlerts.js';
 import { bumpUsageSetting } from './src/usageCounters.js';
 import { evaluateCollectionHealth, revertUndeliveredAlert } from './src/collectionHealth.js';
+import {
+  PRO_GRACE_MS,
+  buildCryptoPlans,
+  cryptoPlanById,
+  createNowPaymentsInvoice,
+  evaluateIpnPayload,
+  nextExpiryAfterCredit,
+  verifyIpnSignature,
+} from './src/nowpayments.js';
+import { sendDueExpiryReminders } from './src/expiryReminders.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = path.join(__dirname, 'site');
@@ -329,9 +339,25 @@ export function createApp(sourcesOrCfg = null) {
       console.error('[collecte] évaluation de santé impossible:', err?.message || err);
     }
     const alertes = await runAlertTick();
+    // Rappels d'échéance Pro (J-3/J-1/grâce) : seulement quand l'accès
+    // est réellement conditionné au paiement, sinon bruit sans objet.
+    let rappelsExpiration = null;
+    try {
+      if (cfg.paymentsEnabled) {
+        rappelsExpiration = await sendDueExpiryReminders({
+          subscriptions: calibration.listSubscriptions?.() || [],
+          getMarker: (key) => calibration.getSetting(key),
+          claimMarker: (key, value) => calibration.claimSettingOnce(key, value),
+          sendToUser: (uid, text) => alerts.sendMessageToUser(uid, text),
+        });
+      }
+    } catch (err) {
+      console.error('Rappels d’échéance impossibles:', err?.message || err);
+    }
     const stockage = await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
     return {
       alertes,
+      rappelsExpiration,
       lab,
       stockage,
     };
@@ -357,7 +383,7 @@ export function createApp(sourcesOrCfg = null) {
   // Le webhook Telegram est exclu : ce sont des updates poussés par Telegram,
   // pas des appels clients, et un 429 provoquerait des réessais inutiles.
   app.use(
-    ['/api/auth', '/api/billing/checkout', '/api/v2', '/api/observatoire', '/api/cron/sync'],
+    ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/v2', '/api/observatoire', '/api/cron/sync'],
     sensitiveLimiter
   );
 
@@ -480,6 +506,12 @@ export function createApp(sourcesOrCfg = null) {
       billing_configured: paymentsEnabled ? Boolean(cfg.telegramBotToken) : false,
       pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
       pro_plans: buildProPlans(cfg),
+      nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
+      crypto_plans: buildCryptoPlans(cfg),
+      subscription_grace_until:
+        sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
+          ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
+          : null,
     });
   });
 
@@ -519,6 +551,12 @@ export function createApp(sourcesOrCfg = null) {
         subscription_plan: sub?.plan || null,
         pro_price_stars: buildProPlans(cfg).find((p) => p.id === 'monthly').priceStars,
         pro_plans: buildProPlans(cfg),
+        nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
+        crypto_plans: buildCryptoPlans(cfg),
+        subscription_grace_until:
+          sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
+            ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
+            : null,
       },
     });
   });
@@ -785,6 +823,109 @@ export function createApp(sourcesOrCfg = null) {
 
     await flushState();
     return sendJson(req, res, 200, { ok: true });
+  });
+
+  /* ---- PAIEMENT CRYPTO NOWPAYMENTS ----
+   * Facture à la volée (page hébergée NOWPayments, crypto au choix de
+   * l'acheteur) puis IPN signé : seul `finished` crédite l'abonnement
+   * (anti-rejeu par payment_id, cumul comme Stars). L'interrupteur est
+   * séparé (NOWPAYMENTS_ENABLED) ; PAYMENTS_ENABLED reste le maître de
+   * l'accès. Sandbox : NOWPAYMENTS_SANDBOX=1 + clés sandbox. */
+  const flushBillingState = async () => {
+    if (!remoteStorage.enabled) return;
+    try {
+      await remoteStorage.flush(path.dirname(calibration.filePath), { continueOnError: true });
+    } catch (err) {
+      console.error('Flush Supabase après IPN crypto impossible:', err?.message || err);
+    }
+  };
+
+  app.post('/api/billing/crypto/checkout', async (req, res) => {
+    if (!cfg.nowPaymentsEnabled) {
+      return sendError(req, res, 410, 'Le paiement crypto est actuellement désactivé.');
+    }
+    if (!cfg.nowPaymentsApiKey || !cfg.nowPaymentsIpnSecret) {
+      return sendError(req, res, 503, 'Paiement crypto non configuré sur ce serveur.');
+    }
+    if (!req.auth?.authenticated || !req.auth.telegramUserId) {
+      return sendError(
+        req,
+        res,
+        401,
+        'Ouvrez Truevalue depuis Telegram et authentifiez votre session avant de souscrire.'
+      );
+    }
+    const requestedPlan = req.body?.plan;
+    const plan = !requestedPlan ? cryptoPlanById(cfg, 'monthly') : cryptoPlanById(cfg, requestedPlan);
+    if (!plan) {
+      return sendError(req, res, 400, 'Formule d’abonnement inconnue.');
+    }
+    try {
+      const invoice = await createNowPaymentsInvoice({
+        cfg,
+        plan,
+        telegramUserId: req.auth.telegramUserId,
+        nonce: crypto.randomUUID(),
+        ipnCallbackUrl: `${publicBaseUrl}/api/billing/nowpayments-ipn`,
+        successUrl: `${publicBaseUrl}/?paiement=crypto-succes`,
+        cancelUrl: `${publicBaseUrl}/?paiement=crypto-annule`,
+      });
+      return sendJson(req, res, 200, {
+        ok: true,
+        invoice_url: invoice.invoiceUrl,
+        invoice_id: invoice.invoiceId,
+        plan: plan.id,
+        days: plan.days,
+        price_usd: plan.priceUsd,
+        price_currency: 'usd',
+        sandbox: invoice.sandbox,
+      });
+    } catch (err) {
+      console.error('Checkout crypto impossible:', err?.message || err);
+      return sendError(req, res, 502, 'Service de paiement crypto temporairement indisponible.');
+    }
+  });
+
+  app.post('/api/billing/nowpayments-ipn', async (req, res) => {
+    if (!cfg.nowPaymentsEnabled || !cfg.nowPaymentsIpnSecret) {
+      return sendError(req, res, 503, 'NOWPayments non configuré sur ce serveur.');
+    }
+    const payload = req.body || {};
+    const signature = req.headers?.['x-nowpayments-sig'];
+    if (!verifyIpnSignature(payload, signature, cfg.nowPaymentsIpnSecret)) {
+      return sendError(req, res, 401, 'Signature IPN invalide.');
+    }
+    const decision = evaluateIpnPayload(payload, cfg);
+    if (decision.action !== 'credit') {
+      return sendJson(req, res, 200, { ok: true, ignored: true, reason: decision.reason });
+    }
+    const { telegramUserId, plan, paymentId, chargeId } = decision;
+    const existing = calibration.getSubscription(telegramUserId);
+    // Anti-rejeu par payment_id, conservés par utilisateur (parité Stars).
+    const ledgerKey = `processed_crypto_payments:${telegramUserId}`;
+    let processed = [];
+    try { processed = JSON.parse(calibration.getSetting(ledgerKey) || '[]'); } catch { processed = []; }
+    if (!Array.isArray(processed)) processed = [];
+    let credited = false;
+    if (!processed.includes(paymentId) && existing?.charge_id !== chargeId) {
+      calibration.upsertSubscription({
+        telegramUserId: String(telegramUserId),
+        status: 'active',
+        plan: plan.id,
+        expiresAt: nextExpiryAfterCredit(existing, plan),
+        chargeId,
+      });
+      const seeded = String(existing?.charge_id || '').startsWith('np:') ? existing.charge_id.slice(3) : null;
+      calibration.setSetting(
+        ledgerKey,
+        JSON.stringify([...processed, ...(seeded && !processed.includes(seeded) ? [seeded] : []), paymentId])
+      );
+      credited = true;
+    } else if (existing?.charge_id === chargeId && !processed.includes(paymentId)) {
+      calibration.setSetting(ledgerKey, JSON.stringify([...processed, paymentId]));
+    }
+    await flushBillingState();
+    return sendJson(req, res, 200, { ok: true, credited });
   });
 
   /* ---- ANCIENNES FONCTIONNALITÉS ÉCARTS (ABANDONNÉES) ----

@@ -54,6 +54,7 @@ Le serveur utilise **exclusivement la clé `service_role`**, côté serveur. RLS
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` — alertes et validation `initData`.
 - `TELEGRAM_ADMIN_CHAT_ID` — optionnel : chat privé de l’administrateur avec le bot pour les alertes de santé de collecte (blocage, panne ≥ 2 h, rétablissement ; une fois par épisode).
 - `CRON_SECRET` — secret partagé avec le Worker.
+- `NOWPAYMENTS_ENABLED`, `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`, `NOWPAYMENTS_SANDBOX` — paiement crypto (interrupteur séparé ; `PAYMENTS_ENABLED` reste le maître de l'accès). Tester en sandbox d'abord (`NOWPAYMENTS_SANDBOX=1`, clés du compte sandbox), garder « Do not process wrong-asset deposits » actif dans le dashboard au départ ; l'IPN n'active l'abonnement que sur statut `finished` (signature `x-nowpayments-sig` vérifiée). Prix USD : `NOWPAYMENTS_PRICE_WEEK_USD` / `_MONTH_USD` / `_YEAR_USD` (défauts 6,5 / 26 / 260).
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` — base de données.
 - Observatoire : `FLASHSCORE_ENABLED`, `FLASHSCORE_GEO`, `FLASHSCORE_DELAY_MS`, `LAB_BACKFILL_DAYS`, `LAB_BATCH_SIZE`.
 
