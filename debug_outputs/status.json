@@ -1,55 +1,31 @@
 {
-  "current_subject": "Textes mal traduits : restes de francais visibles en en/es/ru sur la plupart des ecrans",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Textes mal traduits)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section traduction complete en/es/ru)",
-  "status": "deployed-verified",
-  "approval": "Utilisateur : corrige entierement et verifier lang par lang (2026-12-13), puis commit/push/deploiement autorises. Code commit 9243e88 pousse sur origin/main ; Worker deploye et verifie en prod.",
-  "likely_cause_category": "Traduction progressive jamais achevee : les dictionnaires en/es/ru (~170 cles) ne couvrent pas les chaines ajoutees par les lots recents ; sans entree, le texte reste en francais.",
+  "current_subject": "Alertes en triple pour le meme match + matchs a venir suivis jamais alertes (couverture)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (sections Alertes en triple + Reponses de l'utilisateur, 2026-12-14)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section alertes en triple, lots 1-6 + mise en oeuvre)",
+  "status": "implemented-local-verified",
+  "approval": "Utilisateur : « tu as mon feu vert » pour les lots 1-4 et « oui » pour le lot 6 (2026-12-14). Verification du lot 5 demandee et faite par API Cloudflare en lecture seule : l'ancien worker truevalue-cron n'existe plus sur le compte. Commit/push/deploiement NON faits : demande explicite separee requise.",
+  "likely_cause_category": "Etat d'envoi non atomique entre invocations serverless concurrentes/ephemeres (marques sent en memoire jusqu'au flush final, ecritures store-meta.json entieres depuis des copies perimees, cron chaque minute) ; couverture limitee par la tranche du jour traite en mode jours et la fenetre de fraicheur de 6 h depuis firstCapturedAt.",
   "evidence": [
-    "Inventaire statique initial : ~296 segments FR absents des dictionnaires ; captures navigateurs en/es/ru : centaines de lignes mixtes (fragments traduits, restes francais).",
-    "Apres lots A-I : captures locales par langue (22 ecrans/langue) — en : seul reste 'FRANCAIS' (nom de langue) ; es/ru : seuls faux positifs (guillemets et accents legitimes).",
-    "Corruptions par reapplication de fragments courts corrigees ('volumenn', 'ineestable' : cles volume/stable retirees, remplacees par fragments contextualises).",
-    "190 tests verts dont test/i18n.test.js de non-regression (reste francais sur echantillon recent + decimales de locale)."
+    "Reponses utilisateur : 2 alertes a ~2 min, 3e >1 h plus tard, entre 21 h et 23 h ; les 2 autres matchs jamais ; 2 suivis dont un seul avec des matchs a venir.",
+    "Avant correctif (simulation fidele du Worker) : ticks concurrents = doublon, flush perdu repete = triplement, minuit Paris = reaerte, dates dupliquees = doublons intra-tick.",
+    "Apres correctif : 207/207 tests dont 7 nouveaux (bail concurrent, flush par envoi relu par instance neuve, minuit Paris, suivi sur match vu >6 h, doublons intra-tick, fusion anti-ecrasement, rotation dates futures) ; build/lint/verify:ui verts.",
+    "API Cloudflare (lecture seule) : workers presents = truevalue, ondes-bot, onde-podcasts ; truevalue-cron absent — pas de double tick legacy."
   ],
-  "proposed_fix": [
-    "Captures navigateur par ecran et par langue (en/es/ru) pour inventorier les restes reels.",
-    "Completude des dictionnaires en/es/ru (chaines + fragments + pluriels), correction des traductions fausses.",
-    "Rejeu des captures jusqu'a zero reste francais reel, inventaire statique en appui.",
-    "build/lint/test/verify:ui ; commit/push/deploy sur demande separee."
+  "implemented_fix": [
+    "Lot 1 : bail d'exclusion alert_tick_lease (120 s, flush a la pose, liberation en finally) dans TelegramAlerts._evaluateLab.",
+    "Lot 2 : flush durable apres chaque envoi reussi (MiniSettings.flush), _deliver sans retry interne sur le chemin tick, budget Worker 25 -> 10 tentatives/tick ; fusion anti-ecrasement de l'etat d'alertes avant chaque flush Worker (mergeAlertsStateBeforeFlush).",
+    "Lot 3 : bucket sent par jour du match (une fixture = une alerte, plus de reaerte apres minuit Paris).",
+    "Lot 4 : deduplication intra-tick des candidates (fixture + jour UTC de l'instant + equipes).",
+    "Lot 6 : fenetre de fraicheur 6 h reservee au mode general (les perimetres suivis recoivent les matchs a venir deja en base) ; le tick Worker charge les fichiers-jours aujourd'hui -> +7 jours ; la rotation de collecte visite demain/+2/+3 jours une fois aujourd'hui termine."
   ],
   "not_done": [
-    "Meta description HTML (SEO, head) : reste en francais, non visible dans l'app",
-    "Verification de bout en bout par un utilisateur reel dans sa langue dans la Mini App Telegram"
+    "Commit, push et deploiement : en attente de la demande explicite de l'utilisateur (les correctifs CSS precedents sont dans le meme arbre non commite).",
+    "Validation en prod reelle : les alertes futures de l'utilisateur confirmeront reception unique par match ; premier tick apres deploiement peut envoyer jusqu'au plafond quotidien par abonne les matchs a venir deja en base dans ses suivis (effet voulu du lot 6).",
+    "Residu assume : deux ticks demarrant dans la meme seconde sur le meme instantane peuvent encore doubler (fenetre du bail avant son flush) ; elimine seulement par un verrou atomique distant (hors perimetre approuve)."
   ],
   "previous_fix": {
-    "subject": "Audit systeme d'alerte Telegram : suivis marginaux muets, perimetre ecrase au boot, toggle destructeur, messages 1X2, heures calmes perdantes",
-    "status": "deployed-verified",
-    "deployment": {
-      "code_commit": "933dd41",
-      "origin": "origin/main",
-      "worker_version": "a1e2a440-febb-48be-ba63-48a011a24637",
-      "date": "2026-12-13",
-      "url": "https://truevalue.ratdepromo80.workers.dev",
-      "proof": "health 200 ; /api/v2/alertes anonyme 401 (attendu) ; navigateur prod 390px : accueil, page marge dediee depuis cfg3, page Alertes anonyme rendue, aucune erreur JS. Les envois Telegram reels ne sont pas verifies ici (aucun message envoye aux abonnes pendant le controle)."
-    }
-  },
-  "implemented_fix": [
-    "Dictionnaires en/es/ru completes (~1190 lignes ajoutees) : chaines completes, fragments dynamiques, pluriels, glossaire entier, dialogue Suivre, Alertes, Profil, admin, toasts, ticker.",
-    "translateText exporte et utilise pour les toasts dynamiques ; followTitle via t() ; decimales des marches de buts selon la locale (fmt1).",
-    "Libelles d'accessibilite (aria-label/placeholder) branches sur t() et traduits.",
-    "Mention 'certains textes restent en francais' retiree des reglages."
-  ],
-  "verification": {
-    "captures_par_langue": "Script local (serveur en memoire, 36 observations) : 22 ecrans x fr/en/es/ru, comparaison lignes identiques au FR et lignes suspectes : en=1 suspecte (FRANCAIS), es/ru = faux positifs guillemets uniquement.",
-    "tests": "190/190 dont test/i18n.test.js",
-    "build_lint_verify": "build OK, lint OK, verify:ui OK (fr)"
-  },
-  "deployment": {
-    "code_commit": "9243e88",
-    "origin": "origin/main",
-    "worker_version": "9b216c0a-27ba-4ad6-ae76-154ed514e66a",
-    "date": "2026-12-13",
-    "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "health 200 ; navigateur prod par langue (en/es/ru) : Explorer Marche x Ligue et fiche croisee sans reste francais detecte, aucune erreur JS."
+    "subject": "Textes superposes sur certaines pages : colonne ROI 'Meilleur marche' ecrasant le libelle sur mobile",
+    "status": "implemented-local-verified",
+    "note": "Lots 1 a 4 appliques dans site/style.css (+ mini regenere), build/lint/200 tests/verify:ui verts, sonde navigateur propre a 390/320 et fr/en/es/ru. Commit/push/deploiement en attente d'une demande explicite separee."
   }
 }

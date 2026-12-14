@@ -6,7 +6,8 @@
 //   - abonnements et règles par abonné, validés et bornés côté serveur ;
 //   - envoi des nouveautés Observatoire par tick, filtrées par les suivis
 //     synchronisés depuis la Mini App ;
-//   - anti-spam : une fois par (abonné, fixture, jour), plafond quotidien,
+//   - anti-spam : une fois par (abonné, fixture) — bucket du jour du
+//     match — plafond quotidien,
 //     heures calmes par fuseau, budget de tentatives par tick ;
 //   - persistance dans le CalibrationStore (clé telegram_alerts_state),
 //     flush par l'appelant (worker/server) avant retour HTTP.
@@ -235,9 +236,13 @@ export class TelegramAlerts {
    * entre-temps par le webhook : on relit l'état frais et on y fusionne
    * sent/daily + les désactivations forcées (403), jamais les subs.
    */
-  _persistTick(state, nowMs, day, deactivated = new Set()) {
+  _persistTick(state, nowMs, deactivated = new Set()) {
     const fresh = this._prune(this._state(), nowMs);
-    fresh.sent[day] = { ...(fresh.sent[day] || {}), ...(state.sent[day] || {}) };
+    // Buckets `sent` indexés par jour DU MATCH (pas jour d'envoi) :
+    // fusion union de tous les buckets touchés par ce tick.
+    for (const [bucket, marks] of Object.entries(state.sent || {})) {
+      fresh.sent[bucket] = { ...(fresh.sent[bucket] || {}), ...marks };
+    }
     for (const [key, count] of Object.entries(state.daily)) {
       fresh.daily[key] = Math.max(fresh.daily[key] || 0, count);
     }
@@ -431,17 +436,26 @@ export class TelegramAlerts {
     return this._exclusive(() => this._evaluateLab(args));
   }
 
-  _labBaseEligible(obs, nowMs) {
+  _labBaseEligible(obs, nowMs, { fresh = true } = {}) {
     // La complétude de signature n'est plus un pré-filtre du tick : elle
     // ne gate que le mode général (voir _labMatchedFollow). Un suivi de
     // ligue/marché/zone doit aussi recevoir les signatures partielles.
+    // La fenêtre de fraîcheur (< 6 h depuis firstCapturedAt) ne gate que
+    // le mode général ; un périmètre suivi reçoit aussi les matchs à
+    // venir vus plus tôt, tant qu'ils ne sont pas joués (lot couverture).
     if (!obs) return false;
     const day = String(obs.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < dateKey(nowMs)) return false;
     if (Number.isFinite(obs.results?.homeScore)) return false;
     const firstSeen = Date.parse(obs.firstCapturedAt || '');
     if (!Number.isFinite(firstSeen)) return false;
-    return nowMs - firstSeen <= FRESH_WINDOW_MS && firstSeen <= nowMs + 300_000;
+    if (firstSeen > nowMs + 300_000) return false;
+    return !fresh || nowMs - firstSeen <= FRESH_WINDOW_MS;
+  }
+
+  _labFresh(obs, nowMs) {
+    const firstSeen = Date.parse(obs?.firstCapturedAt || '');
+    return Number.isFinite(firstSeen) && nowMs - firstSeen <= FRESH_WINDOW_MS;
   }
 
   // Éligibilité historique (seuil d'intensité inclus) : conservée pour
@@ -453,9 +467,10 @@ export class TelegramAlerts {
 
   // Retourne le suivi qui matche (pour construire le message dans son
   // contexte, ex. marché suivi), un objet vide en mode général, ou null.
-  _labMatchedFollow(rules, obs) {
+  _labMatchedFollow(rules, obs, fresh = true) {
     if (!rules.onlyFollowedObservatoire) {
-      return obs.signature?.complet === true && ['forte', 'extreme'].includes(obs.intensity) ? {} : null;
+      // Mode général : nouveautés récentes uniquement (fenêtre 6 h).
+      return fresh && obs.signature?.complet === true && ['forte', 'extreme'].includes(obs.intensity) ? {} : null;
     }
     const level = INTENSITY_LEVEL[obs.intensity] ?? 0;
     return (rules.followedObservatoire || []).find((f) => {
@@ -471,8 +486,8 @@ export class TelegramAlerts {
     }) || null;
   }
 
-  _labFollowsMatch(rules, obs) {
-    return this._labMatchedFollow(rules, obs) !== null;
+  _labFollowsMatch(rules, obs, fresh = true) {
+    return this._labMatchedFollow(rules, obs, fresh) !== null;
   }
 
   _labText(sub, obs, matched) {
@@ -503,15 +518,60 @@ export class TelegramAlerts {
     );
   }
 
-  async _evaluateLab({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
+  // Bail d'exclusion inter-isolats : deux invocations du cron (même
+  // sur des isolats différents, dont la copie `sent` est identique)
+  // ne doivent pas envoyer la même nouveauté. Le premier tick pose un
+  // bail horodaté (120 s) et le flushe immédiatement ; un tick qui le
+  // trouve frais saute son tour (les candidates resteront éligibles
+  // au tick suivant). Le bail est libéré en fin de tick ; s'il meurt
+  // en cours de route, il expire seul. Sur Express (un seul process),
+  // `_exclusive` suffit déjà — le bail y est sans effet visible car
+  // libéré à chaque fin de tick.
+  async _evaluateLab(args = {}) {
+    const { nowMs = Date.now() } = args;
+    const calibration = this.calibration;
+    const leaseKey = 'alert_tick_lease';
+    const leaseId = `${nowMs}:${Math.random().toString(36).slice(2, 10)}`;
+    const flushNow = async () => {
+      if (typeof calibration?.flush === 'function') {
+        try { await calibration.flush(); } catch { /* le flush de fin de tick réessaiera */ }
+      }
+    };
+    let leaseHeld = false;
+    try {
+      const raw = calibration?.getSetting?.(leaseKey);
+      const current = raw ? JSON.parse(String(raw)) : null;
+      if (current && Number(current.until) > nowMs && current.id !== leaseId) {
+        return { envoyees: 0, raison: 'tick concurrent (bail)', deferred: 0 };
+      }
+      calibration?.setSetting?.(leaseKey, JSON.stringify({ id: leaseId, until: nowMs + 120_000 }));
+      leaseHeld = true;
+      await flushNow();
+    } catch {
+      leaseHeld = false; // magasin illisible : on évalue sans bail plutôt que rien envoyer
+    }
+    try {
+      return await this._evaluateLabInner(args);
+    } finally {
+      if (leaseHeld) {
+        try {
+          calibration?.setSetting?.(leaseKey, JSON.stringify({ id: leaseId, until: 0 }));
+          await flushNow();
+        } catch { /* expiration naturelle dans 120 s */ }
+      }
+    }
+  }
+
+  async _evaluateLabInner({ observations = [], nowMs = Date.now(), maxAttempts = Infinity } = {}) {
     // Budget de tentatives d'envoi pour ce tick (défaut : illimité). Le
     // Worker borne ce budget pour garder de la marge sous la limite de
     // subrequests par invocation ; le solde est repris au tick suivant,
     // l'état envoyé étant persisté après chaque envoi réussi.
     const cap = Number.isFinite(maxAttempts) ? Math.max(0, Math.trunc(maxAttempts)) : Infinity;
     const state = this._prune(this._state(), nowMs);
-    const day = this._dayKey(nowMs);
-    const sent = state.sent[day] || {};
+    const day = this._dayKey(nowMs); // jour d'envoi (plafond quotidien uniquement)
+    // `sent` est indexé par jour DU MATCH : une fixture déjà alertée ne
+    // repart pas le lendemain si la fraîcheur chevauche minuit.
     const active = Object.entries(state.subs)
       .filter(([, s]) => s?.actif)
       .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
@@ -521,10 +581,18 @@ export class TelegramAlerts {
     let envoyees = 0;
     let attempts = 0;
     const deactivated = new Set();
-    const persist = () => {
-      state.sent[day] = sent;
-      this._persistTick(state, nowMs, day, deactivated);
+    const persist = () => { this._persistTick(state, nowMs, deactivated); };
+    // Worker : rend les marques durables immédiatement (flush des
+    // fichiers dirty). Sans cela, une invocation tuée avant le flush
+    // final perd les marques et le tick suivant renvoie les mêmes
+    // nouveautés. Express persiste déjà de façon synchrone : pas de
+    // méthode flush, ce repli ne fait rien.
+    const flushNow = async () => {
+      if (typeof this.calibration?.flush === 'function') {
+        try { await this.calibration.flush(); } catch { /* réessay au flush final */ }
+      }
     };
+    const sentMark = (bucket) => (state.sent[bucket] || (state.sent[bucket] = {}));
     const retrySoon = (userId) => (state.retryAfter[userId] || 0) > nowMs;
     const recordFailure = (sub, res) => {
       if (this._isBlockedChat(res)) {
@@ -535,13 +603,14 @@ export class TelegramAlerts {
         state.retryAfter[sub.telegram_user_id] = nowMs + 5 * 60_000;
       }
     };
-    const recordSuccess = (sub, key, dailyKey, count, fixtureId) => {
-      sent[key] = true;
+    const recordSuccess = async (sub, key, bucket, dailyKey, count, fixtureId) => {
+      sentMark(bucket)[key] = true;
       state.daily[dailyKey] = count + 1;
       state.lastSent[sub.telegram_user_id] = { at: new Date(nowMs).toISOString(), fixtureId: fixtureId ?? null };
       delete state.retryAfter[sub.telegram_user_id];
       envoyees += 1;
       persist();
+      await flushNow();
     };
 
     // 1) Différés des heures calmes : rattrapés au premier tick hors
@@ -556,7 +625,8 @@ export class TelegramAlerts {
       const entries = [...state.deferred[userId]];
       for (const entry of entries) {
         if (attempts >= cap) break;
-        if (sent[entry.key]) {
+        const entryBucket = entry.bucket || String(entry.key).split('::').pop() || day;
+        if ((state.sent[entryBucket] || {})[entry.key]) {
           state.deferred[userId] = state.deferred[userId].filter((e) => e.key !== entry.key);
           continue;
         }
@@ -564,37 +634,51 @@ export class TelegramAlerts {
         const count = state.daily[dailyKey] || 0;
         if (count >= rules.dailyCap) break;
         attempts += 1;
-        const res = await this._deliver(sub.chat_id, entry.text);
+        const res = await this._deliver(sub.chat_id, entry.text, { retries: false });
         if (!res.ok) { recordFailure(sub, res); break; }
         state.deferred[userId] = state.deferred[userId].filter((e) => e.key !== entry.key);
-        recordSuccess(sub, entry.key, dailyKey, count, entry.fixtureId ?? null);
+        await recordSuccess(sub, entry.key, entryBucket, dailyKey, count, entry.fixtureId ?? null);
       }
       // liste vide conservée dans l'état local : la persistance la traduit en suppression
       if (attempts >= cap) break;
     }
 
-    // 2) Nouveautés du tick.
-    const candidates = (observations || [])
-      .filter((o) => this._labBaseEligible(o, nowMs))
-      .sort((a, b) => String(a.firstCapturedAt).localeCompare(String(b.firstCapturedAt)))
-      .slice(-MAX_CANDIDATES);
+    // 2) Nouveautés du tick. L'éligibilité de base ne filtre plus la
+    // fraîcheur (le mode général l'exige dans _labMatchedFollow, les
+    // périmètres suivis non) ; déduplication intra-tick par identité
+    // normalisée (fixture + jour UTC de l'instant + équipes) pour
+    // absorber les enregistrements dupliqués d'un même match.
+    const eligible = (observations || []).filter((o) => this._labBaseEligible(o, nowMs, { fresh: false }));
+    eligible.sort((a, b) => String(a.firstCapturedAt).localeCompare(String(b.firstCapturedAt)));
+    const seenObs = new Set();
+    const candidates = [];
+    for (const o of eligible) {
+      const instant = Date.parse(o.date || '');
+      const identity = `${o.fixtureId}|${Number.isFinite(instant) ? new Date(instant).toISOString().slice(0, 10) : String(o.date || '').slice(0, 10)}|${String(o.home || '').trim().toLowerCase()}|${String(o.away || '').trim().toLowerCase()}`;
+      if (seenObs.has(identity)) continue;
+      seenObs.add(identity);
+      candidates.push(o);
+    }
+    const freshByObs = new Map(candidates.map((o) => [o, this._labFresh(o, nowMs)]));
+    const bounded = candidates.slice(-MAX_CANDIDATES);
 
-    for (const obs of candidates) {
+    for (const obs of bounded) {
       if (attempts >= cap) break;
-      const signalKey = `observatoire::${obs.fixtureId}::${String(obs.date || '').slice(0, 10)}`;
+      const bucket = String(obs.date || '').slice(0, 10);
+      const signalKey = `observatoire::${obs.fixtureId}::${bucket}`;
       for (const sub of active) {
         if (attempts >= cap && !this.isQuiet(this.rulesFor(sub), nowMs)) break;
         const rules = this.rulesFor(sub);
         if (rules.observatoire === false) continue;
-        const matched = this._labMatchedFollow(rules, obs);
+        const matched = this._labMatchedFollow(rules, obs, freshByObs.get(obs));
         if (!matched) continue;
         const key = `${sub.telegram_user_id}|${signalKey}`;
-        if (sent[key]) continue;
+        if ((state.sent[bucket] || {})[key]) continue;
         if (retrySoon(sub.telegram_user_id)) continue;
         const text = this._labText(sub, obs, matched);
         if (this.isQuiet(rules, nowMs)) {
           const list = state.deferred[sub.telegram_user_id] || (state.deferred[sub.telegram_user_id] = []);
-          if (!list.some((e) => e.key === key)) list.push({ key, text, ts: nowMs, fixtureId: obs.fixtureId ?? null });
+          if (!list.some((e) => e.key === key)) list.push({ key, bucket, text, ts: nowMs, fixtureId: obs.fixtureId ?? null });
           continue;
         }
         const dailyKey = `${sub.telegram_user_id}|${day}`;
@@ -602,9 +686,9 @@ export class TelegramAlerts {
         if (count >= rules.dailyCap) continue;
         if (attempts >= cap) break;
         attempts += 1;
-        const res = await this._deliver(sub.chat_id, text);
+        const res = await this._deliver(sub.chat_id, text, { retries: false });
         if (!res.ok) { recordFailure(sub, res); continue; }
-        recordSuccess(sub, key, dailyKey, count, obs.fixtureId ?? null);
+        await recordSuccess(sub, key, bucket, dailyKey, count, obs.fixtureId ?? null);
       }
     }
     persist();
@@ -614,7 +698,7 @@ export class TelegramAlerts {
 
   // ---- Envoi bas niveau ----
 
-  async _deliver(chatId, text) {
+  async _deliver(chatId, text, opts = {}) {
     if (this.sendMessage) {
       try {
         await this.sendMessage({ chat_id: chatId, text, parse_mode: 'HTML' });
@@ -626,7 +710,12 @@ export class TelegramAlerts {
     }
     const token = this.cfg.telegramBotToken;
     if (!token || !chatId) return { ok: false, status: 0 };
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    // Le tick d'alertes passe retries:false : chaque tentative doit
+    // coûter exactement 1 subrequest (budget de l'invocation Worker).
+    // Un échec est repris au tick suivant via retryAfter, sans doublon
+    // possible puisque `sent` n'est marqué que sur succès avéré.
+    const maxFetch = opts.retries === false ? 1 : 2;
+    for (let attempt = 0; attempt < maxFetch; attempt += 1) {
       try {
         const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',

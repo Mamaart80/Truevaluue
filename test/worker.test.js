@@ -734,3 +734,49 @@ test('concurrence : meme jour charge une seule fois pour des matches simultanes'
   const todayCalls = seen.filter((days) => days.includes(dayStr(0)));
   assert.equal(todayCalls.length, 1);
 });
+
+test('collect tick : dates futures en rotation quand aujourd’hui est terminé (couverture alertes)', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const client = fakeClient();
+  // Passé de la fenêtre entièrement collecté, aucun lot en cours aujourd’hui :
+  // le tick interne 9 (branche cotes) choisit la rotation +1 jour ([1,2,3][9 % 3]).
+  const labStore = { observations: [], meta: { workerTick: 8, collectedDays: [dayStr(-1), dayStr(-2), dayStr(-3)] } };
+  const tick = await runCollectTick({ client, store, labStore, labOptions, windowDays: 3 });
+  assert.equal(tick.kind, 'odds');
+  assert.equal(client.calls.collectDaily.at(-1).date, dayStr(1));
+});
+
+test('fusion état d’alertes avant flush : union des marques, abonnements du distant', () => {
+  const { app } = makeApp();
+  const { mergeAlertStates } = app._internals;
+  const remote = {
+    subs: { u1: { actif: true }, u2: { actif: true } },
+    sent: { '2026-12-20': { 'u1|observatoire::1::2026-12-20': true } },
+    daily: { 'u1|2026-12-14': 3 },
+    deferred: { u1: [{ key: 'u1|observatoire::2::2026-12-20', text: 'x', ts: 1 }] },
+    retryAfter: { u2: 5000 },
+    lastSent: { u1: { at: '2026-12-14T10:00:00Z', fixtureId: 1 } },
+    updates: [1, 2],
+  };
+  const local = {
+    subs: { u1: { actif: true }, u3: { actif: true } }, // u3 supposé supprimé côté distant : ne doit pas revenir
+    sent: { '2026-12-20': { 'u1|observatoire::9::2026-12-20': true }, '2026-12-21': { 'u1|observatoire::3::2026-12-21': true } },
+    daily: { 'u1|2026-12-14': 5 },
+    deferred: { u3: [{ key: 'u3|observatoire::4::2026-12-20', text: 'y', ts: 2 }] },
+    retryAfter: { u1: 9000 },
+    lastSent: { u1: { at: '2026-12-14T09:00:00Z', fixtureId: 9 } },
+    updates: [2, 3],
+  };
+  const merged = mergeAlertStates(local, remote);
+  assert.deepEqual(Object.keys(merged.subs).sort(), ['u1', 'u2'], 'abonnements = distant (pas de résurrection)');
+  assert.ok(merged.sent['2026-12-20']['u1|observatoire::1::2026-12-20'], 'marque distante conservée');
+  assert.ok(merged.sent['2026-12-20']['u1|observatoire::9::2026-12-20'], 'marque locale conservée');
+  assert.ok(merged.sent['2026-12-21']['u1|observatoire::3::2026-12-21']);
+  assert.equal(merged.daily['u1|2026-12-14'], 5, 'daily = max');
+  assert.equal(merged.deferred.u3, undefined, 'différés d’un abonné supprimé écartés');
+  assert.equal(merged.deferred.u1.length, 1);
+  assert.equal(merged.lastSent.u1.fixtureId, 1, 'lastSent le plus récent gagne');
+  assert.deepEqual(merged.updates, [1, 2, 3]);
+});

@@ -628,3 +628,107 @@ test('webhook durci : édition ignorée, groupe ignoré, doublon dédupliqué, m
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('lot 3 : bucket jour du match — pas de ré-alerte après minuit Paris', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('nuit', 'chat-nuit');
+    const obs = labObs({ fixtureId: 77, date: '2026-11-26', firstCapturedAt: '2026-11-25T21:30:00Z', capturedAt: '2026-11-25T21:30:00Z' });
+    const t1 = await a.evaluateLabAndSend({ observations: [obs], nowMs: Date.parse('2026-11-25T22:30:00Z') }); // 23h30 Paris
+    const t2 = await a.evaluateLabAndSend({ observations: [obs], nowMs: Date.parse('2026-11-25T23:30:00Z') }); // 00h30 Paris le 26
+    assert.equal(t1.envoyees, 1);
+    assert.equal(t2.envoyees, 0, 'même fixture, nouveau jour d’envoi : pas de doublon');
+    assert.equal(sent.length, 1);
+    const state = JSON.parse(calibration.getSetting('telegram_alerts_state'));
+    assert.ok(state.sent['2026-11-26'], 'marque rangée sous le jour du match');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lot 6 : un suivi reçoit un match à venir vu il y a plus de 6 h ; le mode général non', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('suivi', 'chat-suivi');
+    a.subscribe('general', 'chat-general');
+    a.updateRules('suivi', { onlyFollowedObservatoire: true, followedObservatoire: [{ lg: 'Ligue A', min: 'all' }] });
+    const obs = labObs({ fixtureId: 78, firstCapturedAt: '2026-11-25T01:00:00Z', capturedAt: '2026-11-25T01:00:00Z' }); // vu 11 h avant NOW
+    const r = await a.evaluateLabAndSend({ observations: [obs], nowMs: NOW });
+    assert.equal(r.envoyees, 1);
+    assert.equal(sent[0].chat_id, 'chat-suivi');
+    assert.equal(a._labEligible(obs, NOW), false, 'helper historique inchangé (fenêtre 6 h)');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lot 4 : doublons intra-tick (même instant, formats de date différents) → 1 envoi', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    const base = labObs({ fixtureId: 79, date: '2026-11-26T00:30:00.000Z' });
+    const dup = labObs({ fixtureId: 79, date: '2026-11-25T19:30:00-05:00' }); // même instant, autre jour affiché
+    const r = await a.evaluateLabAndSend({ observations: [base, dup], nowMs: NOW });
+    assert.equal(r.envoyees, 1);
+    assert.equal(sent.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lot 2 : flush après chaque envoi — une instance neuve ne renvoie pas', async () => {
+  const persisted = { map: new Map() };
+  const mkCal = () => {
+    const local = new Map(persisted.map);
+    const state = { flushes: 0 };
+    return {
+      _state: state,
+      getSetting: (k) => (local.has(k) ? local.get(k) : null),
+      setSetting: (k, v) => { local.set(String(k), String(v)); return true; },
+      flush: async () => { state.flushes += 1; persisted.map = new Map(local); return { saved: [] }; },
+    };
+  };
+  const sent = [];
+  const calA = mkCal();
+  const a = new TelegramAlerts({ cfg: {}, calibration: calA, sendMessage: async (m) => sent.push(m) });
+  a.subscribe('u1', 'chat1');
+  await calA.flush(); // persiste l’abonnement (comme le flush de fin de requête du Worker)
+  const r = await a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 80 })], nowMs: NOW });
+  assert.equal(r.envoyees, 1);
+  assert.ok(calA._state.flushes >= 3, 'flushs intermédiaires (bail, envoi, libération)');
+  const calB = mkCal(); // « crash » : on repart du seul état persisté
+  const b = new TelegramAlerts({ cfg: {}, calibration: calB, sendMessage: async (m) => sent.push(m) });
+  const r2 = await b.evaluateLabAndSend({ observations: [labObs({ fixtureId: 80 })], nowMs: NOW + 60_000 });
+  assert.equal(r2.envoyees, 0);
+  assert.equal(sent.length, 1);
+});
+
+test('lot 1 : bail — un second tick concurrent sur le même magasin ne renvoie rien', async () => {
+  const mem = new Map();
+  const calibration = {
+    getSetting: (k) => (mem.has(k) ? mem.get(k) : null),
+    setSetting: (k, v) => { mem.set(String(k), String(v)); return true; },
+    flush: async () => {},
+  };
+  const sent = [];
+  let releaseSend;
+  const gate = new Promise((resolve) => { releaseSend = resolve; });
+  const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => { sent.push(m); await gate; } });
+  const b = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+  a.subscribe('u1', 'chat1');
+  const pA = a.evaluateLabAndSend({ observations: [labObs({ fixtureId: 81 })], nowMs: NOW });
+  await new Promise((resolve) => setTimeout(resolve, 20)); // A a posé le bail et est en cours d’envoi
+  const rB = await b.evaluateLabAndSend({ observations: [labObs({ fixtureId: 81 })], nowMs: NOW });
+  assert.equal(rB.envoyees, 0);
+  assert.match(String(rB.raison || ''), /bail/);
+  releaseSend();
+  const rA = await pA;
+  assert.equal(rA.envoyees, 1);
+  assert.equal(sent.length, 1);
+});

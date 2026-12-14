@@ -306,3 +306,329 @@ Compléter les trois dictionnaires (en/es/ru) pour toutes les chaînes
 visibles inventoriées, corriger les 5 clés manquantes es/ru, puis
 vérifier écran par écran en navigateur dans chaque langue jusqu'à zéro
 reste français réel (hors noms propres, codes, ligues/équipes).
+
+---
+
+# Textes superposés sur certaines pages (2026-12-14, safe-debug)
+
+Symptôme (utilisateur) : « j'ai repéré plusieurs bugs dans la prod ;
+premièrement, sur certaines pages il y a des textes qui se superposent ».
+Aucune capture jointe. Méthode : sonde navigateur Playwright sur la prod
+anonyme (écran Pro, voir plus bas) puis sur l'app locale complète
+(paiements désactivés = app débloquée, données de test à noms longs),
+détection des chevauchements au niveau des lignes de texte réelles
+(`Range.getClientRects`), mesures de colonnes et captures relues à
+l'œil. Scripts jetables : `/tmp/opencode/overlap-probe.mjs`,
+`/tmp/opencode/overlap-probe-local.mjs`, `/tmp/opencode/inspect-*.mjs` ;
+captures dans `/tmp/opencode/overlap-local/` et
+`/tmp/opencode/overlap-inspect/`. Aucun code modifié.
+
+Note d'accès : la prod anonyme affiche l'écran « Accès réservé aux
+abonnés » (`proLockScreenHtml`, `views.js:425` — verrouillage du lot
+Pro) ; la reproduction ci-dessous concerne l'app abonnée, reproduite
+en local dans les mêmes conditions de mise en page.
+
+## Bug A (principal, reproduit et photographié) — la colonne « meilleur marché » écrase la colonne libellé sur mobile
+
+Sur les lignes configuration des pages Zone, Ligue, onglet Ligues d'une
+fiche configuration et sections liées des croisements, le texte ROI de
+droite (« Meilleur marché : Mi-temps +100,0 % (18 paris cotés, max de
+6) ») passe **en travers** du libellé gras de gauche. Capture zone
+(`/tmp/opencode/overlap-inspect/fr-zone-row.png`) : la ligne fantôme
+« Meilleur marché : Mi-temps +100,0 % (18 pari… » se superpose
+littéralement à « 2,5 · MOINS DE 3,5 ». Même superposition photographiée
+en en, es et ru (`*-zone-row.png`), sur la page Ligue
+(`390-fr-ligue.png`) et sur l'onglet Ligues d'une fiche configuration
+(`fr-config-ligues-row.png` : « Meilleur marché : … » traverse
+« dans la configuration »).
+
+Mesures (viewport 390, ligne Zone, page pleine largeur utile 358 px) :
+
+- `.grow` (libellé) : largeur **0 px** (`clientWidth=0`,
+  `scrollWidth=143`) — le libellé déborde de sa colonne ;
+- `.mrow-metric` (droite) : **408 px** (383 px en en) — plus large que
+  la ligne entière, alors que la ligne fait 358 px.
+
+Mécanisme : `.grow-row` est un flex (`views.js:1025,1067,877,700`) ;
+la colonne de droite `.mrow-metric` est `flex: 0 0 auto` en grille
+avec `justify-items: end` (`style.css:1037`), donc dimensionnée au
+`max-content` de la ligne ROI **non wrappée** émise par
+`bestRoiHtml` (`views.js:122-127`, forme non poolée « Meilleur marché :
+<label> <ROI> (<n> paris cotés, max de 6) » ≈ 55 caractères ≈ 400 px).
+Elle écrase `.grow` (`flex:1; min-width:0`, `style.css:1031`) à 0 px ;
+le libellé (pourtant en `overflow-wrap:anywhere`) peint par-dessus la
+zone de la colonne droite, et le texte ROI déborde à gauche de sa
+colonne — d'où les glyphes superposés. En desktop (1280 px) la place
+suffit : rien mesuré. Le seuil de rupture est ≈ 560 px de ligne : tous
+les téléphones (Mini App Telegram comprise) sont concernés, mais
+**seules les pages dont les lignes portent un ROI « meilleur marché »
+non poolé** — d'où « certaines pages » : Accueil et Explorer (ROI court
+`roiHtml`, lignes `.rm`) sont propres aux mêmes largeurs.
+
+Sites exacts du motif (tous en `.grow-row` + `.mrow-metric` +
+`bestRoiHtml`) :
+
+- Zone, configurations observées/meilleures : `views.js:1025` ;
+- Ligue, meilleures configurations : `views.js:1067` ;
+- Fiche configuration/marge, onglet Ligues (`configLeaguesHtml`) :
+  `views.js:877` ;
+- Croisements, sections liées (`linkRow`) : `views.js:698-700` —
+  pages config-ligue, config-marche, marche-ligue, zone-marche.
+
+Variante A2 (même famille, ≤360 px) : les lignes de match de marché
+portent **deux** colonnes rigides à droite (score+badge **et**
+« favori du marché », `matchRow` `views.js:244-250`) ; à 320 px la
+colonne centrale est écrasée à ~90 px, les noms d'équipes sont coupés
+en pleine syllabe et le badge « CONFIRMÉ » touche la ligne ligue
+(capture `fr-match-row-320.png`). À 390 px la sonde ne relève rien sur
+ces lignes.
+
+## Bug B (secondaire, reproduit) — titres multi-lignes à interligne 0,86
+
+`h1 { line-height: 0.86 }` (`style.css:344`) et `h2 { line-height: 1 }`
+(`style.css:362`) pour la Barlow Condensed italique gras : la boîte
+d'encre d'une ligne (~1,2 em avec accents FR/ES) dépasse l'interligne ;
+sur les titres longs qui wrappent (config-ligue : 5 lignes à 390 px,
+8 à 320 px ; marche-ligue, ligue à nom long, match à équipes longues),
+les accents aigus/graves et les descendantes (virgules, Q) de la ligne
+du bas mordent dans la ligne du haut — visuellement « collés »,
+parfois superposés (clips `390-fr-config-ligue-h1.png`,
+`320-fr-config-ligue-h1.png`, `390-fr-ligue-h1.png`). Mesure sonde :
+chevauchement interligne h1 = 13 px à 390 px. L'écran anonyme
+« Accès réservé aux abonnés » (h1 sur 2 lignes) hérite du même défaut.
+
+## Investigué et écarté (faux positifs de la sonde, captures propres)
+
+- Fiche configuration : les « chevauchements » relevés autour de
+  « Couverture (probabilités présentes)… » et « Par intensité… »
+  viennent du `<details class="comptages">` **fermé** (`views.js:614`) :
+  contenu en `content-visibility:hidden`, rects fantômes mesurés mais
+  rien n'est peint (capture `390-fr-configuration.png` propre).
+- Étapes Alertes (`<ol>` page Alertes) : capture propre
+  (`fr-alertes-ol.png`) ; artefact des rects du bouton inline.
+- Bouton fermer des dialogues : sa boîte chevauche celle du titre
+  (32×30 px), mais les **lignes de texte** mesurées ne touchent jamais
+  le bouton en fr/en/es/ru à 390 et 320 px (écart minimal : 3 px en fr,
+  4 px en ru à 390). Risque latent, pas un bug reproduit.
+- Bandeau défilant (`.tick`) : défilement voulu, contenu rogné par
+  `overflow:hidden` — pas une superposition.
+- Note « 18+ · Aucun gain garanti » de l'écran Pro : faux positif
+  d'union-rect sur élément inline multi-ligne ; capture propre.
+
+## Catégorie de cause
+
+Présentation CSS uniquement : colonnes flex/grid rigides
+dimensionnées au contenu non wrappé (`flex: 0 0 auto` +
+`justify-items:end` sur un texte analytique long) sans garde-fou de
+largeur ni retour à la ligne contraint, aggravé aux largeurs mobile ;
+et interlignes de titres display inférieurs à la boîte d'encre de la
+police. Aucun rapport avec les données, les calculs ou l'i18n (les
+trois langues reproduisent le bug A à l'identique).
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+1. Borner la colonne métrique (largeur max relative + retour à la
+   ligne du texte ROI) sous 760 px — CSS seul, aucun markup touché.
+2. Lignes de match : passer la colonne « favori du marché » en pleine
+   largeur sous la ligne principale sous 560 px.
+3. Titres : `h1` line-height 0,86 → 1,0 (et `h2` 1 → 1,08), lot
+   séparé car visible en design.
+4. Préventif dialogues : réserve à droite des titres de dialogue
+   (écart mesuré de 3 px seulement).
+
+---
+
+# Alertes en triple pour le même match (2026-12-14, safe-debug)
+
+Symptôme (utilisateur) : « j'ai configuré des alertes et il y a eu
+3 matchs à venir mais le système m'a envoyé 3 alertes tous le même
+match au lieu de 3 différents ». Aucune heure de réception ni
+configuration de suivis fournie pour l'instant. Méthode : lecture du
+moteur (`src/telegramAlerts.js`), des ticks Worker/Express et des
+magasins ; simulations locales à envoi simulé modélisant le Worker
+(`/tmp/opencode/sim-alert-doublons.mjs`, aucun Telegram réel touché).
+Aucun code modifié. Le correctif CSS précédent (textes superposés)
+est toujours en attente de commit/déploiement explicite.
+
+## Comment la déduplication est censée marcher
+
+Clé d'envoi `userId|observatoire::<fixtureId>::<jour du match>`
+(`telegramAlerts.js:584,591`), marquée `sent[jour d'envoi][clé]` après
+chaque envoi réussi (`recordSuccess`, `:538-545`), l'état étant relu
+au début de chaque tick (`:512`). En nominal séquentiel, la simulation
+A confirme le comportement attendu (3 matchs → 3 alertes, tick
+suivant → 0). Deux fragilités structurelles :
+
+1. **Persistance différée à la fin d'invocation.** Dans le Worker,
+   `setSetting` ne fait que marquer le fichier `store-meta.json` dirty
+   en mémoire (`worker/store.js:305-311`) ; l'écriture Supabase a lieu
+   au `flush()` unique de fin de tick (`worker/index.js:1221`), après
+   les envois. Une invocation tuée avant (borne subrequests 50/tick,
+   CPU 10 ms tier gratuit — voir `docs/CLOUDFLARE_MIGRATION.md:35`)
+   perd les marques : le tick suivant (isolat froid ou non) renvoie
+   les mêmes nouveautés, toujours « fraîches » (< 6 h).
+2. **Aucune exclusion entre isolats/invocations.** Le cron natif est
+   **chaque minute** (`worker/wrangler.toml:10`). `refreshCoreIfStale`
+   ne relit Supabase qu'en *début* de tick (`index.js:1749`) ; deux
+   invocations qui se chevauchent (tick > 60 s, ou cron externe de
+   compat `/api/cron/sync` encore sollicité) partent du même
+   instantané `sent` et envoient chacune la même nouveauté. La
+   sérialisation `_exclusive` (`telegramAlerts.js:179`) ne vaut
+   qu'à l'intérieur d'un isolat.
+
+## Simulations (vecteurs confirmés / exclus)
+
+| Scénario | Résultat | Verdict |
+|---|---|---|
+| A. Ticks séquentiels, flush correct | 1 alerte/match | nominal |
+| B. Deux isolats, ticks concurrents même instantané | **2 alertes** pour le même match | bug reproduit |
+| C. Tick envoyé puis invocation tuée avant flush, ×3 | **3 alertes** pour le même match | bug reproduit (= symptôme) |
+| D. Tick 23h30 puis 00h30 (Paris), match encore frais | **2 alertes** (bucket `sent` = jour d'envoi, pas jour du match) | bug reproduit, contribution possible (max 2 dans la fenêtre 6 h) |
+| E1. Même fixture, dates en formats/jours différents (UTC vs Paris) | **2 alertes** dans le même tick | bug reproduit |
+| E2. Même match, 3 `fixtureId` différents | **3 alertes** dans le même tick | bug reproduit, mais source unique Flashscore (`fixtureId` stable, date ISO stable — `src/flashscore.js:722`, fusion `worker/collect.js:285`) rend E peu plausible en prod |
+| F. Trois suivis qui se recouvrent (config+ligue+marché) | 1 alerte | **exclus** (`find` du premier suivi, `:461`) |
+| G. Heures calmes → différé → rattrapage | 1 alerte, pas de répétition | **exclus** |
+
+## Facteur aggravant possible : l'ancien relais
+
+`docs/CLOUDFLARE_MIGRATION.md:160` prescrit de supprimer l'ancien
+worker cron `truevalue-cron` (`cloudflare/`, toutes les 10 min vers
+Render) « pour ne pas doubler les appels ». S'il existe encore, le
+Render (Express) exécute son propre tick d'alertes (`server.js:274`)
+contre le même `store-meta.json` Supabase, en écritures de fichier
+entier sans fusion inter-processus : doublons et pertes de marques
+en ping-pong avec le Worker. Non vérifiable depuis le repo (console
+Cloudflare) — à confirmer par l'utilisateur.
+
+## Sous-budget silencieux
+
+Le budget `maxAttempts=25`/tick (`index.js:1215`) compte les appels
+logiques, mais `_deliver` peut émettre 2 fetches par envoi (retry
+429/réseau, `telegramAlerts.js:639-653`) : le pire cas réel dépasse
+le plafond de 50 subrequests du tier gratuit (collecte ~13 + envois
+jusqu'à 50 + flushs), ce qui rend le scénario C (tué avant flush)
+atteignable précisément les ticks où il y a beaucoup à envoyer.
+
+## Catégorie de cause
+
+Persistance/concurrence de l'état d'envoi dans un runtime serverless
+à invocations concurrentes et éphémères : marques `sent` uniquement
+en mémoire jusqu'au flush de fin d'invocation, aucun bail
+d'exclusion inter-isolats, instantané relu seulement en début de
+tick ; plus une sémantique de déduplication par jour d'envoi
+(contraire au titre du test existant « une fois par fixture »,
+`test/telegramAlerts.test.js:53`) qui ré-alerte le lendemain si la
+fraîcheur 6 h chevauche minuit. Pas un défaut de matching des suivis
+(F/G exclus par simulation).
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+1. Bail d'exclusion de tick (clé horodatée dans `store-meta`, flush
+   immédiat, expiration courte) : un seul isolat envoie à la fois.
+2. Flush de l'état `sent` après chaque envoi réussi dans le Worker,
+   budget d'envois du tick réduit en conséquence (comptage des
+   retries inclus).
+3. Bucket `sent` indexé par le jour **du match** (dans la clé
+   elle-même) : une fixture = une alerte, quel que soit le jour
+   d'envoi — aligne le code sur le test existant.
+4. Déduplication intra-tick des observations (fixture + instant +
+   équipes) en ceinture-and-bretelles.
+5. Opérationnel (utilisateur) : vérifier/supprimer l'ancien relais
+   `truevalue-cron` et tout ping externe vers `/api/cron/sync`.
+
+## Questions ouvertes (discriminent le vecteur exact)
+
+- Heures des 3 alertes : même minute, espacées de ~1 min, ~10 min ou
+  d'heures ? Textes identiques (même favori %) ou cotes différentes ?
+- Les 2 autres matchs attendus : alertes reçues plus tard, ou jamais ?
+- Suivis configurés : nombre, périmètres, mode « suivis uniquement »
+  ou mode général ?
+- Le worker `truevalue-cron` existe-t-il encore dans la console
+  Cloudflare ?
+
+## Réponses de l'utilisateur (2026-12-14) et diagnostic affiné
+
+- Q1 (rythme) : deux alertes à ~2 min d'intervalle, la troisième
+  **plus d'1 heure plus tard**. (Textes identiques ou non : non précisé.)
+- Q2 : les deux autres matchs attendus ne sont **jamais** arrivés.
+- Q3 : **2 suivis configurés, un seul avait des matchs à venir** —
+  le triplement vient donc d'un seul périmètre, ce qui exclut
+  définitivement l'hypothèse « un message par suivi » (déjà excluse
+  par la simulation F).
+- Q4 : l'utilisateur ne sait pas si `truevalue-cron` existe encore
+  (vérification console Cloudflare à lui déléguer, voir PATCH_PLAN).
+
+### Lecture affinée des trois copies
+
+Une seule tranche de tick envoie ses copies à quelques secondes
+d'intervalle : le couple à 2 min écarte le doublon intra-tick
+(vecteur E) et pointe les ticks voisins — **B** (deux invocations
+chevauchantes : la suivante démarre avant le flush de la précédente,
+tick > 1 min facile avec collecte + envois séquentiels) ou **C**
+(flush perdu deux minutes de suite, isolation froide entre les deux).
+La troisième copie, >1 h plus tard, ne peut pas être un simple flush
+perdu répété (les ticks intermédiaires, chaque minute, auraient
+renvoyé le match en continu, la tranche du jour étant retraitée
+chaque minute) : il faut une **perte des marques après coup** —
+deux mécanismes candidats, non tranchables sans l'heure des alertes :
+
+1. **Écrasement par un isolat périmé** : `MiniSettings` écrit le
+   fichier `store-meta.json` entier depuis sa copie mémoire
+   (`worker/store.js:295-310`) ; tout isolat chaud dont la mémoire
+   précède les marques durables et qui écrit un réglage quelconque
+   (santé de collecte chaque tick, `worker/index.js:1209`, hash
+   Flashscore…) écrase les marques `sent` fraîchement persistées par
+   un pair. Le tick suivant renvoie le match. C'est le même défaut
+   de conception que B/C, côté écriture cette fois.
+2. **Minuit heure de Paris** (vecteur D) si la première copie est
+   tombée en soirée : le bucket `sent` change de jour, la nouveauté
+   encore fraîche (< 6 h) est ré-alertée. Plafond : 2 copies, donc
+   ne peut expliquer que la troisième, pas le couple initial.
+
+### Deuxième défaut établi : les autres matchs ne pouvaient pas arriver
+
+En mode jours, le tick d'alerte ne reçoit que `labStore.observations`
+= la tranche du **jour traité** (`worker/collect.js:423`,
+`worker/index.js:1181`). Or la rotation ne sélectionne que des dates
+passées ou aujourd'hui (`collect.js:496-500`, fenêtre `i=0..window`
+dans le passé ; les dates futures ne sont jamais choisies). Conséquences :
+
+- un match à venir daté de demain ou plus tard n'entre dans la
+  tranche d'alerte que le jour de son match (quand sa date devient
+  « aujourd'hui ») ;
+- à ce moment-là, sa fenêtre de fraîcheur de 6 h à partir de
+  `firstCapturedAt` est le plus souvent expirée → inéligible à jamais ;
+- idem pour un match vu pour la première fois plus de 6 h avant la
+  configuration du suivi : les ticks tournent chaque minute, mais
+  l'éligibilité ne dépend pas de l'heure de configuration.
+
+Autrement dit, en l'état, les alertes ne peuvent guère partir que
+pour des matchs à venir **du jour même**, **premièrement vus depuis
+moins de 6 h**, et dont le lot de collecte a tourné ce jour-là. Le
+match alerté en triple réunissait ces conditions ; les deux autres
+non — d'où le « jamais » (Q2), indépendamment du doublon. C'est un
+défaut de couverture distinct, à traiter par décision produit
+(lot 6 du PATCH_PLAN : charger les fichiers-jours aujourd'hui →
++7 jours pour les alertes, et éligibilité des périmètres suivis sans
+fenêtre de fraîcheur, le mode général gardant la nouveauté 6 h).
+Effet de bord assumé à valider : à la configuration d'un suivi, les
+matchs à venir déjà en base dans le périmètre alertent au tick
+suivant (plafond quotidien inchangé).
+
+### Classement révisé
+
+1. **B/C + écrasement inter-isolats** (état `sent` non atomique entre
+   invocations concurrentes/éphémères) — cause du triplement.
+2. **Couverture par tranche** (mode jours + fraîcheur depuis
+   `firstCapturedAt`) — cause des deux matchs jamais alertés.
+3. **D (minuit Paris)** — contributeur possible de la 3e copie si
+   soirée ; à confirmer par l'heure des alertes.
+4. E (observations dupliquées) — déprioritisé (envois espacés de
+   2 min ≠ même tick ; source unique à identifiants stables).
+5. Ancien relais `truevalue-cron` — toujours non vérifié ; s'il
+   existe, il rejoue le scénario 1 entre Worker et Render.
+
+Questions restantes (non bloquantes pour les lots 1-4) : heure
+parisienne des alertes (matin ou soirée ?), textes strictement
+identiques ou favori % différent sur la 3e, dates de coup d'envoi des
+deux matchs jamais alertés.

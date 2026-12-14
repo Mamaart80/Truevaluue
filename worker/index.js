@@ -42,10 +42,13 @@ import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
 
 const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
-// Budget d'envois d'alertes par tick cron : avec l'hydratation (<=1), la
-// collecte (<=~16) et le flush (<=3), 25 tentatives gardent le tick sous
-// la limite de 50 subrequests/invocation du tier gratuit.
-const ALERT_MAX_ATTEMPTS_PER_TICK = 25;
+// Budget d'envois d'alertes par tick cron : chaque envoi durable coûte
+// 1 subrequest Telegram + 1 flush store-meta (les retries internes sont
+// desactives sur ce chemin) ; avec l'hydratation (<=3), la collecte
+// (<=~16), le bail et la fusion (<=4), 10 tentatives gardent le tick
+// sous la limite de 50 subrequests/invocation du tier gratuit. Le
+// solde non envoye repart au tick suivant (cron chaque minute).
+const ALERT_MAX_ATTEMPTS_PER_TICK = 10;
 const PUBLIC_BASE_URL = 'https://truevalue.ratdepromo80.workers.dev';
 const CSP_HTML = "default-src 'self'; script-src 'self' https://telegram.org https://*.telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
 
@@ -461,8 +464,78 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   const isAdminClaimed = () => Boolean(settings.getSetting('admin_passcode_hash'));
   const requireAdmin = (auth) => (auth?.authenticated && auth.isAdmin ? null : errRes(401, 'Authentification administrateur requise.'));
 
+  // Fusion de l'etat d'alertes avant ecriture : un isolat dont la copie
+  // memoire de store-meta.json precede des marques `sent` fraichement
+  // flushees par un pair ne doit pas les ecraser en ecrivant son fichier
+  // entier. On relit la ligne distante et on fusionne sent/daily/
+  // deferred/lastSent (union/max) ; les abonnements de l'etat d'alertes
+  // restent ceux du distant (jamais ressuscites depuis une copie perimee).
+  function mergeAlertStates(local, remote) {
+    const sent = {};
+    for (const src of [remote, local]) {
+      for (const [bucket, marks] of Object.entries(src?.sent || {})) {
+        sent[bucket] = { ...(sent[bucket] || {}), ...marks };
+      }
+    }
+    const daily = {};
+    for (const src of [remote, local]) {
+      for (const [k, v] of Object.entries(src?.daily || {})) daily[k] = Math.max(daily[k] || 0, Number(v) || 0);
+    }
+    const deferred = {};
+    for (const u of new Set([...Object.keys(remote?.deferred || {}), ...Object.keys(local?.deferred || {})])) {
+      if (!remote?.subs?.[u]) continue;
+      const byKey = new Map();
+      for (const e of [...(remote?.deferred?.[u] || []), ...(local?.deferred?.[u] || [])]) {
+        if (e?.key) byKey.set(e.key, e);
+      }
+      if (byKey.size) deferred[u] = [...byKey.values()];
+    }
+    const retryAfter = {};
+    for (const src of [remote, local]) {
+      for (const [u, v] of Object.entries(src?.retryAfter || {})) {
+        if (remote?.subs?.[u]) retryAfter[u] = Math.max(retryAfter[u] || 0, Number(v) || 0);
+      }
+    }
+    const lastSent = {};
+    for (const src of [remote, local]) {
+      for (const [u, v] of Object.entries(src?.lastSent || {})) {
+        if (!lastSent[u] || String(v?.at || '') > String(lastSent[u]?.at || '')) lastSent[u] = v;
+      }
+    }
+    const updates = [...new Set([...(remote?.updates || []), ...(local?.updates || [])])].slice(-200);
+    return { subs: remote?.subs || {}, sent, daily, deferred, retryAfter, lastSent, updates };
+  }
+
+  async function mergeAlertsStateBeforeFlush() {
+    if (!blobStore.enabled || typeof blobStore.fetchImpl !== 'function' || typeof blobStore.headers !== 'function') return;
+    try {
+      const res = await blobStore.fetchImpl(`${blobStore.url}/rest/v1/app_state?select=raw&key=eq.store-meta.json`, {
+        headers: blobStore.headers(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return;
+      const rows = await res.json().catch(() => null);
+      const raw = rows?.[0]?.raw;
+      if (typeof raw !== 'string') return;
+      const remoteMeta = JSON.parse(raw);
+      const remoteAlertsRaw = remoteMeta?.settings?.telegram_alerts_state;
+      if (typeof remoteAlertsRaw !== 'string') return;
+      const localAlertsRaw = settings.getSetting('telegram_alerts_state');
+      if (!localAlertsRaw || localAlertsRaw === remoteAlertsRaw) return;
+      let remoteState; let localState;
+      try { remoteState = JSON.parse(remoteAlertsRaw); localState = JSON.parse(localAlertsRaw); } catch { return; }
+      const mergedRaw = JSON.stringify(mergeAlertStates(localState, remoteState));
+      if (mergedRaw !== remoteAlertsRaw) settings.setSetting('telegram_alerts_state', mergedRaw);
+    } catch (err) {
+      console.error('[worker] fusion etat alertes avant flush impossible:', err?.message || err);
+    }
+  }
+
   async function flushState(ctx) {
-    const p = blobStore.flush().catch((err) => console.error('Flush Supabase impossible:', err?.message || err));
+    const p = (async () => {
+      await mergeAlertsStateBeforeFlush();
+      return blobStore.flush();
+    })().catch((err) => console.error('Flush Supabase impossible:', err?.message || err));
     if (ctx?.waitUntil) ctx.waitUntil(p);
     else await p;
   }
@@ -1176,10 +1249,31 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       console.error('[worker] tick de collecte impossible:', err?.message || err);
     }
     // En mode jours, labStore.observations ne contient que la tranche du
-    // jour traite (suffisante pour les alertes : seules les nouveautes du
-    // jour sont eligibles). On invalide le cache plein pour les lectures.
-    const alertObservations = labStore.observations;
+    // jour traite. Pour les alertes des perimetres suivis, on charge en
+    // plus les fichiers-jours d'aujourd'hui a +7 jours presents dans
+    // l'index : sans cela, un match a venir d'une date future n'est vu
+    // par aucun tick tant que son jour n'est pas le jour traite (et sa
+    // fraicheur est alors expiree). Les doublons avec la tranche sont
+    // absorbes par la deduplication intra-tick du moteur d'alertes.
+    let alertObservations = labStore.observations;
     if (daysMode) {
+      try {
+        const todayS = new Date().toISOString().slice(0, 10);
+        const horizonS = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+        const futureDays = Object.keys(labStore.meta?.dayIndex || {}).filter((d) => d >= todayS && d <= horizonS).sort();
+        if (futureDays.length) {
+          await blobStore.loadDays(futureDays);
+          const extra = [];
+          for (const d of futureDays) {
+            const arr = blobStore.getJson(dayKeyOf(d), []);
+            if (Array.isArray(arr)) extra.push(...arr);
+            blobStore.dropText(dayKeyOf(d));
+          }
+          if (extra.length) alertObservations = [...labStore.observations, ...extra];
+        }
+      } catch (err) {
+        console.error('[worker] chargement des jours a venir pour les alertes impossible:', err?.message || err);
+      }
       obsLoaded = false; obsLoadPromise = null;
       labStore.observations = [];
     }
@@ -1218,6 +1312,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     } catch (err) {
       alertes = { envoyees: 0, erreur: err?.message || String(err) };
     }
+    await mergeAlertsStateBeforeFlush();
     const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
     return { tick, tickError: tickError?.message || null, alertes, stockage };
   }
@@ -1476,7 +1571,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           obsLoaded = false; obsLoadPromise = null;
           labStore.observations = [];
         }
-        const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
+        await mergeAlertsStateBeforeFlush();
+    const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
         dataVersion += 1;
         return jsonRes({ ok: true, source: 'flashscore', stockage, ...summary });
       } catch (err) {
@@ -1763,7 +1859,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     console.error('[worker] erreur non geree:', err?.message || err, err?.stack || '');
     return errRes(500, 'Erreur interne du serveur.');
   });
-  return { fetch: safeFetch, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg } };
+  return { fetch: safeFetch, scheduled: scheduledHandler, _internals: { labStore, store: blobStore, settings, alerts, cfg, mergeAlertStates } };
 }
 
 let defaultApp = null;

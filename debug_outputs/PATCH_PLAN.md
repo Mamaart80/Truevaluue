@@ -307,3 +307,377 @@ Approbation : l'utilisateur demande la correction entièrement, langue par langu
 4. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`
    (+ assertions par langue si le harnais le permet sans alourdir).
 5. Commit/push/déploiement seulement sur demande séparée.
+
+---
+
+# Plan — textes superposés : colonne ROI qui écrase le libellé (safe-debug, 2026-12-14)
+
+Diagnostic : section « Textes superposés sur certaines pages » de
+`debug_outputs/DIAGNOSIS.md`. **Aucune implémentation avant approbation
+explicite.** Périmètre : `site/style.css` uniquement (+ régénération
+des assets minifiés par `npm run build`, le serveur/la prod servant
+`style.min.css`). Aucun changement de markup, de calcul ou de libellé.
+Risque faible : correctifs CSS locaux aux lignes touchées ; retour
+arrière = revert du commit CSS. Sauvegarde : un commit séparé par lot
+sur `main` après approbation (convention des lots précédents) ;
+aucun déploiement sans demande séparée.
+
+## Lot 1 — Borner la colonne métrique des `.grow-row` (bug A, prioritaire)
+
+Cause : `.mrow-metric` (`style.css:1037`) en `flex: 0 0 auto` +
+`justify-items: end` prend la largeur `max-content` du texte ROI non
+wrappé de `bestRoiHtml` (~400 px mesurés) et écrase `.grow` à 0 px
+sous ~560 px de ligne.
+
+Correctif CSS minimal :
+
+```css
+.mrow-metric { flex: 0 1 auto; min-width: 0; }
+.mrow-metric > span { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .mrow-metric { max-width: 44%; }
+  .mrow-metric .badge { white-space: normal; }
+}
+```
+
+- Au-dessus de 760 px : comportement quasi inchangé (le `flex-basis`
+  reste le contenu, mais il peut désormais rétrécir et le texte ROI
+  wrappera au lieu de déborder s'il est trop long pour la ligne).
+- Sous 760 px : la colonne droite est plafonnée à 44 % de la ligne ;
+  le libellé garde ≥56 % et le ROI passe sur 2-3 lignes alignées à
+  droite. Le taux (`<b>`, court) reste sur une ligne.
+- `.badge { white-space: normal }` sous 760 px couvre les lignes
+  Mouvements (`views.js:895,1086`) dont le badge est en `nowrap`
+  (`style.css:940`) dans la même colonne.
+
+Sites couverts sans modification de markup : Zone (`views.js:1025`),
+Ligue (`:1067`), onglet Ligues des fiches (`:877`), sections liées des
+croisements (`linkRow`, `:700`), et par la même occasion les lignes
+date/score des matchs (score + badge seuls).
+
+## Lot 2 — Lignes de match : le favori du marché en pleine largeur sous 560 px (bug A2)
+
+Cause : `matchRow` de marché empile trois colonnes rigides
+(heure 52 px + métrique score/badge + `mrow-metric-fav`,
+`views.js:250`) ; à 320 px la colonne centrale tombe à ~90 px.
+
+Correctif :
+
+```css
+@media (max-width: 560px) {
+  .mrow { flex-wrap: wrap; }
+  .mrow-metric-fav {
+    flex: 1 1 100%; display: flex; flex-wrap: wrap;
+    align-items: baseline; justify-items: initial;
+    gap: 4px 10px; border-top: 1px solid var(--line); padding-top: 8px;
+  }
+}
+```
+
+Le favori du marché (« Favori Buts 1,5 · Over · 70,0 % ») devient une
+seconde ligne pleine largeur sous le match, au lieu d'une troisième
+colonne écrasée. Au-dessus de 560 px : inchangé.
+
+## Lot 3 — Interligne des titres display (bug B, séparé : touche le design)
+
+Cause : `h1 { line-height: 0.86 }` (`style.css:344`),
+`h2 { line-height: 1 }` (`style.css:362`) inférieurs à la boîte
+d'encre de la Barlow Condensed italique gras (~1,2 em avec accents).
+
+Correctif proposé :
+
+```css
+h1 { line-height: 1; }
+h2 { line-height: 1.08; }
+```
+
+Effet : les titres multi-lignes (pages config-ligue, config-marche,
+marche-ligue, ligue, match) gagnent ~16 % de hauteur et les accents ne
+mordent plus la ligne précédente ; les titres sur une ligne sont
+visuellement inchangés. À valider à l'œil sur l'Accueil (h1 géant
+mono-mot) avant de garder le lot.
+
+## Lot 4 — Préventif dialogues (mineur, risque latent mesuré)
+
+Écart titre/bouton fermer mesuré à 3 px en fr à 390 px (aucune
+collision de glyphes aujourd'hui). Réserve permanente :
+
+```css
+.dialog h1, .dialog h2, .dialog h3 { padding-right: 52px; }
+```
+
+## Exclus explicitement
+
+- Déplacer le ROI « meilleur marché » dans la colonne libellé ou
+  changer `bestRoiHtml` (libellés, dénomination « max de 6 ») :
+  inutile, le bug est un débordement, pas un contenu.
+- Toucher aux lignes Explorer (`.rm`/`.led`), propres aux largeurs
+  testées (390/320/1280), ni à l'Accueil (`roiHtml` court).
+- Changer les tailles de titres (les `clamp`) : seul l'interligne
+  est en cause dans le lot 3.
+
+## Tests et vérification
+
+1. Rejeu de la sonde (`/tmp/opencode/overlap-probe-local.mjs`,
+   régénérée au besoin) à 390, 320 et 1280 px, fr + en/es/ru sur
+   Zone, Ligue, fiche configuration onglet Ligues, une page croisée
+   et une ligne de match de marché : zéro chevauchement de lignes de
+   texte, `.grow` ≥ 120 px à 390 px sur la ligne Zone témoin.
+2. Garde-fou durable : ajouter à `scripts/verify-ui.mjs` un contrôle
+   de non-chevauchement (lignes de texte) sur la page Zone à 390 px —
+   le jeu de test actuel y rend des lignes avec ROI non poolé ; à
+   défaut, contrôle de largeur `.grow > 0` + `.mrow-metric` ≤ 44 %.
+3. Captures de contrôle : Zone, Ligue, config-ligues, ligne de match
+   320 px, titre config-ligue (lot 3) — relecture à l'œil.
+4. `npm run build` (régénère `style.min.css`), `npm run lint`,
+   `npm test`, `npm run verify:ui` ; `npm run audit:ui` si dispo.
+5. Prod (après déploiement séparé) : contrôle navigateur abonné —
+   non accessible depuis l'environnement anonyme (écran Pro), à
+   confirmer par l'utilisateur dans la Mini App.
+
+## Déploiement
+
+Commit/push/déploiement = accord explicite séparé (AGENTS.md).
+Lots 1+2+4 = un commit CSS ; lot 3 (titres) = commit séparé après
+validation visuelle. Retour arrière : revert du commit CSS +
+`npm run build` + redéploiement.
+
+## Mise en œuvre (2026-12-14, approbation utilisateur « oui applique les correctif »)
+
+Les quatre lots sont appliqués dans `site/style.css` (+ `style.min.css`
+régénéré), avec un complément découvert à la vérification 320 px :
+`.grow` et `.mrow-main` passent en `grid-template-columns:
+minmax(0, 1fr)` — sinon leur colonne implicite se dimensionne au
+badge d'échantillon (150 px) et déborde encore sur la métrique à
+320 px (mesuré : lignes du libellé jusqu'à 225 px pour une boîte de
+166 px ; après correctif : ≤164 px, métrique dès 180 px).
+
+Vérifications rejouées : sonde navigateur 390/320 fr (tous écrans) +
+inspections ciblées fr/en/es/ru — plus aucun chevauchement de glyphes
+sur Zone, Ligue, onglet Ligues, croisements et lignes de match ;
+restent uniquement les faux positifs documentés (`<details>` fermé,
+contenu derrière les dialogues, rects d'em-box des titres). Titres :
+interligne mesuré 13 px → 8 px en rects, glyphes séparés en capture.
+`npm run build`, `npm run lint`, `npm test` (200/200) et
+`npm run verify:ui` verts. Commit/push/déploiement : en attente d'une
+demande explicite séparée.
+
+---
+
+# Plan — alertes en triple pour le même match (safe-debug, 2026-12-14)
+
+Diagnostic : section « Alertes en triple pour le même match » de
+`debug_outputs/DIAGNOSIS.md` (simulations B/C/D/E). **Aucune
+implémentation avant approbation explicite.** Risque moyen (moteur
+d'alertes partagé Worker/Express + budget subrequests) : sauvegarde
+recommandée = un commit séparé par lot après approbation, retour =
+revert du commit du lot. Aucun déploiement sans demande séparée.
+Aucun changement de sémantique produit hors le lot 3 (une fixture =
+une alerte, déjà le titre du test existant).
+
+## Lot 1 — Bail d'exclusion entre ticks d'isolats différents (vecteur B)
+
+- `worker/index.js` (chemin tick uniquement) : avant
+  `evaluateLabAndSend`, lire une clé horodatée
+  `alert_tick_lease` dans les settings ; si elle est fraîche
+  (< 120 s) et détenue par un autre tick en vol, renvoyer
+  `{ envoyees: 0, raison: 'tick concurrent' }` sans rien envoyer ;
+  sinon poser le bail (valeur = échéance) et **flusher immédiatement**
+  (1 subrequest). Le bail expire de lui-même si le détenteur meurt.
+- `MiniSettings` n'a pas de CAS : lecture + écriture + flush par un
+  seul isolat à la fois reste une course théorique à la milliseconde,
+  mais les deux ticks démarrent rarement à <1 s d'écart ; le lease
+  ramène le risque résiduel à ce cas, et le lot 2 le couvre
+  (marques durables avant chaque envoi suivant).
+- Express/Render : inchangé (`_exclusive` intra-processus suffit,
+  un seul process) — sauf si l'ancien relais survit (lot 5).
+
+## Lot 2 — État `sent` durable après chaque envoi + budget réel (vecteurs B/C)
+
+- `TelegramAlerts` : `recordSuccess` devient
+  marque → `_persistTick` → si `calibration.flush` existe, `await`
+  du flush (nouvelle surface optionnelle, `MiniSettings.flush()`
+  délègue à `blobStore.flush()` en ne flushant que `store-meta.json`
+  dirty — déjà le comportement par fichier). Express :
+  `CalibrationStore.setSetting` persiste déjà de façon synchrone,
+  `flush` absent = comportement actuel inchangé.
+- Budget : compter les fetches réels de `_deliver` (les retries
+  internes consomment le budget `maxAttempts` dès le premier essai)
+  et abaisser `ALERT_MAX_ATTEMPTS_PER_TICK` de 25 à **10** dans le
+  Worker. Pire cas recalculé : hydratation 3 + collecte ~13 +
+  résultats 1 + bail 1 + envois 10 (+10 retries) + flushs par envoi
+  ≤10 + flush final ≤3 ≈ **51**… serré : la marge vient de flushs
+  par envoi qui rendent le flush final quasi nul (dernier envoi déjà
+  durable) et du fait que collecte et alertes ne saturent pas
+  ensemble en nominal (~20 subrequests mesurés en doc). À valider
+  par le compteur du tick (`stockage.saved` + logs) après déploiement ;
+  ajuster le plafond à 8 si le budget mord encore. Le solde non
+  envoyé repart au tick suivant (déjà le contrat du test budget).
+- Effet : une invocation tuée après un envoi ne peut plus perdre que
+  les envois postérieurs au dernier flush… en fait aucun : chaque
+  envoi est durable avant le suivant. Doublon résiduel : échec du
+  flush lui-même → le retry interne Telegram peut renvoyer un
+  message déjà parti (fenêtre de secondes, bornée par le retry 429
+  existant) — accepté, documenté.
+
+## Lot 3 — Déduplication par jour du match, pas jour d'envoi (vecteur D)
+
+- `sent` devient `{ [jourDuMatch]: { clé: true } }` où le jour du
+  match est celui déjà présent dans `signalKey` (tranche
+  `obs.date`). `_persistTick` fusionne **tous** les buckets touchés
+  (union par bucket) au lieu du seul bucket du jour courant ;
+  `_prune` conserve les buckets ≥ veille (les matchs futurs restent
+  donc marqués jusqu'à leur jour + 1, puis l'observation n'est plus
+  éligible de toute façon).
+- Sémantique : une fixture = une alerte par abonné, même si la
+  capture chevauche minuit. C'est le titre du test existant
+  (`telegramAlerts.test.js:53` « une fois par fixture ») — le code
+  actuel (« une fois par jour », en-tête du module) divergeait.
+  Impact produit assumé et à confirmer : plus de ré-alerte le
+  lendemain pour un match capturé la veille au soir.
+
+## Lot 4 — Déduplication intra-tick des observations (vecteur E, ceinture)
+
+- Dans `_evaluateLab`, avant la boucle d'envoi : dédupliquer les
+  candidates par identité normalisée
+  `fixtureId | instantDeDate | home | away` (date parsée en instant
+  ISO quand c'est possible, sinon tranche du jour ; noms trim/casse
+  conservée). Premier exemplaire gagne. Aucun effet sur les matchs
+  distincts.
+- Test : les trois enregistrements de la simulation E (formats de
+  date différents, pire cas) → 1 envoi.
+
+## Lot 5 — Opérationnel (utilisateur, hors code)
+
+- Console Cloudflare : vérifier que le worker `truevalue-cron`
+  (ancien relais 10 min → Render, `cloudflare/wrangler.toml`) n'existe
+  plus ou est désactivé ; idem tout ping externe vers
+  `/api/cron/sync` (le cron natif 1/min suffit).
+- Si le relais existe encore : le supprimer **avant** déploiement des
+  lots 1-2 (sinon le Render continuerait de ticker en parallèle).
+
+## Tests et vérification (par lot, puis finale)
+
+1. `test/telegramAlerts.test.js` : rejeu des simulations B (deux
+   instances, magasins séparés synchronisés au flush — le bail du
+   lot 1 est testé au niveau Worker via `createWorkerApp` +
+   `scheduled`), C (flush espion : chaque envoi suivi d'un flush,
+   état relu par une instance neuve → 0 doublon), D (minuit Paris →
+   1 seule alerte), E (doublons de dates → 1 envoi).
+2. `test/alertsE2E.test.js` inchangé vert (nominal préservé).
+3. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`.
+4. Après déploiement séparé : contrôle utilisateur (ses suivis,
+   réception unique par match) + lecture des logs de tick Worker
+   (budget subrequests, `alertes.envoyees`).
+
+## Révision après réponses utilisateur (2026-12-14)
+
+Rythme observé (2 alertes à ~2 min, 3e >1 h plus tard), un seul
+périmètre suivi concerné, autres matchs jamais arrivés. Le plan
+ci-dessus est ajusté :
+
+- **Lot 1 (bail)** : inchangé, couvre le couple à 2 min (vecteur B).
+- **Lot 2 (flush par envoi)** : inchangé, couvre C. **Ajout** :
+  traiter l'écrasement inter-isolats de `store-meta.json` — au
+  moment du flush final du tick, relire la ligne Supabase courante
+  et fusionner l'état d'alertes (union des buckets `sent`,
+  max des `daily`, union des différés par abonné, `lastSent` le plus
+  récent) avant d'écrire ; les autres clés de réglages restent
+  last-writer. Sans cette fusion, un isolat périmé peut toujours
+  effacer des marques fraîches (3e copie à >1 h). Implémentation
+  bornée au chemin Worker (`SupabaseBlobStore.flush` sur
+  `store-meta.json` ou fusion dans `handleCollectTickInternal`
+  juste avant `flush()`), testée par simulation de deux isolats.
+- **Lot 3 (jour du match)** : inchangé ; tranchera si la 3e copie
+  était le passage de minuit (heure des alertes non précisée).
+- **Lot 4 (déduplication intra-tick)** : déprioritisé (les copies
+  sont espacées de 2 min, pas dans le même tick) mais conservé en
+  ceinture, coût quasi nul.
+- **Lot 5 (ancien relais)** : l'utilisateur ignore si
+  `truevalue-cron` existe encore. Mode d'emploi : console Cloudflare
+  → Workers & Pages → chercher `truevalue-cron` ; s'il existe,
+  le supprimer (ou désactiver son cron) — la doc de migration
+  l'exigeait déjà. Même contrôle pour tout service externe (cron-job
+  ou équivalent) qui pingerait `/api/cron/sync`.
+- **Nouveau lot 6 — couverture des matchs à venir suivis (décision
+  produit requise)** : le tick d'alerte ne voit que la tranche du
+  jour traité, jamais les dates futures
+  (`worker/collect.js:423,496-500`), et l'éligibilité exige une
+  première capture < 6 h (`telegramAlerts.js:444`). Proposition :
+  charger pour les alertes les fichiers-jours d'aujourd'hui à +7
+  jours présents dans `dayIndex` (borné, quelques subrequests),
+  et dispenser les périmètres suivis de la fenêtre de fraîcheur
+  (le mode général la garde) : un match à venir dans un périmètre
+  suivi, non encore alerté, part au tick suivant — y compris les
+  matchs déjà en base au moment de la configuration du suivi
+  (plafond quotidien inchangé comme garde-fou). Alternative
+  minimaliste si le volume inquiète : fraîcheur mesurée depuis
+  `max(firstCapturedAt, mise à jour des règles de l'abonné)`, ce qui
+  exige de stocker un horodatage de synchro des suivis (absent
+  aujourd'hui). Le lot 6 change la sémantique « nouveauté » en
+  « à venir dans mes suivis » : approbation explicite séparée,
+  lot committé à part.
+
+## Mise en œuvre (2026-12-14, approbation « tu as mon feu vert » + « oui » lot 6)
+
+Vérification préalable du lot 5 par API Cloudflare (lecture seule,
+jeton du `.env`, jamais affiché) : le compte ne contient que
+`truevalue`, `ondes-bot`, `onde-podcasts` — **`truevalue-cron`
+n'existe plus**, rien à supprimer.
+
+Implémenté, par lot :
+
+1. **Bail inter-isolats** dans `TelegramAlerts._evaluateLab`
+   (enveloppe autour du corps renommé `_evaluateLabInner`) : clé
+   `alert_tick_lease` horodatée (120 s), flush immédiat à la pose,
+   libération en `finally` (flush aussi). Un tick qui trouve un bail
+   frais rend `{ envoyees: 0, raison: 'tick concurrent (bail)' }`.
+2. **Flush durable par envoi** : `recordSuccess` persiste puis
+   `await calibration.flush()` quand il existe (`MiniSettings.flush`
+   ajouté dans `worker/store.js`) ; `_deliver` prend
+   `{ retries: false }` sur le chemin tick (1 subrequest/envoi) ;
+   `ALERT_MAX_ATTEMPTS_PER_TICK` 25 → 10.
+   **Fusion anti-écrasement** : `mergeAlertsStateBeforeFlush`
+   (Worker) relit `store-meta.json` distant et unionne l'état
+   d'alertes (sent par bucket, daily max, différés par clé bornés
+   aux abonnés distants, abonnements = distant) avant chaque flush
+   de tick et dans `flushState`.
+3. **Bucket jour du match** : `sent` indexé par
+   `obs.date.slice(0,10)` (différés : champ `bucket` porté par
+   l'entrée, repli sur la clé pour les anciennes entrées) ;
+   `_persistTick` fusionne tous les buckets touchés.
+4. **Déduplication intra-tick** des candidates par
+   `fixtureId | jour UTC de l'instant | home | away`.
+5. **Relais legacy** : vérifié absent (voir ci-dessus).
+6. **Couverture** : éligibilité de base sans borne de fraîcheur
+   (`{ fresh: false }` dans le tick) ; la fenêtre 6 h ne gate plus
+   que le mode général (`_labMatchedFollow(rules, obs, fresh)`),
+   `_labEligible` historique inchangé. Le tick Worker charge en plus
+   les fichiers-jours aujourd'hui → +7 jours présents dans
+   `dayIndex` ; la rotation de collecte (branche cotes) visite
+   demain/+2/+3 jours une fois aujourd'hui terminé et le passé
+   rattrapé (`worker/collect.js`), pour que ces fichiers existent.
+
+Tests ajoutés (207/207 verts au total) : minuit Paris sans doublon,
+suivi alimenté sur match vu >6 h (général muet), doublons intra-tick
+à formats de date équivalents, flush par envoi relu par une instance
+neuve, bail concurrent sur magasin partagé, fusion anti-écrasement,
+rotation des dates futures. `npm run build`, `npm run lint`,
+`npm run verify:ui` verts.
+
+Reste hors correctif, assumé : deux ticks démarrant dans la même
+seconde avec le même instantané peuvent encore tous deux envoyer
+(fenêtre du bail avant son flush) — le flush par envoi borne le
+résidu à ce cas rarissime, sans verrou atomique distant. Commit/
+push/déploiement : demande explicite séparée (le correctif CSS
+précédent est toujours dans le même arbre non commité).
+
+## Exclus explicitement
+
+- Durable Objects, verrous distribués externes, file d'attente :
+  disproportionné pour un cron 1/min à un seul utilisateur d'alertes
+  actif-type ; le bail + flush par envoi couvrent le risque mesuré.
+- Changer la fenêtre de fraîcheur (6 h), le plafond quotidien ou les
+  seuils d'intensité : hors symptôme.
+- Toucher au webhook, aux commandes bot ou à la synchro Mini App :
+  les simulations F/G et l'audit précédent les donnent sains.

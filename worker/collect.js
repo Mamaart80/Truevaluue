@@ -497,8 +497,23 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
     const d = new Date(nowMs - i * 86_400_000).toISOString().slice(0, 10);
     if (d !== today && !collected.has(d)) missing.push(d);
   }
-  const date = forcedDate || missing[0] || today;
-  const entry = progressOf(meta)[date];
+  // Dates futures : une fois aujourd'hui termine (et les manquants du
+  // passe rattrapes), les ticks tournent sur demain/+2/+3 jours pour
+  // que les matchs a venir soient collectes AVANT leur jour — sinon
+  // leurs fichiers-jours n'existent pas quand le tick d'alertes les
+  // cherche, et ils ne peuvent jamais etre alertes (fraicheur expiree
+  // le jour du match). La rotation par tick borne le cout : un feed
+  // encore vide pour +2/+3 ne coute qu'un passage sur trois.
+  const prog = progressOf(meta);
+  let date = forcedDate || missing[0] || null;
+  if (!date) {
+    if (prog[today]) date = today;
+    else {
+      const futurePick = [1, 2, 3][tick % 3];
+      date = new Date(nowMs + futurePick * 86_400_000).toISOString().slice(0, 10);
+    }
+  }
+  const entry = prog[date];
   const offset = Number.isFinite(Number(entry?.offset)) && Number(entry.offset) > 0 ? Math.trunc(Number(entry.offset)) : 0;
   if (typeof client.blocked === 'function' && client.blocked()) {
     persistLab(store, labStore, { workerTick: tick }, daysMode

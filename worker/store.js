@@ -310,6 +310,13 @@ export class MiniSettings {
     return true;
   }
 
+  // Flush immediat des fichiers dirty : le tick d'alertes rend l'etat
+  // d'envoi durable apres chaque message, sans attendre la fin
+  // d'invocation (sinon une invocation tuee perd les marques).
+  async flush() {
+    return this.store.flush();
+  }
+
   claimSettingOnce(key, value) {
     if (!key) return false;
     const meta = this._meta();
