@@ -10,6 +10,7 @@
 
 - **Interface** : `/` (Observatoire seul : Découvrir · Explorer · Mon espace), modules ES servis depuis `/modules/`. Suivis et préférences mémorisés localement ; alertes Telegram via Mon espace. La maquette de référence est `truevalue-ui.html` et l'historique des changements `TRUEVALUE_UI_CHANGELOG.md`.
 - **Alertes** : `/api/v2/alertes` (état + activation, utilisateur Telegram authentifié). Les anciennes routes Écarts (`/api/v2/ecarts…`, `/api/compare`, `/api/signals`, `/api/calibration`…) répondent **410 Gone** avec un en-tête `Link` vers l’Observatoire.
+- **Paiements & promo** : Stars (`/api/billing/checkout` + webhook Telegram) et crypto NOWPayments (`/api/billing/crypto/checkout` + IPN signé, activation sur `finished` seul) ; codes promo réduction/jours gratuits (`/api/billing/promo/*`, une fois par personne) et affiliation 20 % sur 180 jours (`/api/billing/affiliate/*`), gestion des codes et solde des commissions dans la page admin dédiée `#/admin`.
 - **Observatoire** (Flashscore, source unique) : `/api/observatoire/*` — voir [`docs/OBSERVATOIRE.md`](docs/OBSERVATOIRE.md).
 - L’ancienne interface `/legacy` et les routes sources Arbworld/Polymarket/ESPN/SportScore ont été supprimées avec la fonctionnalité Écarts.
 - Bot Telegram : `/start`, `/alertes`, `/stop` via `POST /api/billing/telegram-webhook` avec le secret `X-Telegram-Bot-Api-Secret-Token`.

@@ -580,6 +580,7 @@ async function loadProInfo() {
       ],
       expiresAt: info?.subscription_expires_at || null,
       graceUntil: info?.subscription_grace_until || null,
+      affiliateCode: info?.affiliate_code || null,
       nowPaymentsEnabled: Boolean(info?.nowpayments_enabled),
       cryptoPlans: Array.isArray(info?.crypto_plans)
         ? info.crypto_plans.filter((p) => p && p.id && Number(p.priceUsd) > 0 && Number(p.days) >= 1)
@@ -587,6 +588,7 @@ async function loadProInfo() {
         : [],
       authenticated: Boolean(info?.authenticated),
     };
+    if (state.proInfo.authenticated) loadAffiliateInfo();
     if (state.proInfo.isPro !== prev) {
       // Statut Pro changé (paiement, expiration, preview admin) : si les
       // données manquent (l'écran verrouillé venait d'un 403), les recharger.
@@ -641,7 +643,18 @@ async function ensureMarges() {
 async function refreshAdminOverview() {
   state._adminOverviewTried = true;
   state.adminOverview = await api.adminOverview().catch(() => null);
+  state.adminPromoCodes = await api.adminPromoCodes().catch(() => null);
+  state.adminAffiliates = await api.adminAffiliates().catch(() => null);
   if (!state.adminDate) state.adminDate = new Date().toISOString().slice(0, 10);
+}
+
+async function loadAffiliateInfo() {
+  try {
+    state.affiliateInfo = await api.affiliateMe();
+  } catch {
+    state.affiliateInfo = null;
+  }
+  if (state.route?.name === 'espace' || state.route?.name === 'admin') renderPage(true);
 }
 
 async function ensureAdmin() {
@@ -885,7 +898,7 @@ document.addEventListener('click', async (e) => {
     state.proBusy = true;
     renderPage(true);
     try {
-      const body = await api.checkout(state.proPlan);
+      const body = await api.checkout(state.proPlan, state.proPromoApplied?.code);
       state.proInfo = null;
       state._proLoading = false;
       if (!body?.invoice_url) throw new Error('Facture indisponible.');
@@ -908,7 +921,7 @@ document.addEventListener('click', async (e) => {
     state.proBusy = true;
     renderPage(true);
     try {
-      const body = await api.cryptoCheckout(state.proPlan);
+      const body = await api.cryptoCheckout(state.proPlan, state.proPromoApplied?.code);
       if (!body?.invoice_url) throw new Error('Facture crypto indisponible.');
       const tgWa = window.Telegram?.WebApp;
       if (tgWa?.openLink) tgWa.openLink(body.invoice_url);
@@ -918,6 +931,111 @@ document.addEventListener('click', async (e) => {
       toast(err?.message || 'Paiement crypto indisponible pour le moment.', 'error');
     } finally {
       state.proBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'promo-apply') {
+    if (state.proBusy) return;
+    const code = (document.getElementById('promo-code-input')?.value || '').trim();
+    if (!code) { toast('Saisissez un code promo.', 'error'); return; }
+    state.proPromoDraft = code;
+    state.proBusy = true;
+    renderPage(true);
+    try {
+      const v = await api.promoValidate(code);
+      if (v.type === 'free_days') {
+        const r = await api.promoRedeem(code);
+        state.proPromoDraft = '';
+        state.proPromoApplied = null;
+        toast(`Code échangé : ${r.days} jours offerts, Pro jusqu’au ${new Date(r.expires_at).toLocaleDateString('fr-FR')}.`);
+        await loadProInfo();
+      } else {
+        state.proPromoApplied = { code: v.code, type: 'percent', percent: v.percent };
+        toast(`Code ${v.code} appliqué : −${v.percent} % à la prochaine facture.`, 'info');
+      }
+    } catch (err) {
+      toast(err?.message || 'Code promo refusé.', 'error');
+    } finally {
+      state.proBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'promo-clear') {
+    state.proPromoApplied = null;
+    state.proPromoDraft = '';
+    return renderPage(true);
+  }
+  if (action === 'affiliate-claim') {
+    if (state.proBusy) return;
+    const code = (document.getElementById('affiliate-code-input')?.value || '').trim();
+    if (!code) { toast('Saisissez un code affilié.', 'error'); return; }
+    state.proBusy = true;
+    renderPage(true);
+    try {
+      const r = await api.affiliateClaim(code);
+      toast(r.attributed ? 'Parrainage enregistré : vos paiements des 180 prochains jours commissionneront votre parrain.' : 'Vous étiez déjà rattaché à un parrain.');
+      await loadAffiliateInfo();
+    } catch (err) {
+      toast(err?.message || 'Code affilié refusé.', 'error');
+    } finally {
+      state.proBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'admin-promo-create') {
+    if (state.adminBusy) return;
+    const payload = {
+      code: document.getElementById('promo-admin-code')?.value || '',
+      type: document.getElementById('promo-admin-type')?.value || 'percent',
+      value: Number(document.getElementById('promo-admin-value')?.value),
+      maxUses: Number(document.getElementById('promo-admin-max')?.value || 0),
+      expiresAt: document.getElementById('promo-admin-expires')?.value || null,
+    };
+    state.adminBusy = true;
+    renderPage(true);
+    try {
+      await api.adminCreatePromo(payload);
+      toast(`Code promo ${String(payload.code).trim().toUpperCase()} créé.`);
+      await refreshAdminOverview();
+    } catch (err) {
+      toast(err?.message || 'Création du code promo impossible.', 'error');
+    } finally {
+      state.adminBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'admin-promo-disable') {
+    if (state.adminBusy || !value) return;
+    state.adminBusy = true;
+    renderPage(true);
+    try {
+      await api.adminDisablePromo(value);
+      toast(`Code ${value} désactivé.`);
+      await refreshAdminOverview();
+    } catch (err) {
+      toast(err?.message || 'Désactivation impossible.', 'error');
+    } finally {
+      state.adminBusy = false;
+      renderPage(true);
+    }
+    return;
+  }
+  if (action === 'admin-affiliate-settle') {
+    if (state.adminBusy || !value) return;
+    state.adminBusy = true;
+    renderPage(true);
+    try {
+      const r = await api.adminSettleAffiliate(value);
+      toast(`Affilié soldé : ${r.settled.settledCount} commission(s), ${r.settled.stars} Stars et ${Number(r.settled.usd || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $ versés.`);
+      await refreshAdminOverview();
+    } catch (err) {
+      toast(err?.message || 'Versement impossible.', 'error');
+    } finally {
+      state.adminBusy = false;
       renderPage(true);
     }
     return;

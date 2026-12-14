@@ -439,6 +439,22 @@ function selectedCryptoPlan() {
   const plans = cryptoPlans();
   return plans.find((p) => p.id === state.proPlan) || plans.find((p) => p.id === 'monthly') || plans[0];
 }
+// Saisie code promo : réduction appliquée aux factures suivantes, ou
+// jours gratuits échangés immédiatement (validés côté serveur).
+function promoBlockHtml() {
+  const applied = state.proPromoApplied;
+  if (applied) return `<p class="note">Code promo <b>${esc(applied.code)}</b> actif : −${esc(String(applied.percent))} % à la prochaine facture. <button type="button" class="btn" data-action="promo-clear">Retirer</button></p>`;
+  return `<div class="promo-block"><div class="row-between"><label for="promo-code-input">Code promo</label><input id="promo-code-input" class="admin-input" type="text" autocomplete="off" spellcheck="false" placeholder="Ex. BIENVENUE20" value="${esc(state.proPromoDraft || '')}"></div><div class="chip-row"><button type="button" class="btn" data-action="promo-apply" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Vérification…' : 'Appliquer le code'}</button></div><p class="muted">Réduction immédiate au paiement, ou jours offerts crédités tout de suite.</p></div>`;
+}
+function affiliateBlockHtml() {
+  const a = state.affiliateInfo;
+  if (!a?.affiliate_code) return '';
+  const link = a.affiliate_link ? ` · <a href="${esc(a.affiliate_link)}" target="_blank" rel="noopener">lien de parrainage</a>` : '';
+  const claim = a.attributed_to
+    ? '<p class="muted">Vous êtes déjà rattaché à un parrain.</p>'
+    : `<div class="row-between"><label for="affiliate-code-input">Code de mon parrain</label><input id="affiliate-code-input" class="admin-input" type="text" autocomplete="off" spellcheck="false" placeholder="AFF-…"></div><div class="chip-row"><button type="button" class="btn" data-action="affiliate-claim">Associer ce code</button></div>`;
+  return `<div class="affiliate-block"><h3>Parrainage — gagnez 20 %</h3><p class="note">Votre code affilié : <code>${esc(a.affiliate_code)}</code>${link}. Les personnes qui s'inscrivent via votre lien ou votre code vous rapportent 20 % de leurs paiements pendant 180 jours.</p><p class="muted">Filleuls : ${fmtInt(a.filleuls || 0)} · Commissions en attente : ${fmtInt(a.pending_stars || 0)} Stars / ${fmtUsd(a.pending_usd || 0)} · Déjà versées : ${fmtInt(a.paid_stars || 0)} Stars / ${fmtUsd(a.paid_usd || 0)}.</p>${claim}</div>`;
+}
 function cryptoButtonHtml(selPlan) {
   const i = proInfo();
   if (!i?.nowPaymentsEnabled) return `<button type="button" class="btn" disabled title="Pas encore disponible">Payer en crypto — prochainement</button>`;
@@ -464,7 +480,7 @@ function proSpaceHtml() {
   } else {
     status = i.isPro ? '<p class="note"><b>Pro actif.</b></p>' : '<p class="note">Aucun abonnement Pro actif.</p>';
   }
-  return `<section class="sx"><h2>Truevalue Pro</h2>${status}<div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div></section>`;
+  return `<section class="sx"><h2>Truevalue Pro</h2>${status}<div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div>${promoBlockHtml()}${affiliateBlockHtml()}</section>`;
 }
 const PRO_PLAN_LABELS = { weekly: 'Hebdomadaire', monthly: 'Mensuel', annual: 'Annuel' };
 
@@ -482,6 +498,7 @@ export function proLockScreenHtml() {
   <section class="pro-lock-screen">
     <div class="pro-plans" role="group" aria-label="Choisir la formule">${planButtons}</div>
     <div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div>
+    ${promoBlockHtml()}
     ${i?.authenticated ? '' : '<p class="note">Ouvrez Truevalue depuis Telegram pour souscrire : la session Telegram est requise pour le paiement Stars ou crypto.</p>'}
     <h2>Ce que l’abonnement débloque</h2>
     <ul>
@@ -1479,6 +1496,41 @@ export function glossaryHtml() {
   return `<h2>Comprendre les chiffres</h2>${rows.map(([t, d]) => `<div class="gloss-row" id="gloss-${termSlug(t)}" tabindex="-1"><b>${esc(t)}</b><p class="muted">${esc(d)}</p></div>`).join('')}<p class="foot">${FOOT}</p>`;
 }
 
+function adminPromoHtml() {
+  const codes = Array.isArray(state.adminPromoCodes) ? state.adminPromoCodes : null;
+  const rows = codes === null
+    ? '<p class="muted">Chargement des codes promo…</p>'
+    : (codes.length ? codes.map((c) => {
+      const label = c.type === 'percent' ? `−${c.value} %` : `${c.value} jours offerts`;
+      const uses = c.maxUses > 0 ? `${c.uses}/${c.maxUses}` : `${c.uses}/∞`;
+      const exp = c.expiresAt ? ` · expire le ${esc(String(c.expiresAt).slice(0, 10))}` : '';
+      const action = c.status === 'active'
+        ? `<button type="button" class="btn" data-action="admin-promo-disable" data-value="${esc(c.code)}">Désactiver</button>`
+        : '<span class="muted">Désactivé</span>';
+      return `<div class="row-between"><span><b>${esc(c.code)}</b> — ${esc(label)} · ${esc(uses)} utilisation(s)${exp}</span>${action}</div>`;
+    }).join('') : '<p class="muted">Aucun code promo pour le moment.</p>');
+  return `<h3>Codes promo</h3>
+  <div class="row-between"><label for="promo-admin-code">Code</label><input id="promo-admin-code" class="admin-input" type="text" autocomplete="off" spellcheck="false" placeholder="BIENVENUE20"></div>
+  <div class="row-between"><label for="promo-admin-type">Type</label><select id="promo-admin-type" class="admin-input"><option value="percent">Réduction (%)</option><option value="free_days">Jours gratuits</option></select></div>
+  <div class="row-between"><label for="promo-admin-value">Valeur (% ou jours)</label><input id="promo-admin-value" class="admin-input" type="number" min="1" step="1" placeholder="20"></div>
+  <div class="row-between"><label for="promo-admin-max">Plafond global (0 = illimité)</label><input id="promo-admin-max" class="admin-input" type="number" min="0" step="1" value="0"></div>
+  <div class="row-between"><label for="promo-admin-expires">Expiration (optionnel)</label><input id="promo-admin-expires" class="admin-input" type="date"></div>
+  <div class="chip-row"><button type="button" class="btn btn-primary" data-action="admin-promo-create" ${state.adminBusy ? 'disabled' : ''}>Créer le code</button></div>
+  ${rows}`;
+}
+function adminAffiliatesHtml() {
+  const list = Array.isArray(state.adminAffiliates) ? state.adminAffiliates : null;
+  if (list === null) return '<h3>Affiliations</h3><p class="muted">Chargement…</p>';
+  if (!list.length) return '<h3>Affiliations</h3><p class="muted">Aucune affiliation pour le moment.</p>';
+  const rows = list.map((a) => {
+    const pending = (Number(a.pendingStars) || 0) + (Number(a.pendingUsd) || 0);
+    const btn = pending > 0
+      ? `<button type="button" class="btn btn-primary" data-action="admin-affiliate-settle" data-value="${esc(a.affiliateId)}">Solder</button>`
+      : '<span class="muted">Soldé</span>';
+    return `<div class="row-between"><span><b>${esc(a.code || a.affiliateId)}</b> · ${fmtInt(a.filleuls || 0)} filleul(s) · en attente : ${fmtInt(a.pendingStars || 0)} Stars / ${fmtUsd(a.pendingUsd || 0)} · versées : ${fmtInt(a.paidStars || 0)} Stars / ${fmtUsd(a.paidUsd || 0)}</span>${btn}</div>`;
+  }).join('');
+  return `<h3>Affiliations — commissions 20 % (180 jours)</h3>${rows}`;
+}
 function adminPanelHtml() {
   const info = state.adminInfo;
   if (info?.isAdmin) {
@@ -1506,6 +1558,8 @@ function adminPanelHtml() {
           <button type="button" class="btn" data-action="admin-logout">Se déconnecter (admin)</button>
         </div>`
       : `<p class="muted">Chargement du diagnostic…</p><button type="button" class="btn" data-action="admin-reload">Actualiser</button>`}
+    ${adminPromoHtml()}
+    ${adminAffiliatesHtml()}
   </div>`;
   }
   const configured = info?.admin_configured !== false;

@@ -140,8 +140,12 @@ export const api = {
   patterns: () => requestLab('/patterns'),
   movements: (params = {}) => requestLab(`/movements?${new URLSearchParams(params)}`),
   authStatus: () => fetchJson('/api', '/auth/status'),
-  checkout: (plan) => fetchJson('/api', '/billing/checkout', jsonPost(plan ? { plan } : {})),
-  cryptoCheckout: (plan) => fetchJson('/api', '/billing/crypto/checkout', jsonPost(plan ? { plan } : {})),
+  checkout: (plan, promoCode) => fetchJson('/api', '/billing/checkout', jsonPost({ ...(plan ? { plan } : {}), ...(promoCode ? { promoCode } : {}) })),
+  cryptoCheckout: (plan, promoCode) => fetchJson('/api', '/billing/crypto/checkout', jsonPost({ ...(plan ? { plan } : {}), ...(promoCode ? { promoCode } : {}) })),
+  promoValidate: (code) => fetchJson('/api', '/billing/promo/validate', jsonPost({ code })),
+  promoRedeem: (code) => fetchJson('/api', '/billing/promo/redeem', jsonPost({ code })),
+  affiliateClaim: (code) => fetchJson('/api', '/billing/affiliate/claim', jsonPost({ code })),
+  affiliateMe: () => fetchJson('/api', '/billing/affiliate/me'),
   adminStatus: () => fetchAdminJson('/api/auth/status'),
   adminLogin: async (passcode) => {
     const body = await fetchAdminJson('/api/auth/admin/login', jsonPost({ passcode }));
@@ -154,6 +158,11 @@ export const api = {
     return body;
   },
   adminLogout: () => setAdminToken(null),
+  adminPromoCodes: () => fetchAdminJson('/api/auth/admin/promo-codes'),
+  adminCreatePromo: (payload) => fetchAdminJson('/api/auth/admin/promo-codes', jsonPost(payload)),
+  adminDisablePromo: (code) => fetchAdminJson('/api/auth/admin/promo-codes/disable', jsonPost({ code })),
+  adminAffiliates: () => fetchAdminJson('/api/auth/admin/affiliates'),
+  adminSettleAffiliate: (affiliateId) => fetchAdminJson('/api/auth/admin/affiliates/settle', jsonPost({ affiliateId })),
   adminOverview: () => fetchAdminJson('/api/observatoire/overview'),
   adminCollect: (date) => fetchAdminJson('/api/observatoire/collect', jsonPost({ date })),
   alertes: () => fetchJson('/api/v2', '/alertes'),

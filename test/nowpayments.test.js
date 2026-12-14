@@ -69,7 +69,7 @@ test('formules crypto : défauts USD 6.5/26/260, surcharges env, repli si invali
   assert.equal(nowPaymentsBaseUrl({ nowPaymentsSandbox: true }), 'https://api-sandbox.nowpayments.io');
   assert.equal(nowPaymentsBaseUrl({}), 'https://api.nowpayments.io');
   assert.deepEqual(parseOrderId(buildOrderId('42', 'annual', 'abc-def')), {
-    telegramUserId: '42', planId: 'annual', nonce: 'abcdef',
+    telegramUserId: '42', planId: 'annual', nonce: 'abcdef', promoCode: null,
   });
   assert.equal(parseOrderId('commande-42'), null);
 });

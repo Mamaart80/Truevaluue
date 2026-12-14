@@ -131,3 +131,22 @@ visible dans son espace de l'app.
 Montant reçu inférieur au prix d'une formule : il ne donne aucun accès
 tant que le total dû n'est pas couvert. Seul un paiement soldé active ou
 prolonge l'abonnement.
+
+**Code promo**
+Avantage ponctuel créé par l'administrateur — réduction en pourcentage
+sur le prix d'une formule, ou jours offerts crédités immédiatement —
+valable jusqu'à sa date d'expiration ou l'épuisement de son plafond
+d'utilisations, et utilisable une seule fois par personne.
+
+**Affilié**
+Utilisateur qui recommande l'abonnement au moyen de son lien ou de son
+code affilié personnel.
+
+**Filleul**
+Utilisateur rattaché à un affilié par son premier lien ou code affilié :
+ce rattachement est définitif et ne peut pas être soi-même.
+
+**Commission**
+Part de 20 % du montant réellement payé par un filleul pendant les
+180 jours suivant son rattachement, due à son affilié et versée
+manuellement par l'administrateur.

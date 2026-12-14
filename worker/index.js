@@ -44,9 +44,21 @@ import {
   createNowPaymentsInvoice,
   evaluateIpnPayload,
   nextExpiryAfterCredit,
+  parseOrderId,
   verifyIpnSignature,
 } from '../src/nowpayments.js';
 import { sendDueExpiryReminders } from '../src/expiryReminders.js';
+import {
+  affiliateCodeForUserId,
+  affiliateIdFromStartParam,
+  affiliateStartParam,
+  createPromoService,
+  discountedStars,
+  discountedUsd,
+  normalizePromoCode,
+  promoReasonMessage,
+  recordCreditedPaymentPromo,
+} from '../src/promo.js';
 import { renderLegalPage } from '../site/legal.js';
 import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
@@ -241,6 +253,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   const blobStore = store || new SupabaseBlobStore(env, doFetch);
   const settings = new MiniSettings(blobStore);
   const alerts = new TelegramAlerts({ cfg, calibration: settings });
+  const promo = createPromoService(settings);
   const startedAt = Date.now();
   const labOptions = optionsWith({
     marginMethod: cfg.labMarginMethod,
@@ -1466,7 +1479,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (isApi) {
       const lim = apiLimiter(clientIp);
       if (lim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(lim.retryAfter), 'X-RateLimit-Limit': '120', 'X-RateLimit-Remaining': String(lim.remaining) });
-      const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
+      const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/billing/promo', '/api/billing/affiliate', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
       if (sensitivePaths.some((p) => path.startsWith(p))) {
         const slim = sensitiveLimiter(clientIp);
         if (slim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(slim.retryAfter), 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': String(slim.remaining) });
@@ -1688,11 +1701,21 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
             ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
             : null,
+        affiliate_code: affiliateCodeForUserId(auth.telegramUserId),
+        affiliate_start_param: affiliateStartParam(auth.telegramUserId),
       });
     }
     if (method === 'POST' && routePath === '/api/auth/telegram') {
       const verified = verifyTelegramInitData(body?.initData, cfg.telegramBotToken);
       if (!verified.ok) return errRes(401, verified.error);
+      // Attribution affiliée par lien bot (premier gagne, best effort).
+      try {
+        const affId = affiliateIdFromStartParam(verified.startParam);
+        if (affId) {
+          const attr = promo.recordAttribution(String(verified.user.id), affId);
+          if (attr.attributed) await flushState(ctx);
+        }
+      } catch { /* best effort */ }
       const paymentsEnabled = Boolean(cfg.paymentsEnabled);
       const sub = paymentsEnabled ? settings.getSubscription(verified.user.id) : null;
       const isPro = paymentsEnabled ? Boolean(sub?.active) : true;
@@ -1722,6 +1745,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
             sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
               ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
               : null,
+          affiliate_code: affiliateCodeForUserId(verified.user.id),
+          affiliate_start_param: affiliateStartParam(verified.user.id),
         },
       });
     }
@@ -1769,8 +1794,20 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const requestedPlan = body?.plan;
       const plan = !requestedPlan ? proPlanById(cfg, 'monthly') : proPlanById(cfg, requestedPlan);
       if (!plan) return errRes(400, 'Formule d’abonnement inconnue.');
-      const amountStars = plan.priceStars;
-      const invoicePayload = JSON.stringify({ telegramUserId: auth.telegramUserId, plan: plan.id, nonce: crypto.randomUUID() });
+      let promoRecord = null;
+      const promoInput = normalizePromoCode(body?.promoCode);
+      if (body?.promoCode && !promoInput) return errRes(400, promoReasonMessage('code_invalide'));
+      if (promoInput) {
+        const pv = promo.validateForUser(promoInput, auth.telegramUserId);
+        if (!pv.ok) return errRes(400, promoReasonMessage(pv.reason));
+        if (pv.code.type !== 'percent') return errRes(400, promoReasonMessage('code_non_reduction'));
+        promoRecord = pv.code;
+      }
+      const amountStars = promoRecord ? discountedStars(plan.priceStars, promoRecord.value) : plan.priceStars;
+      const invoicePayload = JSON.stringify({
+        telegramUserId: auth.telegramUserId, plan: plan.id, nonce: crypto.randomUUID(),
+        ...(promoRecord ? { promoCode: promoRecord.code } : {}),
+      });
       try {
         const tgResp = await doFetch(`https://api.telegram.org/bot${cfg.telegramBotToken}/createInvoiceLink`, {
           method: 'POST',
@@ -1786,7 +1823,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         });
         const tgBody = await tgResp.json().catch(() => null);
         if (!tgResp.ok || !tgBody?.ok || !tgBody?.result) return errRes(502, 'Impossible de générer la facture Telegram Stars.');
-        return jsonRes({ ok: true, invoice_url: tgBody.result, currency: 'XTR', amount_stars: amountStars, plan: plan.id, days: plan.days });
+        return jsonRes({
+          ok: true, invoice_url: tgBody.result, currency: 'XTR', amount_stars: amountStars, plan: plan.id, days: plan.days,
+          ...(promoRecord ? { promo_code: promoRecord.code, discount_percent: promoRecord.value, full_amount_stars: plan.priceStars } : {}),
+        });
       } catch {
         return errRes(502, 'Service de paiement Telegram temporairement indisponible.');
       }
@@ -1823,7 +1863,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         const userId = parsedPayload.telegramUserId || update.message?.from?.id;
         const plan = proPlanById(cfg, parsedPayload.plan || 'monthly');
         const chargeId = sp.telegram_payment_charge_id || null;
-        if (userId && plan && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= plan.priceStars) {
+        const promoRecord = normalizePromoCode(parsedPayload.promoCode) ? promo.getCode(parsedPayload.promoCode) : null;
+        const promoPercent = promoRecord?.type === 'percent' ? promoRecord.value : null;
+        const expectedStars = plan && promoPercent ? discountedStars(plan.priceStars, promoPercent) : plan?.priceStars;
+        if (userId && plan && sp.currency === 'XTR' && Number(sp.total_amount || 0) >= expectedStars) {
           const existing = settings.getSubscription(userId);
           // Anti-rejeu : paiements déjà crédités conservés par utilisateur
           // (liste dans les réglages) ; sans identifiant, aucun
@@ -1849,6 +1892,13 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
             });
             const seeded = existing?.charge_id && !processedCharges.includes(existing.charge_id) ? [existing.charge_id] : [];
             settings.setSetting(chargesKey, JSON.stringify([...processedCharges, ...seeded, chargeId]));
+            recordCreditedPaymentPromo(promo, {
+              userId: String(userId),
+              promoCode: promoPercent ? promoRecord.code : null,
+              paymentRef: chargeId,
+              currency: 'stars',
+              amountPaid: Number(sp.total_amount || 0),
+            });
           } else if (chargeId && existing?.charge_id === chargeId && !processedCharges.includes(chargeId)) {
             // Bloqué par le charge_id courant : le mémoriser dans la liste
             // pour qu'un rejeu après un paiement ultérieur reste bloqué.
@@ -1868,6 +1918,16 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const requestedPlan = body?.plan;
       const plan = !requestedPlan ? cryptoPlanById(cfg, 'monthly') : cryptoPlanById(cfg, requestedPlan);
       if (!plan) return errRes(400, 'Formule d’abonnement inconnue.');
+      let promoRecord = null;
+      const promoInput = normalizePromoCode(body?.promoCode);
+      if (body?.promoCode && !promoInput) return errRes(400, promoReasonMessage('code_invalide'));
+      if (promoInput) {
+        const pv = promo.validateForUser(promoInput, auth.telegramUserId);
+        if (!pv.ok) return errRes(400, promoReasonMessage(pv.reason));
+        if (pv.code.type !== 'percent') return errRes(400, promoReasonMessage('code_non_reduction'));
+        promoRecord = pv.code;
+      }
+      const expectedUsd = promoRecord ? discountedUsd(plan.priceUsd, promoRecord.value) : null;
       try {
         const invoice = await createNowPaymentsInvoice({
           cfg,
@@ -1875,6 +1935,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           plan,
           telegramUserId: auth.telegramUserId,
           nonce: crypto.randomUUID(),
+          promoCode: promoRecord?.code || null,
+          expectedUsd,
           ipnCallbackUrl: `${cfg.publicBaseUrl}/api/billing/nowpayments-ipn`,
           successUrl: `${cfg.publicBaseUrl}/?paiement=crypto-succes`,
           cancelUrl: `${cfg.publicBaseUrl}/?paiement=crypto-annule`,
@@ -1885,9 +1947,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           invoice_id: invoice.invoiceId,
           plan: plan.id,
           days: plan.days,
-          price_usd: plan.priceUsd,
+          price_usd: expectedUsd ?? plan.priceUsd,
           price_currency: 'usd',
           sandbox: invoice.sandbox,
+          ...(promoRecord ? { promo_code: promoRecord.code, discount_percent: promoRecord.value, full_price_usd: plan.priceUsd } : {}),
         });
       } catch {
         return errRes(502, 'Service de paiement crypto temporairement indisponible.');
@@ -1898,7 +1961,17 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const payload = body || {};
       const signature = request.headers.get('x-nowpayments-sig') || '';
       if (!verifyIpnSignature(payload, signature, cfg.nowPaymentsIpnSecret)) return errRes(401, 'Signature IPN invalide.');
-      const decision = evaluateIpnPayload(payload, cfg);
+      const parsedOrder = parseOrderId(payload.order_id);
+      let promoRecord = null;
+      let expectedUsd = null;
+      if (parsedOrder?.promoCode) {
+        promoRecord = promo.getCode(parsedOrder.promoCode);
+        const ipnPlan = cryptoPlanById(cfg, parsedOrder.planId);
+        if (promoRecord?.type === 'percent' && ipnPlan) {
+          expectedUsd = discountedUsd(ipnPlan.priceUsd, promoRecord.value);
+        }
+      }
+      const decision = evaluateIpnPayload(payload, cfg, expectedUsd);
       if (decision.action !== 'credit') return jsonRes({ ok: true, ignored: true, reason: decision.reason });
       const { telegramUserId, plan, paymentId, chargeId } = decision;
       const existing = settings.getSubscription(telegramUserId);
@@ -1918,12 +1991,102 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         });
         const seeded = String(existing?.charge_id || '').startsWith('np:') ? existing.charge_id.slice(3) : null;
         settings.setSetting(ledgerKey, JSON.stringify([...processed, ...(seeded && !processed.includes(seeded) ? [seeded] : []), paymentId]));
+        recordCreditedPaymentPromo(promo, {
+          userId: String(telegramUserId),
+          promoCode: promoRecord?.type === 'percent' ? promoRecord.code : null,
+          paymentRef: paymentId,
+          currency: 'usd',
+          amountPaid: Number(payload.price_amount),
+        });
         credited = true;
       } else if (existing?.charge_id === chargeId && !processed.includes(paymentId)) {
         settings.setSetting(ledgerKey, JSON.stringify([...processed, paymentId]));
       }
       await flushState(ctx);
       return jsonRes({ ok: true, credited });
+    }
+
+    // --- Codes promo & affiliation (parité Express) ---
+    if (method === 'POST' && routePath === '/api/billing/promo/validate') {
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session.');
+      const pv = promo.validateForUser(body?.code, auth.telegramUserId);
+      if (!pv.ok) return errRes(400, promoReasonMessage(pv.reason));
+      return jsonRes({
+        ok: true, code: pv.code.code, type: pv.code.type,
+        ...(pv.code.type === 'percent' ? { percent: pv.code.value } : { days: pv.code.value }),
+      });
+    }
+    if (method === 'POST' && routePath === '/api/billing/promo/redeem') {
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session.');
+      const uid = String(auth.telegramUserId);
+      const existing = settings.getSubscription(uid);
+      const credit = promo.freeDaysCredit({ code: body?.code, userId: uid, subscription: existing });
+      if (!credit.ok) return errRes(400, promoReasonMessage(credit.reason));
+      settings.upsertSubscription({
+        telegramUserId: uid, status: 'active', plan: existing?.plan || 'promo',
+        expiresAt: credit.expiresAt, chargeId: `promo:${credit.code.code}`,
+      });
+      promo.recordRedemption(credit.code.code, uid, { kind: 'free_days', ref: credit.code.code });
+      await flushState(ctx);
+      return jsonRes({ ok: true, code: credit.code.code, days: credit.days, expires_at: credit.expiresAt });
+    }
+    if (method === 'POST' && routePath === '/api/billing/affiliate/claim') {
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session.');
+      const r = promo.claimAffiliateCode(String(auth.telegramUserId), body?.code);
+      if (r.reason === 'auto_parrainage') return errRes(400, 'Vous ne pouvez pas vous parrainer vous-même.');
+      if (r.reason === 'code_affilie_invalide') return errRes(400, 'Code affilié invalide.');
+      if (r.attributed) await flushState(ctx);
+      return jsonRes({ ok: true, attributed: Boolean(r.attributed), affiliate_id: r.affiliateId || null });
+    }
+    if (method === 'GET' && routePath === '/api/billing/affiliate/me') {
+      if (!auth.authenticated || !auth.telegramUserId) return errRes(401, 'Ouvrez Truevalue depuis Telegram et authentifiez votre session.');
+      const me = promo.myAffiliate(String(auth.telegramUserId));
+      const username = String(cfg.telegramBotUsername || '').replace(/^@/, '').trim();
+      return jsonRes({
+        ok: true,
+        affiliate_code: me.code,
+        affiliate_link: username && me.startParam ? `https://t.me/${username}?start=${me.startParam}` : null,
+        attributed_to: me.attributedTo,
+        filleuls: me.filleuls,
+        pending_stars: me.pendingStars,
+        pending_usd: me.pendingUsd,
+        paid_stars: me.paidStars,
+        paid_usd: me.paidUsd,
+        entries_count: me.entries.length,
+      });
+    }
+    if (method === 'GET' && routePath === '/api/auth/admin/promo-codes') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      return jsonRes({ ok: true, codes: promo.listCodes() });
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/promo-codes') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      const r = promo.createCode(body || {});
+      if (!r.ok) return errRes(r.reason === 'code_existant' ? 409 : 400, promoReasonMessage(r.reason));
+      await flushState(ctx);
+      return jsonRes({ ok: true, code: r.code }, 201);
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/promo-codes/disable') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      const r = promo.disableCode(body?.code);
+      if (!r.ok) return errRes(r.reason === 'code_inconnu' ? 404 : 400, promoReasonMessage(r.reason));
+      await flushState(ctx);
+      return jsonRes({ ok: true, code: r.code });
+    }
+    if (method === 'GET' && routePath === '/api/auth/admin/affiliates') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      return jsonRes({ ok: true, affiliates: promo.summaries() });
+    }
+    if (method === 'POST' && routePath === '/api/auth/admin/affiliates/settle') {
+      const denied = requireAdmin(auth);
+      if (denied) return denied;
+      const r = promo.settleAffiliate(body?.affiliateId);
+      await flushState(ctx);
+      return jsonRes({ ok: true, settled: r });
     }
 
     // --- Alertes ---

@@ -152,7 +152,11 @@ export function verifyTelegramInitData(initData, botToken, maxAgeSecs = 86400) {
     return { ok: false, error: 'Utilisateur Telegram introuvable dans initData.' };
   }
 
-  return { ok: true, user, authDate };
+  // start_param (lien t.me/bot?start=…) : fait partie des données
+  // signées vérifiées ci-dessus — exploitable pour l'affiliation.
+  const startParamRaw = params.get('start_param');
+  const startParam = typeof startParamRaw === 'string' && startParamRaw ? startParamRaw.slice(0, 64) : null;
+  return { ok: true, user, authDate, startParam };
 }
 
 export function hashPasscode(passcode) {

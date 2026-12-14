@@ -55,16 +55,18 @@ export function nowPaymentsBaseUrl(cfg = {}) {
 }
 
 // order_id porté par la facture et rappelé dans chaque IPN :
-// tv-<telegramUserId>-<planId>-<nonce hex>. L'IPN est authentifié par
-// signature : l'order_id n'est pas une preuve en soi, juste le lien.
-export function buildOrderId(telegramUserId, planId, nonce) {
-  return `tv-${String(telegramUserId)}-${planId}-${String(nonce || '').replace(/-/g, '')}`;
+// tv-<telegramUserId>-<planId>-<nonce>[-<codePromo>]. L'IPN est
+// authentifié par signature : l'order_id n'est pas une preuve en soi,
+// juste le lien (le montant attendu remisé est revérifié côté serveur).
+export function buildOrderId(telegramUserId, planId, nonce, promoCode = null) {
+  const base = `tv-${String(telegramUserId)}-${planId}-${String(nonce || '').replace(/-/g, '')}`;
+  return promoCode ? `${base}-${promoCode}` : base;
 }
 
 export function parseOrderId(orderId) {
-  const m = /^tv-(\d+)-(weekly|monthly|annual)-([A-Za-z0-9]+)$/.exec(String(orderId || ''));
+  const m = /^tv-(\d+)-(weekly|monthly|annual)-([A-Za-z0-9]+)(?:-([A-Z0-9_-]+))?$/.exec(String(orderId || ''));
   if (!m) return null;
-  return { telegramUserId: m[1], planId: m[2], nonce: m[3] };
+  return { telegramUserId: m[1], planId: m[2], nonce: m[3], promoCode: m[4] || null };
 }
 
 // Tri récursif des clés (objets uniquement ; les tableaux conservent
@@ -104,15 +106,17 @@ export async function createNowPaymentsInvoice({
   plan,
   telegramUserId,
   nonce,
+  promoCode = null,
+  expectedUsd = null,
   ipnCallbackUrl,
   successUrl,
   cancelUrl,
 }) {
   const doFetch = fetchImpl ?? ((...args) => fetch(...args));
   const body = {
-    price_amount: plan.priceUsd,
+    price_amount: expectedUsd ?? plan.priceUsd,
     price_currency: 'usd',
-    order_id: buildOrderId(telegramUserId, plan.id, nonce),
+    order_id: buildOrderId(telegramUserId, plan.id, nonce, promoCode),
     order_description: `Truevalue Pro · ${plan.days} jours`,
     ipn_callback_url: ipnCallbackUrl,
     success_url: successUrl,
@@ -147,7 +151,7 @@ export async function createNowPaymentsInvoice({
 // Seul `finished` crédite. `partially_paid` ne crédite jamais seul : si
 // le total dû finit par être couvert, NOWPayments émet un IPN `finished`
 // qui créditera à ce moment-là.
-export function evaluateIpnPayload(payload, cfg = {}) {
+export function evaluateIpnPayload(payload, cfg = {}, expectedUsdOverride = null) {
   const status = String(payload?.payment_status || '').toLowerCase();
   if (status !== 'finished') {
     return { action: 'ignore', reason: status ? `status_${status}` : 'missing_status' };
@@ -160,8 +164,9 @@ export function evaluateIpnPayload(payload, cfg = {}) {
   if (!paymentId) return { action: 'ignore', reason: 'missing_payment_id' };
   const currency = String(payload.price_currency || 'usd').toLowerCase();
   if (currency !== 'usd') return { action: 'ignore', reason: 'currency_mismatch' };
+  const expectedUsd = Number(expectedUsdOverride) > 0 ? Number(expectedUsdOverride) : plan.priceUsd;
   const amount = Number(payload.price_amount);
-  if (!Number.isFinite(amount) || amount < plan.priceUsd - 0.001) {
+  if (!Number.isFinite(amount) || amount < expectedUsd - 0.001) {
     return { action: 'ignore', reason: 'amount_mismatch' };
   }
   return {
@@ -171,6 +176,7 @@ export function evaluateIpnPayload(payload, cfg = {}) {
     plan,
     paymentId,
     chargeId: `np:${paymentId}`,
+    promoCode: parsed.promoCode || null,
   };
 }
 

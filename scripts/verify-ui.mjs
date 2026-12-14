@@ -241,6 +241,10 @@ try {
     await page.evaluate(() => { window.location.hash = '#/admin'; });
     await page.waitForTimeout(500);
     check('Page dédiée #/admin : formulaire administrateur présent', ci(await text(), 'Administration') && ci(await text(), 'Code administrateur') && (await page.locator('#admin-passcode').count()) === 1);
+    await page.fill('#admin-passcode', 'test-admin-secret-123');
+    await page.getByRole('button', { name: 'Se connecter' }).click();
+    await page.waitForTimeout(1200);
+    check('Admin connecté : diagnostic, codes promo et affiliations présents', ci(await text(), 'Diagnostic de la collecte') && ci(await text(), 'Codes promo') && ci(await text(), 'Affiliations'));
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(500);
   }

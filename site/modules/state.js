@@ -67,10 +67,16 @@ export const state = {
   adminPasscodeDraft: '',
   adminError: null,
   adminDate: '',
+  adminPromoCodes: null,
+  adminAffiliates: null,
   // Abonnement Pro (/api/auth/status) : null tant que non chargé.
   proInfo: null,
   proBusy: false,
   proPlan: 'monthly',
+  // Code promo saisi/appliqué (réduction au checkout) et affiliation.
+  proPromoDraft: '',
+  proPromoApplied: null,
+  affiliateInfo: null,
   expUpcoming: false,
   expOpen: true,
   navSection: 'home',
