@@ -341,7 +341,7 @@ h1, h2, h3 {
 }
 h1 {
   font-size: clamp(3rem, 13vw, 8.2rem);
-  line-height: 0.86;
+  line-height: 1;
   margin: 0;
   max-width: 11ch;
   text-wrap: balance;
@@ -359,7 +359,7 @@ h1 em {
 #app .page-head h1 { font-size: clamp(2.8rem, 9vw, 5.5rem); max-width: none; }
 .page-sub { color: var(--muted); font-size: 1.1rem; margin: 14px 0 0; max-width: 62ch; text-wrap: pretty; }
 
-h2 { font-size: clamp(1.4rem, 4vw, 1.8rem); line-height: 1; }
+h2 { font-size: clamp(1.4rem, 4vw, 1.8rem); line-height: 1.08; }
 .section > h2, .panel h2, .section-head h2 { font-size: 1.7rem; margin: 0 0 10px; }
 
 .eyebrow {
@@ -1028,18 +1028,36 @@ input.admin-input::placeholder { color: var(--muted); }
 }
 .card-list > :last-child { border-bottom: 1px solid var(--line); }
 a.grow-row:hover, a.mrow:hover, .grow-row:hover { background: var(--hi); transform: translateX(6px); }
-.grow { flex: 1; min-width: 0; display: grid; gap: 3px; color: var(--ink); }
+.grow { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; color: var(--ink); }
 a.grow { text-decoration: none; }
 .grow b { font: 800 italic 1.35rem/1.1 var(--serif); text-transform: uppercase; overflow-wrap: anywhere; }
 .grow > .muted { font-size: 0.95rem; }
 .mrow-metric-fav { display: grid; gap: 1px; justify-items: end; min-width: 0; font-variant-numeric: tabular-nums; }
 .mrow-metric-fav b { font-size: 0.98rem; font-weight: 800; }
-.mrow-metric { text-align: right; flex: none; display: grid; gap: 2px; justify-items: end; font-variant-numeric: tabular-nums; }
+.mrow-metric { text-align: right; flex: 0 1 auto; min-width: 0; display: grid; gap: 2px; justify-items: end; font-variant-numeric: tabular-nums; }
 .mrow-metric > b { font: 800 italic 1.9rem/1 var(--serif); }
-.mrow-metric > span { text-align: right; }
+.mrow-metric > span { text-align: right; overflow-wrap: anywhere; }
 .mrow-metric .score { font-size: 1.6rem; }
+
+/* Colonne métrique bornée : le texte ROI long (« Meilleur marché : … »)
+   wrappe au lieu d'écraser la colonne libellé sur les lignes .grow-row. */
+@media (max-width: 760px) {
+  .mrow-metric { max-width: 44%; }
+  .mrow-metric .badge { white-space: normal; }
+  .grow .badge { white-space: normal; }
+}
+/* Lignes de match de marché : le favori du marché passe en pleine
+   largeur sous le match plutôt qu'en 3e colonne écrasée. */
+@media (max-width: 560px) {
+  .mrow { flex-wrap: wrap; }
+  .mrow-metric-fav {
+    flex: 1 1 100%; display: flex; flex-wrap: wrap;
+    align-items: baseline; gap: 4px 10px;
+    border-top: 1px solid var(--line); padding-top: 8px;
+  }
+}
 .mrow-time { width: 52px; flex: none; color: var(--muted); font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.mrow-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.mrow-main { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .mrow-main b { overflow-wrap: anywhere; }
 
 .dot-avatar, .old-av, .av {
@@ -1308,6 +1326,7 @@ details.comptages > summary:hover, .admin-disclosure summary:hover { color: var(
   .dialog { bottom: auto; top: 50%; transform: translate(-50%, -50%); max-width: 560px; }
 }
 .dialog h2 { margin-top: 0; color: #f2f5ee; font-size: clamp(2rem, 7vw, 3rem); }
+.dialog h1, .dialog h2, .dialog h3 { padding-right: 52px; }
 .dialog .muted, .dialog .gloss-row p { color: #a3ad9b; }
 .dialog .btn { border-color: #f2f5ee; color: #f2f5ee; }
 .dialog .btn.pri, .dialog .btn-primary { background: var(--volt); border-color: var(--volt); color: #0a0d0a; }
