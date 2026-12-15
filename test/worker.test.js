@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { cfgFromEnv, createWorkerApp } from '../worker/index.js';
-import { computeDayCounters, runCollectTick } from '../worker/collect.js';
+import { computeDayCounters, persistLab, runCollectTick } from '../worker/collect.js';
 import { MemoryBlobStore, MiniSettings, SupabaseBlobStore, dayKeyOf } from '../worker/store.js';
 import { signSessionToken } from '../src/auth.js';
 
@@ -441,6 +441,59 @@ test('collect tick résultats : le feed du jour appliqué aussi à la tranche ve
   assert.equal(persisted[0].results.homeScore, 0);
   assert.equal(persisted[0].results.awayScore, 1);
   assert.equal(store.getJson('lab-meta.json').dayIndex[yesterday].past, 1, 'compteurs de la veille reclassés en passé');
+});
+
+test('collect tick cotes : aujourd’hui entre dans la rotation même sans progression préalable', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const pastCollected = [dayStr(-3), dayStr(-2), dayStr(-1)];
+  const makeLab = (workerTick, labProgress) => ({
+    observations: [],
+    meta: { workerTick, collectedDays: [...pastCollected], labProgress: labProgress || {}, dayIndex: {} },
+  });
+
+  // Tick pair, aucune progression pour aujourd’hui : aujourd’hui est choisi.
+  {
+    const store = new MemoryBlobStore({});
+    const labStore = makeLab(7);
+    const client = fakeClient();
+    const tick = await runCollectTick({ client, store, labStore, labOptions, daysMode: true, loadDay: async () => [] });
+    assert.equal(tick.kind, 'odds');
+    assert.equal(tick.date, dayStr(0), 'tick pair sans progression : aujourd’hui');
+  }
+  // Tick impair, toujours aucune progression : une date future est choisie.
+  {
+    const store = new MemoryBlobStore({});
+    const labStore = makeLab(8);
+    const client = fakeClient();
+    const tick = await runCollectTick({ client, store, labStore, labOptions, daysMode: true, loadDay: async () => [] });
+    assert.equal(tick.kind, 'odds');
+    assert.notEqual(tick.date, dayStr(0), 'tick impair sans progression : futur d’abord');
+  }
+  // Progression existante pour aujourd’hui : il est terminé en priorité, même tick impair.
+  {
+    const store = new MemoryBlobStore({});
+    const labStore = makeLab(8, { [dayStr(0)]: { offset: 6, total: 20 } });
+    const client = fakeClient();
+    const tick = await runCollectTick({ client, store, labStore, labOptions, daysMode: true, loadDay: async () => [] });
+    assert.equal(tick.date, dayStr(0), 'progression en cours : aujourd’hui d’abord');
+  }
+});
+
+test('persistLab mode jours : un passage à vide conserve l’index d’un jour déjà compté', () => {
+  const store = new MemoryBlobStore({});
+  const today = dayStr(0);
+  const labStore = {
+    observations: [],
+    meta: { dayIndex: { [today]: { n: 5, up: 5, past: 0 } } },
+  };
+  persistLab(store, labStore, {}, { daysMode: true, changedDay: today, dayObservations: [], retentionDays: 365 });
+  assert.equal(labStore.meta.dayIndex[today].n, 5, 'entrée conservée malgré la slice vide');
+  assert.equal(store.texts.has(dayKeyOf(today)), false, 'aucun fichier vide écrit');
+
+  const fresh = { observations: [], meta: { dayIndex: {} } };
+  persistLab(store, fresh, {}, { daysMode: true, changedDay: today, dayObservations: [], retentionDays: 365 });
+  assert.equal(today in fresh.meta.dayIndex, false, 'jour inconnu à vide : toujours aucune entrée (comportement historique)');
 });
 
 test('worker cache : max-age=0 navigateur, s-maxage edge conservé sur les routes lourdes', async () => {
@@ -897,4 +950,20 @@ test('fusion état d’alertes avant flush : union des marques, abonnements du d
   assert.equal(merged.deferred.u1.length, 1);
   assert.equal(merged.lastSent.u1.fixtureId, 1, 'lastSent le plus récent gagne');
   assert.deepEqual(merged.updates, [1, 2, 3]);
+});
+
+test('SupabaseBlobStore : dropText sur un fichier sale ne casse pas le flush (PGRST102)', async () => {
+  const bodies = [];
+  const store = new SupabaseBlobStore(
+    { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'sb_test' },
+    async (url, init) => { bodies.push(init.body); return { ok: true, status: 201, text: async () => '' }; },
+  );
+  store.setJson('lab-day-2026-12-15.json', [{ fixtureId: 'X', results: { homeScore: null } }]);
+  store.dropText('lab-day-2026-12-15.json');
+  assert.equal(store.texts.has('lab-day-2026-12-15.json'), true, 'texte conservé tant que le fichier est sale');
+  const res = await store.flush();
+  assert.deepEqual(res.saved, ['lab-day-2026-12-15.json']);
+  const parsed = JSON.parse(bodies[0]);
+  assert.deepEqual(parsed.value, [{ fixtureId: 'X', results: { homeScore: null } }]);
+  assert.equal(parsed.key, 'lab-day-2026-12-15.json');
 });

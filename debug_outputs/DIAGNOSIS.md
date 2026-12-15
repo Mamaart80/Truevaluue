@@ -635,6 +635,103 @@ deux matchs jamais alertés.
 
 ---
 
+# Fichiers-jours du jour et du futur jamais persistés (2026-12-15, safe-debug)
+
+Symptôme (utilisateur, après le lot « matchs passés ») : les matchs
+d'aujourd'hui et des jours suivants peuvent manquer des listes
+« à venir » selon le chargement — l'isolat froid ne les voit pas,
+l'isolat chaud qui les a collectés les sert depuis sa mémoire.
+Méthode : lecture seule (base Supabase via REST, logs Worker en
+direct ~2 min, code de collecte/persistance). **Aucun code modifié.**
+
+## Faits établis
+
+- En base, les clés `lab-day-<date>.json` s'arrêtent au
+  **2026-12-14** (16 fichiers, 29/11 → 14/12). Celles du 15, 16, 17 et
+  18/12 sont **absentes**, alors que `lab-meta.dayIndex` porte des
+  compteurs pour le 16 (n=1), le 17 (n=1) et le 18 (n=3) — et plus
+  aucune entrée pour le 15 (le compteur `n=5` vu à 17:31 a disparu).
+- `labProgress` (en base, frais) : 16/12 offset 12/158, 17/12 offset
+  72/135, 18/12 offset 12/243 — **mis à jour aujourd'hui même** — et
+  **aucune entrée pour le 15/12** (aujourd'hui).
+- Les ticks tournent bien : logs directs « tick terminé » avec
+  `kind:"odds"` sur des dates futures et `kind:"results"` sur le 15,
+  `collectedAt` frais à quelques secondes. Le `stockage: []` des logs
+  est un **leurre** : le bail d'alertes (`alert_tick_lease`) flushe
+  tout au milieu du tick, le flush final ne trouve plus rien de sale.
+- L'écriture REST d'une clé neuve fonctionne (sonde 201/lecture/
+  suppression sur clé de diagnostic) : ce n'est pas un refus Supabase.
+
+## Mécanisme (lecture de code, worker/collect.js)
+
+1. **Aujourd'hui n'est jamais sélectionné par la branche cotes.**
+   La sélection (`collect.js:562-568`) prend la première date
+   manquante du passé, sinon `prog[today]` s'il existe, sinon une
+   date future (+1/+2/+3 en rotation). Or l'entrée de progression
+   du jour n'est créée que par une collecte du jour — que seuls les
+   passages « futurs » de la veille peuvent produire — et elle est
+   **supprimée dès que le lot est complet** (`finalizeCollectMeta`,
+   `collect.js:335`). Un jour dont les passages en futur n'ont rien
+   construit (voir 2) n'a donc jamais d'entrée de progression, et le
+   jour même n'est jamais choisi : la collecte du jour dépend
+   entièrement des passages de la veille.
+2. **Les passages futurs produisent souvent zéro observation.**
+   `collectDaily` ne conserve que les matchs couvrant ≥3 marchés Lab
+   (`hasLabMarkets`, `src/flashscore.js:749`) ; pour des dates
+   futures, les marchés sont souvent incomplets ou fermés → `built`
+   vide, `skipped`/`noOdds` comptent, mais l'offset avance
+   (`nextOffset`) quand même. La progression visible en base
+   (12/158, 72/135…) est exactement ce balayage à vide.
+3. **Un passage à vide efface l'entrée d'index mais n'écrit rien.**
+   `persistLab` en mode jours : slice retenue vide →
+   `delete dayIndex[date]`, aucun `setJson` du fichier
+   (`collect.js:236-243`). Si un passage précédent avait construit
+   5 observations (cas du 15/12 à 17:31, `n=5` en index), un passage
+   ultérieur en isolat froid — où `loadDay` ne retrouve pas ces
+   observations faute de fichier persisté — repart de zéro, ne
+   reconstruit rien ce tick-là, et **efface l'entrée d'index** : le
+   jour disparaît des compteurs alors que ses observations vivent
+   encore dans la mémoire d'autres isolats. C'est le mécanisme qui
+   a fait passer le total overview de 1082 à 1077 lors de la
+   migration de compteurs (recalcul depuis des listes vides en
+   isolat froid — la garde anti-écrasement ajoutée ensuite protège
+   les compteurs existants, pas les entrées déjà perdues).
+
+## Conséquences observées
+
+- Listes « à venir » vides ou tronquées en isolat froid (sonde prod :
+  `when=up` total=0 alors que les compteurs futurs portent 5 matchs),
+  correctes en isolat chaud — d'où un affichage inconstant d'un
+  chargement à l'autre, indépendant du correctif de fraîcheur.
+- Les agrégats « meilleures configurations » s'appuient sur les jours
+  persistés (passés) : fiables. Seuls le jour courant et le futur
+  sont concernés.
+
+## Catégorie de cause
+
+Ordonnancement de la collecte (sélection de date par progression
+plutôt que par le calendrier) combiné à des passages à vide qui
+effacent l'index sans rien persister, dans un runtime où la mémoire
+d'isolat ne survit pas aux invocations : les observations du jour
+ne franchissent jamais durablement le seuil de la base tant qu'aucun
+passage n'a construit un lot non vide *et* flushé dans le même
+isolat vivant. Pas un défaut de transport (REST vérifié) ni de flush
+(les logs « stockage vide » s'expliquent par le bail d'alertes).
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+1. Sélection des dates cotes : inclure aujourd'hui dans la rotation
+   tant qu'il n'est pas dans `collectedDays` (alterner aujourd'hui /
+   futur), au lieu d'exiger une entrée de progression préexistante.
+2. `persistLab` : un passage à vide ne doit pas effacer un index
+   existant non vide (même garde que la migration) ; un jour avec
+   observations retenues doit toujours écrire son fichier.
+3. Journaliser les erreurs de flush (`stockage.errors`) dans la ligne
+   « tick terminé » pour rendre le prochain écart visible au lieu
+   d'être avalé.
+
+---
+
 # Matchs déjà passés affichés « à venir » sans résultat vérifié (2026-12-15, safe-debug)
 
 Symptôme (utilisateur) : « je vois encore deux matchs sur la page
@@ -847,3 +944,47 @@ calcul.
   venir » ? Si oui, le lot 1 seul ne suffit pas à l'expliquer
   entièrement et le cache edge/300 s + rotation des résultats
   deviennent la cause principale.
+
+---
+
+# Addendum — cause racine confirmée des fichiers-jours absents (2026-12-15)
+
+La vérification prod du lot fichiers-jours a livré la cause racine
+définitive, par les logs du Worker (lot 3 d'observabilité) :
+
+- À chaque tick cotes sur une date nouvelle, le flush échoue :
+  `Supabase put lab-day-2026-12-15.json: HTTP 400
+  {"code":"PGRST102","message":"Empty or invalid json"}`.
+- Mécanisme : `SupabaseBlobStore.flush()` reconstruit le corps
+  depuis `texts.get(file)`. Or le tick d'alertes charge les
+  fichiers-jours aujourd'hui → +7 jours puis appelle
+  `blobStore.dropText(dayKeyOf(d))` sur chacun
+  (`worker/index.js:1346`), et `ensureObservationsLoaded` fait de
+  même après assemblage (`:334`). `dropText` supprimait le texte
+  brut **même pour un fichier sale** marqué par le tick de collecte
+  quelques instants plus tôt : au flush, `texts.get()` vaut
+  `undefined`, le corps devient
+  `{"key":"…","value":undefined,"raw":undefined}` — JSON invalide,
+  rejeté en PGRST102 à chaque tentative, indéfiniment. Les fichiers
+  existants (jusqu'au 14/12) survivaient parce que leurs écritures
+  réussies étaient antérieures à tout dropText dans leur tick
+  d'écriture (migration du 11/12 flushée avant les alertes) ;
+  leurs *mises à jour* ultérieures (résultats) échouaient de même
+  en silence — d'où des contenus figés à leur première écriture.
+- Le `stockage: []` des logs de tick n'était pas l'anomalie : le
+  bail d'alertes flushe tout au milieu du tick ; le flush final ne
+  trouve plus rien — sauf les fichiers en échec permanent, qui ne
+  produisaient aucun signal tant que `stockageErreurs` n'était pas
+  journalisé (lot 3).
+
+Correctif (déployé, Worker `7ddefe1b`) : `dropText` ne libère plus
+le texte d'un fichier `dirty`, et `flush()` replie sur le cache
+parsé si le texte manque (défense en profondeur) ; test de
+régression dropText+flush. Preuve prod : la clé
+`lab-day-2026-12-15.json` est apparue en base au tick de
+complétion de la collecte du jour (19:37Z), là où elle était
+absente depuis des jours malgré des ticks cotes quotidiens
+complets. Les lots 1+2 du plan précédent (sélection du jour dans
+la rotation, garde anti-effacement d'index) restent en place :
+ils traitent la partie ordonnancement, ce addendum traite la
+partie persistance — les deux étaient nécessaires.

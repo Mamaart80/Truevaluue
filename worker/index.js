@@ -2200,7 +2200,13 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     await refreshCoreIfStale();
     try {
       const result = await handleCollectTickInternal(ctx);
-      console.log('[worker] tick terminé:', JSON.stringify({ kind: result.tick?.kind, date: result.tick?.date, alertes: result.alertes?.envoyees, stockage: result.stockage?.saved }));
+      console.log('[worker] tick terminé:', JSON.stringify({
+        kind: result.tick?.kind,
+        date: result.tick?.date,
+        alertes: result.alertes?.envoyees,
+        stockage: result.stockage?.saved,
+        ...(result.stockage?.errors?.length ? { stockageErreurs: result.stockage.errors.slice(0, 5) } : {}),
+      }));
       return result;
     } catch (err) {
       console.error('[worker] tick cron impossible:', err?.message || err);

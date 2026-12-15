@@ -240,7 +240,10 @@ export function persistLab(store, labStore, metaUpdates, { observationsChanged =
       if (dayObservations.length) {
         dayIndex[changedDay] = computeDayCounters(dayObservations);
         store.setJson(dayKeyOf(changedDay), dayObservations);
-      } else {
+      } else if (!(dayIndex[changedDay]?.n > 0)) {
+        // Passage à vide : ne pas effacer un jour déjà indexé (ses
+        // observations peuvent vivre dans la mémoire d'autres
+        // isolats tant que son fichier n'est pas persisté).
         delete dayIndex[changedDay];
       }
     }
@@ -569,8 +572,16 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
   const prog = progressOf(meta);
   let date = forcedDate || missing[0] || null;
   if (!date) {
-    if (prog[today]) date = today;
-    else {
+    if (prog[today]) {
+      date = today;
+    } else if (!collectedDaysSet(meta).has(today) && tick % 2 === 0) {
+      // Aujourd'hui pas encore entamé (aucune progression) : le faire
+      // entrer en rotation un tick sur deux avec les dates futures —
+      // sinon il ne serait collecté que la veille comme date future,
+      // et un jour manqué à ce moment-là ne serait jamais repris
+      // le jour même (sélection par progression préexistante).
+      date = today;
+    } else {
       const futurePick = [1, 2, 3][tick % 3];
       date = new Date(nowMs + futurePick * 86_400_000).toISOString().slice(0, 10);
     }

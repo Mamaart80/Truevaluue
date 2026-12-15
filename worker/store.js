@@ -148,8 +148,12 @@ export class SupabaseBlobStore {
   }
 
   // Libere le texte brut d'un fichier deja parse (memoire d'isolate) : la
-  // valeur parsee reste en cache et setJson recreera le texte au flush.
+  // valeur parsee reste en cache. JAMAIS sur un fichier sale : le flush
+  // reconstruit le corps depuis texts.get(file) — apres un drop, ce
+  // serait undefined et le corps JSON invalide (PGRST102 a chaque tick
+  // pour les fichiers-jours dropText-es entre setJson et flush).
   dropText(file) {
+    if (this.dirty.has(file)) return;
     this.texts.delete(file);
   }
 
@@ -209,7 +213,13 @@ export class SupabaseBlobStore {
       ...(this.dirty.has('lab-meta.json') ? ['lab-meta.json'] : []),
     ];
     for (const file of ordered) {
-      const text = this.texts.get(file);
+      // Repli sur le cache parse si le texte brut a ete libere (dropText
+      // historique) : sans texte, le corps serait du JSON invalide.
+      const text = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (text === undefined) {
+        errors.push({ key: file, error: 'contenu absent au flush' });
+        continue;
+      }
       // Corps construit par concatenation : `text` est deja la forme
       // serialisee de la valeur, inutile de re-parser puis re-serialiser
       // des megabiets a chaque flush.
@@ -221,7 +231,10 @@ export class SupabaseBlobStore {
           body,
           signal: AbortSignal.timeout(30_000),
         });
-        if (!res.ok) throw new Error(`Supabase put ${file}: HTTP ${res.status}`);
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '');
+          throw new Error(`Supabase put ${file}: HTTP ${res.status} ${detail.slice(0, 240)}`);
+        }
         this.synced.set(file, digestOf(text));
         this.dirty.delete(file);
         saved.push(file);
@@ -248,7 +261,7 @@ export class MemoryBlobStore {
   async loadDays(days) {
     return { loaded: (days || []).map((d) => dayKeyOf(d)).filter((k) => this.texts.has(k)) };
   }
-  dropText(file) { this.texts.delete(file); }
+  dropText(file) { if (!this.dirty.has(file)) this.texts.delete(file); }
   async deleteKey(file) {
     this.texts.delete(file);
     this.parsed.delete(file);

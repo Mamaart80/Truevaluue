@@ -776,6 +776,81 @@ compteurs recalculés du lot 1 sont régénérables dans les deux sens —
 le drapeau de migration devra être retiré au revert pour recalculer,
 ou accepté tel quel si la définition revert est l'ancienne).
 
+---
+
+# Plan — fichiers-jours du jour/futur jamais persistés (safe-debug, 2026-12-15)
+
+Diagnostic : section « Fichiers-jours du jour et du futur jamais
+persistés » de `debug_outputs/DIAGNOSIS.md`. **Aucune implémentation
+avant approbation explicite.** Risque moyen (sélection des dates de
+collecte + persistance des jours, cœur du Worker) : sauvegarde
+recommandée = un commit séparé par lot après approbation, retour =
+revert du commit du lot. Aucun changement de cadence (1 micro-lot
+cotes/tick, budget subrequests inchangé), aucun déploiement sans
+demande séparée.
+
+## Lot 1 — Aujourd'hui fait partie de la rotation cotes
+
+- `worker/collect.js` (sélection de date, branche cotes) : quand
+  aucune date passée n'est manquante, alterner aujourd'hui et les
+  dates futures au lieu d'exiger `prog[today]` — par exemple :
+  aujourd'hui prioritaire tant qu'il n'est pas dans
+  `collectedDays`, futur en alternance (un tick sur deux), pour ne
+  pas affamer la préparation J+1/J+2.
+- Le passage « futur » continue de créer la progression du jour dès
+  la veille (comportement actuel conservé).
+
+## Lot 2 — Un passage à vide n'efface ni l'index ni l'existant
+
+- `persistLab` (mode jours) : si la slice retenue est vide alors que
+  l'index porte déjà un compteur `n > 0` pour ce jour, **conserver
+  l'entrée** (et ne pas réécrire le fichier) au lieu de la supprimer —
+  même garde que la migration de compteurs. Suppression réservée
+  aux jours réellement vidés par la rétention (`pruneCandidateOf` /
+  `applyRetentionToSlice`, inchangés).
+- `collectOneDateDays` : un lot à `built = 0` avec une slice existante
+  chargée ne doit pas non plus la perdre (le merge actuel conserve
+  déjà la slice ; seul le cas « slice chargée vide » perd l'index —
+  couvert par la garde ci-dessus).
+
+## Lot 3 — Observabilité du flush
+
+- Ligne « tick terminé » du handler scheduled : inclure
+  `stockage.errors` (clés + messages bornés) quand le flush en
+  rapporte, pour qu'un échec d'écriture de fichier-jour soit visible
+  dans les logs au lieu d'être exactement le silence qui a masqué
+  cette anomalie. Aucun changement de comportement.
+
+## Exclus explicitement
+
+- Changer les lots de collecte (6 cotes/tick) ou le throttle
+  Flashscore ; forcer une écriture de fichier vide (un jour sans
+  aucun match construit reste sans fichier, mais garde son entrée
+  d'index à zéro s'il n'en avait pas — comportement actuel).
+- Toucher à la migration de compteurs v2 déjà appliquée en prod
+  (drapeau posé) : les jours déjà reclassés le restent.
+
+## Tests et vérification (par lot, puis finale)
+
+1. Unitaires : sélection de date (aujourd'hui absent de
+   `labProgress` mais pas de `collectedDays` → choisi en alternance
+   avec le futur) ; `persistLab` à vide sur jour indexé `n > 0` →
+   entrée conservée, aucun `setJson` du fichier ; passage à vide sur
+   jour inconnu → comportement actuel (rien).
+2. Rejeu prod (après déploiement séparé) : la clé
+   `lab-day-<aujourd'hui>.json` apparaît en base au fil des ticks
+   cotes non vides ; `when=up` sert les matchs du jour en isolat
+   froid (nouvelle sonde navigateur/requête API) ; les logs de tick
+   montrent les fichiers sauvegardés et, le cas échéant, leurs erreurs.
+3. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`.
+
+## Déploiement
+
+Commit/push/déploiement = accord explicite séparé (AGENTS.md), un
+commit par lot. Retour arrière : revert du commit du lot (aucune
+migration de données ; les fichiers-jours nouvellement persistés
+restent valides pour l'ancien code, qui sait les relire).
+
 ## Mise en œuvre (2026-12-15, approbation utilisateur « Oui, lots 1+2 »)
 
 - **Lot 1** : helper partagé `matchPhase` (+ `UPCOMING_GRACE_MS`
@@ -984,3 +1059,56 @@ timeline depuis le chargement) : batch initial à 0 s, aucun refetch
 aux ticks 30/60 s (frais), **refetch complet des 7 requêtes à +90 s**
 (âge > TTL), aucun erreur JS. `verify:ui` rejoué vert (55 contrôles).
 Commit/push : demande explicite séparée.
+
+---
+
+# Mise en œuvre — fichiers-jours du jour/futur (2026-12-15, approbation lots 1+2+3)
+
+Diagnostic : section « Fichiers-jours du jour et du futur jamais
+persistés » de `debug_outputs/DIAGNOSIS.md`. Approbation :
+utilisateur, « Oui, lots 1+2+3 ». Sauvegarde : commits séparés par
+lot après approbation, retour = revert du commit du lot. Aucun
+déploiement sans demande séparée.
+
+- **Lot 1 (sélection)** : branche cotes de `runCollectTick` —
+  aujourd'hui entre dans la rotation un tick sur deux tant qu'il
+  n'est pas dans `collectedDays` (progression existante toujours
+  prioritaire), les dates futures gardent l'autre tick.
+- **Lot 2 (garde)** : `persistLab` mode jours — une slice retenue
+  vide ne supprime plus l'entrée d'index d'un jour déjà compté
+  (`n > 0` conservé, aucun fichier vide écrit) ; suppression
+  inchangée pour les jours inconnus et via la rétention.
+- **Lot 3 (observabilité)** : la ligne « tick terminé » du handler
+  scheduled inclut `stockageErreurs` (5 premières) quand le flush
+  rapporte des erreurs.
+
+Tests ajoutés (`test/worker.test.js`) : sélection du jour sans
+progression préalable (tick pair → aujourd'hui, impair → futur,
+progression existante prioritaire), garde `persistLab` (index
+conservé sur passage à vide, inchangé sur jour inconnu).
+Vérifications locales : `build`, `lint`, **245 tests**, `verify:ui`
+verts. Commit/push/déploiement : en attente d'une demande explicite
+séparée ; après déploiement, contrôle prod attendu : la clé
+`lab-day-<aujourd'hui>.json` apparaît en base au fil des ticks cotes
+non vides et les « à venir » du jour servent en isolat froid.
+
+## Correctif complémentaire persistance (2026-12-15, lot 4)
+
+La vérification prod a révélé la cause racine de l'absence des
+fichiers-jours (détail dans `DIAGNOSIS.md`, addendum) :
+`dropText()` libérait le texte brut d'un fichier-jour **sale**
+(écrit par le tick de collecte, pas encore flushé) pendant le
+chargement des alertes, et `flush()` reconstruisait alors un corps
+JSON invalide (`value: undefined`) rejeté en PGRST102 à chaque tick.
+
+- `worker/store.js` : `dropText` ne libère plus le texte d'un
+  fichier `dirty` (parité `MemoryBlobStore`) ; `flush()` replie sur
+  le cache parsé si le texte manque, et journalise le contenu
+  absent au lieu d'envoyer un corps invalide.
+- Test de régression (`test/worker.test.js`) : `setJson` →
+  `dropText` → `flush` produit un corps valide et sauvegarde le
+  fichier.
+- Preuve prod (Worker `7ddefe1b`) : `lab-day-2026-12-15.json`
+  apparue en base au tick de complétion (19:37Z), là où aucun
+  fichier du jour n'avait jamais persisté. Commit/push : demande
+  explicite séparée.
