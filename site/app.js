@@ -681,7 +681,7 @@ async function ensureAdmin() {
   } finally {
     state._adminLoading = false;
   }
-  if (state.route.name === 'espace') renderPage(true);
+  if (state.route.name === 'espace' || state.route.name === 'admin') renderPage(true);
 }
 
 async function loadAlerts() {

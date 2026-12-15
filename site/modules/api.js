@@ -158,10 +158,13 @@ export const api = {
     return body;
   },
   adminLogout: () => setAdminToken(null),
-  adminPromoCodes: () => fetchAdminJson('/api/auth/admin/promo-codes'),
+  // Les listes sont déballées ici : les vues attendent des tableaux
+  // (l'enveloppe {ok, codes|affiliates} avait rendu la liste bloquée
+  // sur « Chargement… » — l'objet n'est pas un Array).
+  adminPromoCodes: async () => (await fetchAdminJson('/api/auth/admin/promo-codes')).codes || [],
   adminCreatePromo: (payload) => fetchAdminJson('/api/auth/admin/promo-codes', jsonPost(payload)),
   adminDisablePromo: (code) => fetchAdminJson('/api/auth/admin/promo-codes/disable', jsonPost({ code })),
-  adminAffiliates: () => fetchAdminJson('/api/auth/admin/affiliates'),
+  adminAffiliates: async () => (await fetchAdminJson('/api/auth/admin/affiliates')).affiliates || [],
   adminSettleAffiliate: (affiliateId) => fetchAdminJson('/api/auth/admin/affiliates/settle', jsonPost({ affiliateId })),
   adminOverview: () => fetchAdminJson('/api/observatoire/overview'),
   adminCollect: (date) => fetchAdminJson('/api/observatoire/collect', jsonPost({ date })),

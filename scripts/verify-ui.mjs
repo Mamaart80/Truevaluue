@@ -244,7 +244,8 @@ try {
     await page.fill('#admin-passcode', 'test-admin-secret-123');
     await page.getByRole('button', { name: 'Se connecter' }).click();
     await page.waitForTimeout(1200);
-    check('Admin connecté : diagnostic, codes promo et affiliations présents', ci(await text(), 'Diagnostic de la collecte') && ci(await text(), 'Codes promo') && ci(await text(), 'Affiliations'));
+    const adminText = await text();
+    check('Admin connecté : listes chargées (pas bloquées en « Chargement… »)', ci(adminText, 'Diagnostic de la collecte') && !ci(adminText, 'Chargement des codes promo') && ci(adminText, 'Aucun code promo') && ci(adminText, 'Aucune affiliation'));
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(500);
   }
