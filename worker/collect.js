@@ -442,9 +442,13 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
   if (!forcedDate && tick % 5 === 0 && typeof client.collectResults === 'function') {
     if (daysMode) {
       const idx = meta.dayIndex || {};
+      // Plus récente d'abord : les scores du jour se reflètent en
+      // quelques minutes ; les jours anciens se rattrapent ensuite
+      // (même budget, une date par tick résultats).
       const candidates = Object.keys(idx)
         .filter((d) => windowDaysSet.has(d) && (idx[d]?.up || 0) > 0)
-        .sort();
+        .sort()
+        .reverse();
       const date = candidates[0] || today;
       try {
         const report = await client.collectResults(date);
@@ -473,8 +477,8 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
     const missing = [...new Set((labStore.observations || [])
       .filter((o) => !Number.isFinite(o.results?.homeScore) || !Number.isFinite(o.results?.awayScore))
       .map((o) => String(o.date || '').slice(0, 10))
-      .filter((d) => windowDaysSet.has(d)))].sort();
-    const date = missing.sort()[0] || today;
+      .filter((d) => windowDaysSet.has(d)))].sort().reverse();
+    const date = missing[0] || today;
     try {
       const report = await client.collectResults(date);
       const applied = applyLabResultData(labStore.observations || [], report.resultData, date);

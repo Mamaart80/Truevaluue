@@ -461,9 +461,15 @@ export function loadMarges() {
   return state._margesLoading;
 }
 
+// Fraîcheur des données d'écran : au-delà de ce délai, un chargement
+// non forcé (navigation, retour au premier plan, intervalle) refetch
+// réellement au lieu de resservir le premier instantané de session.
+export const DATA_TTL_MS = 60_000;
+
 export async function loadObservatoire(force = false) {
-  if (!force && state.data) return state.data;
-  if (force) clearMatchesPages();
+  const stale = !state.data || !state.loadedAt || Date.now() - state.loadedAt >= DATA_TTL_MS;
+  if (!force && state.data && !stale) return state.data;
+  clearMatchesPages();
   // Chaque source est independante : une defaillance transitoire (isolate
   // froid, 5xx) degrade son bloc au lieu de vider tout l'ecran.
   const emptyPage = { matchs: [], total: 0, counts: null, leagues: [], dates: [], params: {} };
@@ -623,6 +629,10 @@ export async function loadObservatoire(force = false) {
       : evaluableStats(matches),
   };
   migrateFollows(data);
+  // Seul un vrai fetch avance l'horodatage de fraîcheur : l'assigner
+  // aussi sur un retour cache (ancien ensureData) repoussait le TTL à
+  // chaque tick et verrouillait l'écran sur son premier instantané.
+  state.loadedAt = Date.now();
   return data;
 }
 

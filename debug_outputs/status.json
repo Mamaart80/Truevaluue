@@ -1,38 +1,42 @@
 {
-  "current_subject": "Alertes en triple pour le meme match + matchs a venir suivis jamais alertes (couverture)",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (sections Alertes en triple + Reponses de l'utilisateur, 2026-12-14)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section alertes en triple, lots 1-6 + mise en oeuvre)",
+  "current_subject": "Donnees de la page d'accueil qui ne s'actualisent pas (client sans politique de fraicheur + cache edge/navigateur 300 s)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Donnees de la page d'accueil qui ne s'actualisent pas, 2026-12-15)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section donnees d'accueil, lots 1-3 + mise en oeuvre et correctif loadedAt, 2026-12-15)",
   "status": "deployed",
-  "approval": "Utilisateur : « tu as mon feu vert » (lots 1-4), « oui » (lot 6), puis « commite et push et deploie » (2026-12-14). Commits 0cb6b5f (CSS) et 458d1cd (alertes) pousses sur origin/main ; Worker deploye (version 35f13247-30d9-41fa-a817-44b2306f6a1d).",
-  "likely_cause_category": "Etat d'envoi non atomique entre invocations serverless concurrentes/ephemeres (marques sent en memoire jusqu'au flush final, ecritures store-meta.json entieres depuis des copies perimees, cron chaque minute) ; couverture limitee par la tranche du jour traite en mode jours et la fenetre de fraicheur de 6 h depuis firstCapturedAt.",
+  "approval": "Utilisateur : « Oui, avec le lot 3 aussi » (implementation), « Deploye maintenant » (deploiement, 2026-12-15). Commit/push non encore demandes pour ce lot.",
+  "likely_cause_category": "Absence de politique de fraicheur cote client (loadObservatoire sert l'etat en memoire indefiniment des que force=false, aucun TTL ni rafraichissement periodique/au retour au premier plan, navigation sans refetch, horodatage jamais relu) ; secondairement cache edge + navigateur de 300 s sur les routes configurations/performance sans version de donnees dans la cle ; contributif : rotation des resultats 1 date/5 min en commencant par la plus ancienne.",
   "evidence": [
-    "Avant correctif (simulation fidele du Worker) : ticks concurrents = doublon, flush perdu repete = triplement, minuit Paris = reaerte, dates dupliquees = doublons intra-tick ; suivis recouvrants et heures calmes exclus.",
-    "Apres correctif (local) : 207/207 tests dont 7 nouveaux ; build/lint/verify:ui verts ; sonde navigateur CSS propre a 390/320 fr/en/es/ru.",
-    "Prod apres deploiement : /api/health 200 {ok:true} ; accueil 200 ; /api/v2/alertes anonyme 401 (attendu) ; /api/observatoire/overview anonyme 403 « Abonnement Pro requis » (verrouillage serveur du lot Pro, attendu). Assets CSS mis a jour au deploiement (2 fichiers uploades)."
+    "Avant correctif (reproduction navigateur prod) : 7 requetes au chargement initial, +0 apres navigation Explorer -> Accueil, +0 pendant 65 s d'inactivite visible, +7 apres clic Actualiser avec corps configurations identique (368 507 o, cf-cache-status HIT age=72 sur l'API).",
+    "Backend sain pendant le diagnostic : lab-meta collectedAt vieux de 24 s, workerTick 4191 -> 4192 en 70 s.",
+    "Apres correctif (local) : 239/239 tests dont TTL client, rotation resultats (date du jour d'abord) et en-tete max-age=0 ; build/lint/verify:ui verts.",
+    "Correctif complementaire loadedAt : la sonde prod intermediaire a revele qu'ensureData reappliquait loadedAt meme sur retour cache (TTL repousse a chaque tick, refetch bloquee) — instrumentation par endpoint : intervalle actif toutes les 30 s mais 0 requete ; apres deplacement de loadedAt dans loadObservatoire (vrai fetch uniquement) : batch initial a 0 s, aucun refetch aux ticks 30/60 s, refetch complet des 7 requetes a +90 s, aucune erreur JS."
   ],
   "implemented_fix": [
-    "Lot 1 : bail d'exclusion alert_tick_lease (120 s, flush a la pose, liberation en finally) dans TelegramAlerts._evaluateLab.",
-    "Lot 2 : flush durable apres chaque envoi reussi (MiniSettings.flush), _deliver sans retry interne sur le chemin tick, budget Worker 25 -> 10 tentatives/tick ; fusion anti-ecrasement de l'etat d'alertes avant chaque flush Worker (mergeAlertsStateBeforeFlush).",
-    "Lot 3 : bucket sent par jour du match (une fixture = une alerte, plus de reaerte apres minuit Paris).",
-    "Lot 4 : deduplication intra-tick des candidates (fixture + jour UTC de l'instant + equipes).",
-    "Lot 6 : fenetre de fraicheur 6 h reservee au mode general (les perimetres suivis recoivent les matchs a venir deja en base) ; le tick Worker charge les fichiers-jours aujourd'hui -> +7 jours ; la rotation de collecte visite demain/+2/+3 jours une fois aujourd'hui termine.",
-    "CSS (lot precedent, meme deploiement) : colonne ROI bornee a 44% sous 760px, grilles internes minmax(0,1fr), favori du marche pleine largeur sous 560px, h1 line-height 1 / h2 1.08, reserve titres de dialogue."
+    "Lot 1 : DATA_TTL_MS=60s dans loadObservatoire (cache seulement si frais, clearMatchesPages a chaque refetch, loadedAt pose uniquement au terme d'un vrai fetch) ; ensureData(false) a la navigation vers les ecrans de donnees, intervalle de controle 30 s si visible, visibilitychange au retour au premier plan (site/modules/core.js, site/app.js).",
+    "Lot 2A : Cache-Control public, max-age=0, s-maxage=<ttl> dans edgeCachedJson (worker/index.js) — l'edge garde son TTL, le navigateur revalide.",
+    "Lot 3 : candidates resultats triees decroissantes (aujourd'hui d'abord) dans worker/collect.js (branches mode jours et legacy)."
   ],
   "deployment": {
-    "code_commits": ["0cb6b5f", "458d1cd"],
-    "origin": "origin/main",
-    "worker_version": "35f13247-30d9-41fa-a817-44b2306f6a1d",
-    "date": "2026-12-14",
+    "code_commits": [],
+    "origin": "non committe a ce stade (arbre local, voir git status)",
+    "worker_version": "6ed1c47f-3113-4652-89e0-6ec50b235b26",
+    "date": "2026-12-15",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "health 200 ; accueil 200 ; alertes anonyme 401 (attendu) ; overview anonyme 403 Pro (attendu). Le comportement d'alerte en conditions reelles (reception unique par match, couverture des suivis) reste a confirmer par l'utilisateur a ses prochaines occurrences — aucun envoi de test effectue pendant le controle."
+    "proof": "Sonde navigateur prod post-deploiement : batch initial a 0 s, ticks 30/60 s sans requete (frais), refetch complet a +90 s (age > TTL) ; en-tete configurations vu en navigateur : public, max-age=0, s-maxage=300 ; aucune erreur JS. Comportement confirme par l'utilisateur en Mini App (session laissee ouverte, scores du jour) reste a recueillir."
   },
   "not_done": [
-    "Confirmation utilisateur en prod abonne : reception unique par match et couverture des matchs a venir de ses suivis (premier tick apres deploiement : jusqu'au plafond quotidien par abonne pour les matchs deja en base, effet voulu du lot 6).",
-    "Residu assume : deux ticks demarrant dans la meme seconde sur le meme instantane peuvent encore doubler (fenetre du bail avant son flush)."
+    "Commit/push du correctif : accord explicite separe requis.",
+    "Confirmation utilisateur en prod abonne : donnees qui avancent sans rouvrir la Mini App, scores du jour visibles en quelques minutes.",
+    "Option B du lot 2 (cle edge versionnee par collected_at expose dans l'overview) non retenue : l'option A suffit au ressenti (routes legeres no-store toutes les 60 s ; configurations bornees par le s-maxage edge de 300 s)."
+  ],
+  "open_questions": [
+    "Session Mini App laissee ouverte longtemps, ou rouverte plusieurs fois avec le meme affichage fige ?",
+    "Donnees concernees : compteurs de resultats confirmes, prochains matchs, ou les deux ?",
+    "Un match termine depuis des heures toujours affiche « a venir » ?"
   ],
   "previous_fix": {
-    "subject": "Textes superposes sur certaines pages : colonne ROI 'Meilleur marche' ecrasant le libelle sur mobile",
+    "subject": "Alertes en triple pour le meme match + couverture des matchs a venir suivis",
     "status": "deployed",
-    "note": "Inclus dans le meme deploiement Worker 35f13247 (assets style.css/style.min.css uploades) ; commits 0cb6b5f (CSS) + 458d1cd (alertes) pousses sur origin/main le 2026-12-14."
+    "note": "Commits 0cb6b5f (CSS) et 458d1cd (alertes) pousses, Worker 35f13247 deploye le 2026-12-14 ; confirmation utilisateur en prod toujours attendue sur ses prochaines occurrences d'alertes."
   }
 }

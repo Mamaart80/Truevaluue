@@ -681,3 +681,153 @@ précédent est toujours dans le même arbre non commité).
   seuils d'intensité : hors symptôme.
 - Toucher au webhook, aux commandes bot ou à la synchro Mini App :
   les simulations F/G et l'audit précédent les donnent sains.
+
+---
+
+# Plan — données d'accueil qui ne s'actualisent pas (safe-debug, 2026-12-15)
+
+Diagnostic : section « Données de la page d'accueil qui ne s'actualisent
+pas » de `debug_outputs/DIAGNOSIS.md`. **Aucune implémentation avant
+approbation explicite.** Risque moyen (comportement de recharge client
+partagé par tous les écrans + en-têtes de cache des routes analytiques
+les plus chaudes) : sauvegarde recommandée = un commit séparé par lot
+après approbation, retour = revert du commit du lot. Aucun changement
+supposé de calcul statistique, de cadence de collecte ou de budget
+subrequests ; aucun déploiement sans demande séparée.
+
+## Lot 1 — Politique de fraîcheur client (cause principale)
+
+- `site/modules/core.js` (`loadObservatoire`) : remplacer le retour
+  inconditionnel sur `state.data` par un TTL — servir le cache
+  seulement si `Date.now() - state.loadedAt < 60_000` (aligné sur le
+  minuteur du tick et le cache edge 60 s des routes légères) ;
+  `force=true` inchangé. `state.loadedAt` est déjà posé par
+  `ensureData` à chaque chargement réussi.
+- `site/app.js` :
+  - rappeler `ensureData(false)` (soumis au TTL) à chaque navigation
+    vers Accueil/Explorer (le point d'entrée des changements de route
+    qui déclenche déjà `loadAlerts`/`loadProInfo`) ;
+  - intervalle de 60 s : si `document.visibilityState === 'visible'`
+    et aucun chargement en cours, `ensureData(false)` ;
+  - écouteur `visibilitychange` : au retour au premier plan,
+    `ensureData(false)` (le TTL évite les rafales).
+- Effet : session ouverte = données rafraîchies au plus toutes les
+  ~60 s sur les routes légères (overview/matchs no-store) ; les
+  configurations restent bornées par le cache edge (lot 2). Coût :
+  re-parse du payload configurations (~370 Ko brut) au plus 1×/min
+  écran visible — à mesurer en navigateur (CPU) ; si le coût mord,
+  porter le TTL des routes lourdes à 120 s côté client uniquement
+  (le TTL unique reste le paramètre simple).
+
+## Lot 2 — Cache navigateur des routes lourdes (cause secondaire)
+
+Option A (minimale, recommandée) :
+
+- `worker/index.js` (`edgeCachedJson`, `:1475`) : passer
+  `Cache-Control: public, max-age=0, s-maxage=${ttl}` — l'edge garde
+  son TTL (300 s lourdes / 60 s légères, protection CPU/1102 inchangée),
+  le navigateur revalide à chaque fetch. C'est aussi ce que le
+  commentaire du code prétendait déjà faire (« s-maxage seulement »).
+  Express inchangé (`no-store` partout).
+
+Option B (plus précise, chantier supérieur) :
+
+- Exposer `collected_at` dans le payload overview (Worker + Express,
+  parité) et l'ajouter en paramètre de version aux URLs
+  configurations/performance côté client : la clé edge change dès
+  que la collecte avance, fraîcheur immédiate après chaque tick
+  coûteux, cache toujours efficace entre ticks. À ne prendre que si
+  l'option A laisse un ressenti de gel > 60 s sur les compteurs.
+
+## Lot 3 — Résultats du jour d'abord (optionnel, décision produit)
+
+- `worker/collect.js:445-448` : trier les candidates résultats par
+  date **décroissante** (aujourd'hui d'abord) au lieu de la plus
+  ancienne : les scores récents se reflètent en quelques minutes,
+  les anciens jours se rattrapent ensuite (même budget : 1 date/5 min).
+- Contrepartie : un retard ancien peut persister plus longtemps avant
+  d'être résorbé ; les compteurs historiques se stabilisent en fin de
+  journée de toute façon (les dates sortent de la fenêtre de 3 j).
+  À approuver séparément si le produit préfère la fraîcheur récente
+  à l'exhaustivité chronologique.
+
+## Exclus explicitement
+
+- Augmenter la cadence de collecte ou le budget subrequests du tick
+  (risque 1102 documenté) ; cache edge supprimé (protection CPU prouvée
+  par les 503 d'isolat froid) ; websocket/polling < 60 s
+  (disproportionné devant les budgets actuels).
+- Toucher aux calculs (taux, ROI, compteurs) : les payloads frais sont
+  déjà corrects (sondes prod), seul le transport/le rechargement est en cause.
+
+## Tests et vérification (par lot, puis finale)
+
+1. `test/dataOutcome.test.js` (client) : TTL de `loadObservatoire`
+   (cache servi < 60 s, refetch ensuite, `force` toujours refetch) —
+   le harnais existant du client convient.
+2. `test/worker.test.js` / `test/observatoireRoutes.test.js` :
+   en-tête `Cache-Control` des routes lourdes (option A) et, si
+   option B, `collected_at` présent + clé de cache versionnée.
+3. Rejeu navigateur de la sonde : navigation retour Accueil →
+   requêtes de données au-delà du TTL ; attente 65 s écran visible →
+   requêtes ; écran masqué → aucune ; clic Actualiser → corps
+   configurations rafraîchi après expiration edge (ou immédiatement
+   avec l'option B).
+4. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`,
+   `npm run audit:ui` si disponible.
+
+## Déploiement
+
+Commit/push/déploiement = accord explicite séparé (AGENTS.md), un
+commit par lot. Retour arrière : revert du commit du lot (client seul
+pour le lot 1, une ligne d'en-tête pour le lot 2A). Après déploiement :
+contrôle utilisateur (session laissée ouverte, scores du jour qui
+apparaissent sans rouvrir la Mini App) + lecture des logs de tick
+(budget inchangé).
+
+## Mise en œuvre (2026-12-15, approbation utilisateur « Oui, avec le lot 3 aussi »)
+
+- **Lot 1** : `DATA_TTL_MS = 60_000` dans `site/modules/core.js` —
+  `loadObservatoire` sert le cache seulement si frais (< TTL), sinon
+  refetch réel (avec `clearMatchesPages()` au refetch, plus seulement
+  en forcé). `ensureData(false)` rappelé à chaque navigation vers un
+  écran de données (hook `hashchange`, hors admin/introuvable),
+  intervalle de contrôle 30 s si onglet visible (TTL effectif 60 s ;
+  resserré après la première sonde prod où l'alignement repoussait le
+  premier refetch à ~115 s), et `visibilitychange` au retour au
+  premier plan (`site/app.js`). Le bouton Actualiser force toujours.
+- **Lot 2A** : `Cache-Control: public, max-age=0, s-maxage=<ttl>` dans
+  `edgeCachedJson` (Worker uniquement ; Express déjà en `no-store`).
+- **Lot 3** : candidates résultats triées décroissantes (aujourd'hui
+  d'abord) dans les branches mode jours et legacy de
+  `worker/collect.js`, commenté au site.
+
+Tests ajoutés : TTL client (cache frais sans appel, refetch après
+expiration, forcé toujours — `test/dataOutcome.test.js`) ; rotation
+résultats date la plus récente d'abord (`test/worker.test.js`) ;
+en-tête `max-age=0, s-maxage=300` avec stub `caches`
+(`test/worker.test.js`). Vérifications locales : `build`, `lint`,
+**239 tests**, `verify:ui` verts. Commit/push/déploiement : en attente
+d'une demande explicite séparée ; après déploiement, rejouer la sonde
+navigateur du diagnostic (navigation + attente 65 s doivent produire
+des requêtes, configurations rafraîchi après expiration edge).
+
+### Correctif complémentaire découvert à la vérification prod (2026-12-15)
+
+La première sonde après déploiement (v31e121c1) a montré le refetch
+automatique à +115 s, mais la version suivante (intervalle resserré à
+30 s) ne refetchait plus : instrumentation par endpoint — l'intervalle
+tournait toutes les 30 s sans jamais émettre de requête. Cause :
+`ensureData` réécrivait `state.loadedAt = Date.now()` **même quand
+`loadObservatoire` avait servi le cache**, repoussant le TTL à chaque
+tick (verrouillage permanent, le bug d'origine sous une forme nouvelle).
+Correctif : `loadedAt` est posé par `loadObservatoire` uniquement au
+terme d'un vrai fetch (fin de fonction), et l'assignation
+inconditionnelle d'`ensureData` est supprimée ; test TTL renforcé
+(un vrai fetch avance `loadedAt`, un retour cache ne le touche pas).
+
+Preuve après redéploiement (v6ed1c47f, sonde navigateur prod,
+timeline depuis le chargement) : batch initial à 0 s, aucun refetch
+aux ticks 30/60 s (frais), **refetch complet des 7 requêtes à +90 s**
+(âge > TTL), aucun erreur JS. `verify:ui` rejoué vert (55 contrôles).
+Commit/push : demande explicite séparée.

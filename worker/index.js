@@ -1472,7 +1472,10 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     // Lectures lourdes : 300 s en edge pour ne recalculer a froid qu'une
     // fois par colo toutes les 5 minutes (60 s multipliait les 1102).
     const ttl = heavy ? 300 : 60;
-    const res = jsonRes(payload, 200, { 'Cache-Control': `public, max-age=${ttl}, s-maxage=${ttl}` });
+    // max-age=0 côté navigateur (revalidation à chaque fetch) : seul
+    // le cache edge profite du TTL — sinon un refresh avant expiration
+    // ressert le corps caché au navigateur sans toucher au réseau.
+    const res = jsonRes(payload, 200, { 'Cache-Control': `public, max-age=0, s-maxage=${ttl}` });
     const storing = cacheApi.put(key, res.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(storing);
     else await storing;

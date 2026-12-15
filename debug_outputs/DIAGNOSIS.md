@@ -632,3 +632,112 @@ Questions restantes (non bloquantes pour les lots 1-4) : heure
 parisienne des alertes (matin ou soirée ?), textes strictement
 identiques ou favori % différent sur la 3e, dates de coup d'envoi des
 deux matchs jamais alertés.
+
+---
+
+# Données de la page d'accueil qui ne s'actualisent pas (2026-12-15, safe-debug)
+
+Symptôme (utilisateur) : « j'ai repéré des bugs sérieux, les données
+affichées sur la page d'accueil ne semblent pas actualiser ».
+Méthode : lecture des chemins client (`site/app.js`, `site/modules/core.js`),
+serveur Worker (caches, tick de collecte) ; sondes en lecture seule sur
+la prod (horodatage de collecte en base, en-têtes de cache, double appel
+espacé de 70 s) ; reproduction navigateur Playwright sur la prod avec un
+token pro-preview admin injecté (aucune donnée modifiée, scripts jetables
+supprimés). **Aucun code modifié.**
+
+## Le backend collecte bien (exclus : panne de collecte)
+
+- `lab-meta` en base : `collectedAt` vieux de **24 s** au moment de la
+  sonde, `workerTick` 4191 → 4192 après 70 s, `dayIndex` présent pour
+  aujourd'hui (15/12) et jusqu'au 18/12. Le cron 1/min tourne.
+- Les résultats suivent la rotation prévue : un tick « résultats » sur
+  cinq (`worker/collect.js:442`), qui traite **la date la plus ancienne**
+  de la fenêtre avec des matchs non vérifiés (`collect.js:445-448`).
+  Les scores du jour peuvent donc attendre derrière le retard des jours
+  précédents — délai borné par le budget (1 date / 5 min), pas un gel.
+
+## Bug reproduit n°1 (principal) — le client ne recharge jamais ses données après le premier chargement
+
+- `loadObservatoire(force)` retourne l'état en mémoire dès que
+  `state.data` existe et que `force` est faux
+  (`site/modules/core.js:465`).
+- `ensureData(false)` n'est appelé qu'à l'initialisation
+  (`site/app.js:1406`) ; la navigation entre écrans ne le rappelle pas,
+  il n'existe **aucun `setInterval`** ni écouteur `visibilitychange`
+  dans `site/app.js`, et `state.loadedAt` est écrit (`app.js:613`)
+  mais **jamais relu** (aucun TTL).
+- Reproduction navigateur (prod, session pro injectée) : 7 requêtes de
+  données au chargement initial ; navigation Accueil → Explorer →
+  Accueil : **+0 requête** ; 65 s d'inactivité sur l'Accueil : **+0
+  requête**. Seuls le bouton « Actualiser » (`data-action="refresh"`,
+  `app.js:826`) ou un rechargement complet de la Mini App relancent un
+  fetch. Une Mini App Telegram laissée ouverte affiche donc
+  indéfiniment le premier instantané de la session — exactement le
+  symptôme rapporté.
+
+## Bug reproduit n°2 (secondaire) — même le bouton Actualiser peut servir un payload en cache edge/navigateur
+
+- Les routes lourdes (`configurations`, `performance`) passent par
+  `edgeCachedJson` (`worker/index.js:1462`) : TTL edge **300 s** avec
+  une clé canonique **sans version de données**
+  (`canonicalCacheKey`, `:1416`) — un changement de collecte ne
+  purge pas la clé, seule l'expiration fait foi. La réponse porte en
+  plus `Cache-Control: public, max-age=300, s-maxage=300` (`:1475`),
+  que les navigateurs honorent (contrairement au commentaire
+  « s-maxage seulement : les navigateurs ne cachent pas »).
+- Mesure : deuxième appel configurations à +70 s → `cf-cache-status:
+  HIT`, `age=72`, corps **identique octet pour octet** ; dans le
+  navigateur, le clic Actualiser relance bien les 7 requêtes mais le
+  corps configurations reste identique (368 507 o dans les deux
+  réponses). L'overview et les matchs, eux, sont en `no-store` et
+  frais à chaque appel.
+- Express n'est pas concerné : `sendJson` y pose `no-store` partout
+  (`server.js:144`) ; le défaut est propre au chemin Worker prod.
+
+## Écartés / contributifs
+
+- **Collecte en panne** : exclu (ci-dessus).
+- **Cache isolat Worker** (`cachedLab`, fingerprint
+  `observations:collectedAt:dataVersion`, `index.js:426-442`) :
+  invalidé correctement à chaque tick dans l'isolat ; les routes
+  lourdes ne l'utilisent même pas (recalcul à chaque fois, couvertes
+  par le cache edge). Hors de cause.
+- **Cadence de résultats** (1 date / 5 min, plus ancienne d'abord) :
+  contributif à la perception (les compteurs « vérifiés » bougent par
+  paliers), pas un gel.
+- **Cache navigateur des assets** : sans rapport (les modules JS sont
+  à jour côté client, les requêtes partent bien — quand elles partent).
+
+## Catégorie de cause
+
+Client : absence totale de politique de fraîcheur (pas de TTL, pas de
+rafraîchissement périodique ni au retour au premier plan, navigation sur
+état en mémoire). Transport : cache edge/navigateur de 300 s sur les
+routes lourdes sans clé versionnée par les données, contredisant
+l'intention documentée dans le code. Aucun défaut de collecte ni de
+calcul.
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+1. Fraîcheur client : TTL court (60 s) dans `loadObservatoire` +
+   `ensureData(false)` à chaque navigation vers un écran de données et
+   au retour au premier plan, plus un intervalle de 60 s visible
+   uniquement — le bouton Actualiser force toujours.
+2. Cache des routes lourdes : `max-age=0, s-maxage=300` côté navigateur
+   (l'edge garde sa protection CPU), ou clé versionnée par
+   `collectedAt` exposé dans l'overview (option plus précise, plus de
+   chantier).
+3. Optionnel (produit) : résultats du jour d'abord dans la rotation
+   au lieu de la date la plus ancienne.
+
+## Questions ouvertes (discriminent le ressenti exact)
+
+- Session laissée ouverte longtemps dans la Mini App, ou réouverte
+  plusieurs fois avec le même affichage figé ?
+- Données concernées : compteurs confirmés/résultats du jour,
+  prochains matchs, ou les deux ?
+- Un match terminé depuis longtemps (heures) toujours affiché « à
+  venir » ? Si oui, le lot 1 seul ne suffit pas à l'expliquer
+  entièrement et le cache edge/300 s + rotation des résultats
+  deviennent la cause principale.

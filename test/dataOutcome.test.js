@@ -355,3 +355,51 @@ test('importServerFollows : hydrate un appareil neuf, ne remplace jamais une lis
     state.follows = previous;
   }
 });
+
+test('loadObservatoire : TTL 60 s — cache frais servi sans appel, refetch après expiration et en forcé', async () => {
+  const { state } = await import('../site/modules/state.js');
+  const { loadObservatoire, DATA_TTL_MS } = await import('../site/modules/core.js');
+  let calls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    calls++;
+    const u = String(url);
+    const body = u.includes('configurations')
+      ? { ok: true, configurations: [], marges: [] }
+      : u.includes('performance')
+        ? { ok: true, par_marche: {}, par_ligue: {}, par_zone: {}, par_ligue_et_marche: { cells: [] } }
+        : u.includes('overview')
+          ? { ok: true, observations: 0, periode: null, couverture: {} }
+          : u.includes('patterns')
+            ? { ok: true, motifs: [] }
+            : { matchs: [], total: 0, counts: null, leagues: [], dates: [] };
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  const prevData = state.data;
+  const prevLoadedAt = state.loadedAt;
+  try {
+    state.data = { configurations: [], marges: [], matches: [] };
+    state.loadedAt = Date.now();
+    const cached = await loadObservatoire(false);
+    assert.equal(cached, state.data, 'frais (< TTL) : même objet, aucun appel');
+    assert.equal(calls, 0);
+    state.loadedAt = Date.now() - DATA_TTL_MS - 1000;
+    const loadedBefore = state.loadedAt;
+    const refetched = await loadObservatoire(false);
+    assert.ok(calls > 0, 'périmé (> TTL) : refetch réel');
+    assert.notEqual(refetched, state.data);
+    assert.ok(state.loadedAt > loadedBefore, 'un vrai fetch avance loadedAt (sinon le TTL ne périme jamais)');
+    state.data = refetched; // comme ensureData après l'appel
+    const cachedAgain = await loadObservatoire(false);
+    assert.equal(cachedAgain, refetched);
+    assert.equal(calls, 7, 'juste après refetch : frais, aucun nouvel appel');
+    const callsAfter = calls;
+    state.loadedAt = Date.now();
+    await loadObservatoire(true);
+    assert.ok(calls > callsAfter, 'force : refetch même si frais');
+  } finally {
+    globalThis.fetch = originalFetch;
+    state.data = prevData;
+    state.loadedAt = prevLoadedAt;
+  }
+});

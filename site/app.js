@@ -610,7 +610,9 @@ async function ensureData(force = false) {
   if (force) state.margesError = false;
   try {
     state.data = await loadObservatoire(force);
-    state.loadedAt = Date.now();
+    // loadedAt est posé par loadObservatoire uniquement lors d'un
+    // vrai fetch — jamais sur un retour cache (sinon le TTL ne
+    // périme jamais et l'écran reste figé sur son premier load).
     syncFollows();
   } catch (err) {
     state.error = err?.message || 'Données indisponibles.';
@@ -1346,6 +1348,21 @@ window.addEventListener('hashchange', () => {
   applyRouteState();
   renderPage(false);
   if (restoreY != null) window.scrollTo(0, restoreY);
+  // Fraîcheur : navigation vers un écran de données = revalidation
+  // soumise au TTL (60 s, voir loadObservatoire) — plus de premier
+  // instantané servi indéfiniment pendant une longue session.
+  if (state.route.name !== 'admin' && state.route.name !== 'introuvable') ensureData(false);
+});
+
+// Rafraîchissement périodique + retour au premier plan : même TTL
+// côté loadObservatoire, donc au plus un refetch par minute écran
+// visible, aucun quand l'onglet est caché. Contrôle toutes les 30 s
+// pour que le premier refetch suive le TTL de près (≤ ~90 s).
+setInterval(() => {
+  if (document.visibilityState === 'visible' && !state.loading) ensureData(false);
+}, 30_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') ensureData(false);
 });
 
 /* ---------- Démarrage ---------- */

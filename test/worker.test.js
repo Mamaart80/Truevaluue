@@ -341,6 +341,39 @@ test('collect tick : lot de cotes persistant, puis branche résultats au 5e tick
   assert.equal(labStore.observations[0].results.homeScore, 3);
 });
 
+test('collect tick résultats : la date la plus récente d’abord (mode jours)', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const today = dayStr(0);
+  const yesterday = dayStr(-1);
+  const labStore = {
+    observations: [],
+    meta: { workerTick: 4, dayIndex: { [yesterday]: { up: 2 }, [today]: { up: 1 } } },
+  };
+  const client = fakeClient();
+  const tick = await runCollectTick({
+    client, store, labStore, labOptions, daysMode: true, loadDay: async () => [],
+  });
+  assert.equal(tick.kind, 'results');
+  assert.equal(tick.date, today, 'aujourd’hui avant hier malgré le retard accumulé');
+  assert.deepEqual(client.calls.collectResults, [today]);
+});
+
+test('worker cache : max-age=0 navigateur, s-maxage edge conservé sur les routes lourdes', async () => {
+  const prevCaches = globalThis.caches;
+  globalThis.caches = { default: { match: async () => null, put: async () => {} } };
+  try {
+    const { app } = makeApp();
+    const res = await call(app, '/api/lab/v2/configurations?minN=1&parts=configurations&view=app');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=0, s-maxage=300');
+  } finally {
+    if (prevCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = prevCaches;
+  }
+});
+
 test('worker alertes : activation Mini App seulement avec un chat connu (état seedé)', async () => {
   const alertsState = {
     subs: {
