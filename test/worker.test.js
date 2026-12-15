@@ -360,6 +360,89 @@ test('collect tick résultats : la date la plus récente d’abord (mode jours)'
   assert.deepEqual(client.calls.collectResults, [today]);
 });
 
+test('computeDayCounters : up/past par horaire de coup d’envoi (grâce 3 h)', () => {
+  const now = Date.parse('2026-12-15T18:00:00.000Z');
+  const list = [
+    { date: '2026-12-15T20:00:00.000Z', league: 'L', results: {}, markets: {}, signature: { complet: true } },
+    { date: '2026-12-15T10:00:00.000Z', league: 'L', results: {}, markets: {}, signature: { complet: true } },
+    {
+      date: '2026-12-15T12:00:00.000Z', league: 'L',
+      results: { homeScore: 1, awayScore: 0, resultVerified: true },
+      markets: { '1x2': [{ label: '1', probPct: 60 }] }, signature: { complet: true },
+    },
+  ];
+  const c = computeDayCounters(list, now);
+  assert.equal(c.up, 1, 'coup d’envoi futur : à venir');
+  assert.equal(c.past, 2, 'passé de plus de 3 h sans score + score présent : passés');
+  assert.equal(c.evaluable, 1);
+});
+
+test('collect tick résultats : anti-famine entre dates candidates', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const today = dayStr(0);
+  const yesterday = dayStr(-1);
+  const labStore = {
+    observations: [],
+    meta: {
+      workerTick: 4,
+      dayIndex: { [yesterday]: { up: 1 }, [today]: { up: 1 } },
+      resultsAttempts: { [today]: new Date().toISOString() },
+    },
+  };
+  const client = fakeClient();
+  const tick = await runCollectTick({
+    client, store, labStore, labOptions, daysMode: true, loadDay: async () => [],
+  });
+  assert.equal(tick.kind, 'results');
+  assert.equal(tick.date, yesterday, 'aujourd’hui vient d’être tenté : c’est hier qui passe');
+  assert.deepEqual(client.calls.collectResults, [yesterday]);
+  assert.ok(labStore.meta.resultsAttempts[yesterday], 'tentative consignée pour la rotation suivante');
+});
+
+test('collect tick résultats : le feed du jour appliqué aussi à la tranche veille', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const today = dayStr(0);
+  const yesterday = dayStr(-1);
+  const obsYesterday = {
+    fixtureId: 'Y1', date: `${yesterday}T20:45:00.000Z`, league: 'L', home: 'A', away: 'B',
+    results: { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: null },
+    markets: {}, signature: { complet: true },
+  };
+  const labStore = {
+    observations: [],
+    // Veille déjà reclassée « passée » par les compteurs (up=0) et jour
+    // courant absent de l'index : ni l'application inter-jours ni le
+    // choix du candidat ne doivent dépendre de ces compteurs.
+    meta: { workerTick: 4, dayIndex: { [yesterday]: { up: 0, past: 1 } } },
+  };
+  const client = {
+    enabled: true,
+    status: () => ({ nom: 'flashscore', active: true, blocked: false }),
+    blocked: () => false,
+    async collectResults() {
+      return {
+        resultData: [{ id: 'Y1', homeScore: 0, awayScore: 1, homeHt: null, awayHt: null, scoreVerified: true }],
+        calls: 1, blocked: false,
+      };
+    },
+    async collectDaily() { throw new Error('collecte cotes interdite dans ce test'); },
+  };
+  const tick = await runCollectTick({
+    client, store, labStore, labOptions, daysMode: true,
+    loadDay: async (d) => (d === yesterday ? [obsYesterday] : []),
+  });
+  assert.equal(tick.date, today, 'sans tentatives préalables, la plus récente d’abord');
+  assert.equal(tick.updated, 1, 'un score appliqué (sur la tranche veille)');
+  const persisted = store.getJson(dayKeyOf(yesterday), []);
+  assert.equal(persisted[0].results.homeScore, 0);
+  assert.equal(persisted[0].results.awayScore, 1);
+  assert.equal(store.getJson('lab-meta.json').dayIndex[yesterday].past, 1, 'compteurs de la veille reclassés en passé');
+});
+
 test('worker cache : max-age=0 navigateur, s-maxage edge conservé sur les routes lourdes', async () => {
   const prevCaches = globalThis.caches;
   globalThis.caches = { default: { match: async () => null, put: async () => {} } };

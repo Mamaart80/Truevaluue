@@ -18,6 +18,7 @@ import {
   fdrAdjust,
   goalsProfile,
   marketMetrics,
+  matchPhase,
   normalizeOdds,
   optionsWith,
   performanceByMarketAndLeague,
@@ -2445,8 +2446,8 @@ export function createApp(sourcesOrCfg = null) {
     const countsHits = evaluableBase.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
     const counts = {
       total: baseFiltered.length,
-      up: baseFiltered.filter((o) => !hasScore(o)).length,
-      past: baseFiltered.filter(hasScore).length,
+      up: baseFiltered.filter((o) => matchPhase(o) === 'up').length,
+      past: baseFiltered.filter((o) => matchPhase(o) === 'past').length,
       evaluable: evaluableBase.length,
       hits: countsHits,
       brier: evaluableBase.length
@@ -2458,7 +2459,7 @@ export function createApp(sourcesOrCfg = null) {
         : null,
     };
     const filtered = whenFilter === 'all' ? baseFiltered
-      : baseFiltered.filter((o) => (whenFilter === 'up') !== hasScore(o));
+      : baseFiltered.filter((o) => matchPhase(o) === whenFilter);
 
     const sign = tri === 'date-asc' ? 1 : -1;
     const compare = (a, b) => (a < b ? -sign : a > b ? sign : 0);
@@ -2479,6 +2480,7 @@ export function createApp(sourcesOrCfg = null) {
       return {
         fixtureId: String(o.fixtureId ?? ''),
         date: String(o.date || '').slice(0, 10),
+        kickoff: o.date ? String(o.date) : null,
         league: o.league || '?',
         home: o.home || null,
         away: o.away || null,

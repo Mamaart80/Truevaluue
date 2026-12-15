@@ -1,42 +1,39 @@
 {
-  "current_subject": "Donnees de la page d'accueil qui ne s'actualisent pas (client sans politique de fraicheur + cache edge/navigateur 300 s)",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Donnees de la page d'accueil qui ne s'actualisent pas, 2026-12-15)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section donnees d'accueil, lots 1-3 + mise en oeuvre et correctif loadedAt, 2026-12-15)",
+  "current_subject": "Matchs deja passes affiches « a venir » sans resultat verifie (Zlin-Plzen et Chaves-Porto B, 14/12)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section Matchs deja passes affiches « a venir » sans resultat verifie, 2026-12-15)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section matchs passes, lots 1-2 + mise en oeuvre et verification prod 2026-12-15)",
   "status": "deployed",
-  "approval": "Utilisateur : « Oui, avec le lot 3 aussi » (implementation), « Deploye maintenant » (deploiement, 2026-12-15). Commit/push non encore demandes pour ce lot.",
-  "likely_cause_category": "Absence de politique de fraicheur cote client (loadObservatoire sert l'etat en memoire indefiniment des que force=false, aucun TTL ni rafraichissement periodique/au retour au premier plan, navigation sans refetch, horodatage jamais relu) ; secondairement cache edge + navigateur de 300 s sur les routes configurations/performance sans version de donnees dans la cle ; contributif : rotation des resultats 1 date/5 min en commencant par la plus ancienne.",
+  "approval": "Utilisateur : « Oui, lots 1+2 » puis « Deploye maintenant » (2026-12-15). Commit/push non encore demandes pour ce lot.",
+  "likely_cause_category": "Definition up/past indexee sur la seule presence du score (sans l'horaire de coup d'envoi) aux trois couches (compteurs de jours, filtres when serveur, up client) ; rotation des resultats a date unique bloquante (une date definitivement sans score affame les autres, avant et apres le lot 3 fraicheur) ; appariement strictement intra-jour alors que le feed resultats decale Chaves-Porto B au jour suivant.",
   "evidence": [
-    "Avant correctif (reproduction navigateur prod) : 7 requetes au chargement initial, +0 apres navigation Explorer -> Accueil, +0 pendant 65 s d'inactivite visible, +7 apres clic Actualiser avec corps configurations identique (368 507 o, cf-cache-status HIT age=72 sur l'API).",
-    "Backend sain pendant le diagnostic : lab-meta collectedAt vieux de 24 s, workerTick 4191 -> 4192 en 70 s.",
-    "Apres correctif (local) : 239/239 tests dont TTL client, rotation resultats (date du jour d'abord) et en-tete max-age=0 ; build/lint/verify:ui verts.",
-    "Correctif complementaire loadedAt : la sonde prod intermediaire a revele qu'ensureData reappliquait loadedAt meme sur retour cache (TTL repousse a chaque tick, refetch bloquee) — instrumentation par endpoint : intervalle actif toutes les 30 s mais 0 requete ; apres deplacement de loadedAt dans loadObservatoire (vrai fetch uniquement) : batch initial a 0 s, aucun refetch aux ticks 30/60 s, refetch complet des 7 requetes a +90 s, aucune erreur JS."
+    "Les deux matchs identifies en base (fichier-jour 2026-12-14, updated_at fige a 2026-12-14T02:57:48Z) : Zlin-Plzen (16:00Z) et Chaves-FC Porto B (20:45Z), results entierement null plus de 24 h apres le coup d'envoi.",
+    "Sonde feed (1 appel/date via le client existant) : feed 2026-12-14 = 169 matchs dont 168 termines avec score, aucun des deux ; feed 2026-12-15 contient Chaves-Porto B avec score 0-1, Zlin-Plzen absent des deux.",
+    "Code : up = !played cote client (core.js:380), when=up = sans score cote serveur (worker/index.js:1001, server.js:2461), compteurs up = sans score (worker/collect.js:58) ; rotation resultats = 1 date choisie (plus ancienne avant lot 3, plus recente apres) parmi celles avec up>0 (collect.js:442-448), appariement par fixtureId filtre par la date candidate (collect.js:183).",
+    "Tick resultats vivant pendant ce temps : resultUpdatedAt 2026-12-15T18:10Z, workerTick avance — il travaille sur d'autres dates."
   ],
   "implemented_fix": [
-    "Lot 1 : DATA_TTL_MS=60s dans loadObservatoire (cache seulement si frais, clearMatchesPages a chaque refetch, loadedAt pose uniquement au terme d'un vrai fetch) ; ensureData(false) a la navigation vers les ecrans de donnees, intervalle de controle 30 s si visible, visibilitychange au retour au premier plan (site/modules/core.js, site/app.js).",
-    "Lot 2A : Cache-Control public, max-age=0, s-maxage=<ttl> dans edgeCachedJson (worker/index.js) — l'edge garde son TTL, le navigateur revalide.",
-    "Lot 3 : candidates resultats triees decroissantes (aujourd'hui d'abord) dans worker/collect.js (branches mode jours et legacy)."
+    "Lot 1 : helper partage matchPhase (src/observatoire.js, grace 3 h, date seule = fin de jour) applique a computeDayCounters, aux filtres when et compteurs Worker (paresseux + legacy) et Express, et au up client ; champ kickoff (ISO complet) ajoute aux resumes de matchs ; recalcul unique des compteurs persistes (drapeau dayIndexPhaseV2) au premier tick apres deploiement, avec garde anti-ecrasement par liste vide.",
+    "Lot 2 : candidates resultats triees par tentative la moins recente (meta.resultsAttempts consignee succes comme erreur), dates de fenetre absentes de l'index candidates aussi ; application du feed du jour candidat a la tranche J-1 en mode jours (extraDayWrites, sans condition de compteur) et sans filtre de date en legacy."
   ],
   "deployment": {
     "code_commits": [],
     "origin": "non committe a ce stade (arbre local, voir git status)",
-    "worker_version": "6ed1c47f-3113-4652-89e0-6ec50b235b26",
+    "worker_version": "602671e1-ff80-4443-a892-ac8832f1f960 (premier deploiement du lot : 3d11c5ce, corrige par celui-ci)",
     "date": "2026-12-15",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "Sonde navigateur prod post-deploiement : batch initial a 0 s, ticks 30/60 s sans requete (frais), refetch complet a +90 s (age > TTL) ; en-tete configurations vu en navigateur : public, max-age=0, s-maxage=300 ; aucune erreur JS. Comportement confirme par l'utilisateur en Mini App (session laissee ouverte, scores du jour) reste a recueillir."
+    "proof": "Sonde prod post-deploiement : sante 200 ; liste when=up vide des deux matchs du 14/12 ; migration v2 observee (14/12 up=0 past=35) ; Chaves-Porto B resolu 0-1 applique depuis le feed du 15 au tick resultats de 18:40:41Z (sonde en continu), Zlin-Plzen toujours sans score (absent des feeds, classe « passe »)."
   },
   "not_done": [
     "Commit/push du correctif : accord explicite separe requis.",
-    "Confirmation utilisateur en prod abonne : donnees qui avancent sans rouvrir la Mini App, scores du jour visibles en quelques minutes.",
-    "Option B du lot 2 (cle edge versionnee par collected_at expose dans l'overview) non retenue : l'option A suffit au ressenti (routes legeres no-store toutes les 60 s ; configurations bornees par le s-maxage edge de 300 s)."
+    "Anomalie annexe toujours ouverte : les fichiers-jours du jour courant et futurs ne sont pas persistes en base (lab-day-2026-12-15.json absente alors que dayIndex porte les compteurs 16->18/12 ; listes « a venir » servies depuis la memoire de l'isolat qui collecte) — preexistante au lot, a diagnostiquer separement si les matchs du jour manquent a l'ecran en isolat froid.",
+    "Confirmation utilisateur en Mini App : les deux matchs sortis des « a venir », Chaves affiche 0-1."
   ],
   "open_questions": [
-    "Session Mini App laissee ouverte longtemps, ou rouverte plusieurs fois avec le meme affichage fige ?",
-    "Donnees concernees : compteurs de resultats confirmes, prochains matchs, ou les deux ?",
-    "Un match termine depuis des heures toujours affiche « a venir » ?"
+    "Zlin-Plzen : reporte/abandonne cote source ? Aucun code ne peut creer le score — le lot 1 le classe « passe non verifie », ce qui est la verite disponible."
   ],
   "previous_fix": {
-    "subject": "Alertes en triple pour le meme match + couverture des matchs a venir suivis",
+    "subject": "Donnees de la page d'accueil qui ne s'actualisent pas",
     "status": "deployed",
-    "note": "Commits 0cb6b5f (CSS) et 458d1cd (alertes) pousses, Worker 35f13247 deploye le 2026-12-14 ; confirmation utilisateur en prod toujours attendue sur ses prochaines occurrences d'alertes."
+    "note": "Worker 6ed1c47f deploye le 2026-12-15, commit af4f363 pousse : TTL client 60 s + refetch navigation/intervalle, max-age=0 navigateur, resultats du jour d'abord. Confirmation utilisateur en Mini App toujours attendue."
   }
 }

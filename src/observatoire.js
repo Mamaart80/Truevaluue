@@ -158,6 +158,22 @@ export function favoriteOf(sides = []) {
   return rankSides(sides)[0] || null;
 }
 
+// Phase d'un match : 'past' si le score est connu OU si le coup
+// d'envoi est dépassé de plus de la grâce (match terminé jamais
+// résolu inclus) ; 'up' sinon. Sans horaire lisible, repli sur le
+// score seul (ancien comportement) — jamais d'invention. La grâce
+// couvre les matchs en cours pas encore collectés.
+export const UPCOMING_GRACE_MS = 3 * 3600_000;
+export function matchPhase(obs, now = Date.now()) {
+  if (Number.isFinite(obs?.results?.homeScore) && Number.isFinite(obs?.results?.awayScore)) return 'past';
+  const raw = String(obs?.date || '');
+  // Date seule (sans heure) : prudent, le match reste « à venir »
+  // jusqu'à la fin du jour en question plutôt que dès minuit.
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T23:59:59.999Z`) : Date.parse(raw);
+  if (!Number.isFinite(start)) return 'up';
+  return start >= now - UPCOMING_GRACE_MS ? 'up' : 'past';
+}
+
 export function balancedFlag(sides = [], thresholdPp = DEFAULT_LAB_OPTIONS.balancedThresholdPp) {
   const ranked = rankSides(sides);
   if (ranked.length < 2) return null;

@@ -635,6 +635,112 @@ deux matchs jamais alertés.
 
 ---
 
+# Matchs déjà passés affichés « à venir » sans résultat vérifié (2026-12-15, safe-debug)
+
+Symptôme (utilisateur) : « je vois encore deux matchs sur la page
+d'accueil qui sont déjà passés et les résultats n'ont même pas été
+vérifiés ». Contexte : correctif de fraîcheur déployé le jour même
+(sections précédentes) — l'utilisateur doute qu'il soit réglé.
+Méthode : lecture des définitions `up` client/serveur/compteurs,
+sondes prod en lecture seule (base Supabase + **un** appel feed
+Flashscore par date via le client existant, throttle intégré respecté,
+aucune donnée modifiée). **Aucun code modifié.**
+
+## Les deux matchs, identifiés en base
+
+Fichier-jour `lab-day-2026-12-14.json` (35 observations, **2 sans
+score**, `updated_at` figé au 2026-12-14T02:57:48Z — jamais réécrit
+depuis, alors que les coups d'envoi étaient à 16:00 et 20:45 le même
+jour) :
+
+- `2Rh9JkgB` — **Zlin vs Plzen**, coup d'envoi 2026-12-14T16:00Z,
+  `results` entièrement null.
+- `0hqCvm1U` — **Chaves vs FC Porto B**, coup d'envoi
+  2026-12-14T20:45Z, `results` entièrement null.
+
+Sonde feed (client `collectResults`, 1 appel par date) :
+
+- Feed **2026-12-14** : 169 matchs, 168 avec score « terminé » —
+  **ni l'un ni l'autre absent** : aucun des deux n'y figure avec un
+  score (statut ≠ terminé ou absent du feed du jour).
+- Feed **2026-12-15** : Chaves–Porto B **présent avec score 0-1** ;
+  Zlin–Plzen toujours absent.
+
+Autrement dit : Chaves a un score disponible dès le feed du 15, mais
+notre tick ne le demandera jamais pour le 14 (voir cause 2) ; Zlin
+n'existe dans aucun des deux feeds résultats (reporté/abandonné côté
+source — à confirmer au coup d'envoi suivant, aucun code ne peut
+inventer son score).
+
+## Cause 1 (affichage) — « à venir » ne regarde pas l'horloge
+
+- Client : `up: !played` où `played = Boolean(m.score)`
+  (`site/modules/core.js:353,380`) — l'horodatage parsé (`at`) existe
+  mais n'entre pas dans la classification.
+- Serveur : `when=up` ⟺ pas de score (`worker/index.js:1001`,
+  `server.js:2460-2461`), et les compteurs `up` des fichiers-jours
+  suivent la même règle (`worker/collect.js:58` : `played ? past : up`).
+- Conséquence : tout match passé sans score collecté reste « à
+  venir » indéfiniment, et le tri `date-asc` de la liste d'accueil
+  (`when=up&limit=5`) les place **en tête** — exactement les deux
+  matchs signalés par l'utilisateur.
+
+## Cause 2 (collecte) — famine de la rotation des résultats
+
+- Un tick résultats sur cinq (`worker/collect.js:442`), **une seule
+  date** par tick. Choix de la date : plus ancienne (avant le lot 3
+  fraîcheur) puis plus récente (après) — dans les deux cas, une date
+  dont un fixture reste définitivement sans score **bloque sa place** :
+  avant le lot 3, les dates 11→13 ont affamé le 14 (le fichier du 14
+  n'a jamais été réécrit après 02:57Z le jour même) ; depuis le lot 3,
+  le 15 bloque le 14 pendant toute la journée (le 15 a toujours des
+  `up > 0` avant la nuit).
+- Le tick résultats tourne pourtant ( `resultUpdatedAt` à 18:10Z le
+  15/12, `resultCalls=1`) — il travaille, mais pas sur la bonne date.
+- **Décalage de jour entre feeds** : `collectResults(D)` ne lit que le
+  feed du jour D et `applyLabResultData` filtre les observations par
+  ce jour (`collect.js:183`). Chaves (score dans le feed du 15, obs
+  datée du 14) ne peut donc jamais être apparié, même quand le tick
+  du 15 tourne : il faudrait appliquer le feed du jour à la tranche
+  de la veille aussi.
+
+## Écartés
+
+- **Fraîcheur client** (lot précédent) : les données servies sont
+  fraîches (collecte à jour à la minute) — ici le problème est
+  sémantique (définition) et d'ordonnancement, pas de transport.
+- **Collecte cotes en panne** : les observations du 14 existent avec
+  leurs six marchés ; seul le volet résultats est en cause.
+- Observation annexe non expliquée (à vérifier au correctif) : la clé
+  `lab-day-2026-12-15.json` était absente en base au moment de la
+  sonde alors que `dayIndex` contient le jour — le fichier du jour
+  n'avait pas encore été persisté par un tick cotes.
+
+## Catégorie de cause
+
+Définition métier `up/past` indexée sur la seule présence du score
+(sans l'horaire de coup d'envoi, pourtant présent dans `obs.date`),
+composée avec un ordonnancement de résultats à date unique bloquante
+et un appariement strictement intra-jour entre deux feeds dont les
+fenêtres de jour ne coïncident pas.
+
+## Correctif envisagé (voir PATCH_PLAN.md)
+
+1. **Sémantique horaire** : `up` = pas de score **et** coup d'envoi
+   ≥ maintenant − 3 h ; passé = score ou coup d'envoi dépassé de plus
+   de 3 h — appliqué aux filtres `when` (Worker + Express), aux
+   compteurs de jours (avec recalcul unique des compteurs existants)
+   et au `up` client. Les deux matchs sortent des « à venir » ;
+   Chaves reste « passé non vérifié » tant que son score n'est pas
+   appliqué (lot 2), Zlin aussi (source muette).
+2. **Rotation anti-famine** : date candidate la moins récemment
+   tentée (horodatages persistés par date) ; le tick du jour J
+   applique aussi son feed à la tranche J−1 (cas Chaves).
+3. Hygiène d'affichage des passés sans score : inchangée (déjà sans
+   score affiché), le lot 1 les retire des « à venir ».
+
+---
+
 # Données de la page d'accueil qui ne s'actualisent pas (2026-12-15, safe-debug)
 
 Symptôme (utilisateur) : « j'ai repéré des bugs sérieux, les données

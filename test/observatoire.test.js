@@ -11,6 +11,7 @@ import {
   favoriteOf,
   goalsProfile,
   marketMetrics,
+  matchPhase,
   normalizeOdds,
   performanceByMarketAndLeague,
   projectConfigurationsForApp,
@@ -597,4 +598,19 @@ test('projections app : ne gardent que les champs lus par l’interface', () => 
   assert.equal(cfg.marges[0].code, '1 | * | * | G2');
   assert.equal(cfg.catalogue.length, 1);
   assert.equal(cfg.filtres.minN, 1);
+});
+
+test('matchPhase : score ou coup d’envoi dépassé de la grâce = passé, sinon à venir', () => {
+  const now = Date.parse('2026-12-15T18:00:00.000Z');
+  const obs = (date, results = {}) => ({ date, results });
+  const scored = { homeScore: 2, awayScore: 0, resultVerified: true };
+  assert.equal(matchPhase(obs('2026-12-20T20:00:00.000Z', scored), now), 'past', 'score présent : passé même si date future incohérente');
+  assert.equal(matchPhase(obs('2026-12-15T20:00:00.000Z'), now), 'up', 'coup d’envoi dans 2 h : à venir');
+  assert.equal(matchPhase(obs('2026-12-15T16:30:00.000Z'), now), 'up', 'commencé il y a 1 h 30 sans score : à venir (grâce)');
+  assert.equal(matchPhase(obs('2026-12-15T14:00:00.000Z'), now), 'past', 'commencé il y a 4 h sans score : passé');
+  assert.equal(matchPhase(obs('2026-12-14T16:00:00.000Z'), now), 'past', 'veille au soir sans score : passé');
+  assert.equal(matchPhase(obs('2026-12-15'), now), 'up', 'date seule aujourd’hui : à venir jusqu’à la fin du jour');
+  assert.equal(matchPhase(obs('2026-12-14'), now), 'past', 'date seule hier : passée');
+  assert.equal(matchPhase(obs('pas-une-date'), now), 'up', 'date illisible : repli ancien comportement (sans score = à venir)');
+  assert.equal(matchPhase({}, now), 'up');
 });

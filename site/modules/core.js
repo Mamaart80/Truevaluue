@@ -349,7 +349,7 @@ export function evaluableStats(list) {
 /* ---------- Chargement et normalisation ---------- */
 
 function normalizeMatch(m) {
-  const at = Date.parse(txt(m.date));
+  const at = Date.parse(txt(m.kickoff || m.date));
   const played = Boolean(m.score);
   const hit = played ? matchHit(m.favori?.label, m.score) : null;
   const market = txt(m.marche) || null;
@@ -377,7 +377,10 @@ function normalizeMatch(m) {
     signature: txt(m.signature) || null,
     coherent: m.coherent !== false,
     concordance: m.concordance && typeof m.concordance === 'object' ? m.concordance : null,
-    up: !played,
+    // Parité matchPhase (src/observatoire.js) : passé de plus de 3 h
+    // sans score = plus « à venir », même si le résultat n'est pas
+    // encore vérifié côté serveur. Date seule : fin de jour.
+    up: !played && !(Number.isFinite(at) && (at + (/^\d{4}-\d{2}-\d{2}$/.test(txt(m.kickoff || m.date)) ? 86_399_999 : 0)) < Date.now() - 3 * 3600_000),
     res: hit === null ? null : hit ? 'c' : 'i',
   };
 }

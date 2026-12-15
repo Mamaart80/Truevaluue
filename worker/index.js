@@ -15,6 +15,7 @@ import {
   favoriteOf,
   fdrAdjust,
   marketMetrics,
+  matchPhase,
   optionsWith,
   performanceByMarketAndLeague,
   projectConfigurationsForApp,
@@ -401,11 +402,33 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       dayIndex[day] = computeDayCounters(list);
       blobStore.setJson(dayKeyOf(day), list);
     }
-    labStore.meta = { ...labStore.meta, dayIndex };
+    labStore.meta = { ...labStore.meta, dayIndex, dayIndexPhaseV2: true };
     blobStore.setJson('lab-meta.json', labStore.meta);
     const flushed = await blobStore.flush();
     if (flushed.errors?.length) throw new Error(`migration jours: ${flushed.errors.map((e) => e.key).join(', ')}`);
     console.log(`[worker] migration jours terminee : ${buckets.size} fichier(s)-jour`);
+    return true;
+  }
+
+  // Recalcul unique des compteurs de jours sous la définition de phase
+  // horaire (up = coup d'envoi pas encore depasse de la grace) : les
+  // dayIndex persistés avant ce changement comptaient les sans-score
+  // passes comme "up". Drapeau meta dayIndexPhaseV2, une seule fois.
+  async function ensurePhaseCountersV2() {
+    if (!labStore.meta?.dayIndex || labStore.meta?.dayIndexPhaseV2) return false;
+    const days = Object.keys(labStore.meta.dayIndex).sort();
+    for (const day of days) {
+      const list = await loadDayObs(day);
+      // Liste vide = fichier absent de cet isolat (pas encore persisté
+      // ou neuf) : ne jamais écraser un compteur existant par du vide.
+      if (!list?.length && (labStore.meta.dayIndex[day]?.n || 0) > 0) continue;
+      labStore.meta.dayIndex[day] = computeDayCounters(list || []);
+    }
+    labStore.meta.dayIndexPhaseV2 = true;
+    blobStore.setJson('lab-meta.json', labStore.meta);
+    const flushed = await blobStore.flush();
+    if (flushed.errors?.length) throw new Error(`recalcul compteurs phase: ${flushed.errors.map((e) => e.key).join(', ')}`);
+    console.log(`[worker] compteurs de jours recalcules (phase horaire) : ${days.length} jour(s)`);
     return true;
   }
 
@@ -418,6 +441,13 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         await ensureMigrated();
       } catch (err) {
         console.error('[worker] migration jours impossible, mode legacy conserve :', err?.message || err);
+      }
+    }
+    if (labStore.meta?.dayIndex) {
+      try {
+        await ensurePhaseCountersV2();
+      } catch (err) {
+        console.error('[worker] recalcul compteurs phase impossible, reessaie au tick suivant :', err?.message || err);
       }
     }
     return { daysMode: Boolean(labStore.meta?.dayIndex) };
@@ -929,6 +959,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     return {
       fixtureId: String(o.fixtureId ?? ''),
       date: String(o.date || '').slice(0, 10),
+      kickoff: o.date ? String(o.date) : null,
       league: o.league || '?',
       home: o.home || null,
       away: o.away || null,
@@ -991,14 +1022,13 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       counts.brierSum += c?.brierSum || 0;
       for (const lg of c?.leagues || []) leagueSet.add(lg);
     }
-    const hasScore = (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore);
     const orderedDays = [...days].sort((a, b) => (tri === 'date-asc' ? (a < b ? -1 : 1) : (a < b ? 1 : -1)));
     const page = [];
     let skipped = 0;
     for (const day of orderedDays) {
       if (page.length >= limit) break;
       const list = (await loadDayObs(day)) || [];
-      const inWhen = list.filter((o) => (whenFilter === 'all' ? true : (whenFilter === 'up') !== hasScore(o)));
+      const inWhen = list.filter((o) => whenFilter === 'all' || matchPhase(o) === whenFilter);
       inWhen.sort((a, b) => {
         const fa = String(a.fixtureId ?? '');
         const fb = String(b.fixtureId ?? '');
@@ -1084,8 +1114,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const countsHits = evaluableBase.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
       const counts = {
         total: baseFiltered.length,
-        up: baseFiltered.filter((o) => !hasScore(o)).length,
-        past: baseFiltered.filter(hasScore).length,
+        up: baseFiltered.filter((o) => matchPhase(o) === 'up').length,
+        past: baseFiltered.filter((o) => matchPhase(o) === 'past').length,
         evaluable: evaluableBase.length,
         hits: countsHits,
         brier: evaluableBase.length
@@ -1097,7 +1127,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           : null,
       };
       const filtered = whenFilter === 'all' ? baseFiltered
-        : baseFiltered.filter((o) => (whenFilter === 'up') !== hasScore(o));
+        : baseFiltered.filter((o) => matchPhase(o) === whenFilter);
       const sign = tri === 'date-asc' ? 1 : -1;
       const compare = (a, b) => (a < b ? -sign : a > b ? sign : 0);
       const sorted = [...filtered].sort((a, b) => {

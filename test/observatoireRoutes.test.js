@@ -812,6 +812,7 @@ test('Lab v2 : /matches par défaut trie par date desc et expose les champs du m
     assert.deepEqual(r.body.matchs[0], {
       fixtureId: 'm-2',
       date: '2026-11-21',
+      kickoff: '2026-11-21',
       league: 'Ligue A',
       home: 'Paris',
       away: 'Lyon',

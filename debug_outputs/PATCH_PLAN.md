@@ -684,6 +684,159 @@ précédent est toujours dans le même arbre non commité).
 
 ---
 
+# Plan — matchs passés affichés « à venir » sans résultat (safe-debug, 2026-12-15)
+
+Diagnostic : section « Matchs déjà passés affichés « à venir » sans
+résultat vérifié » de `debug_outputs/DIAGNOSIS.md` (matchs Zlin–Plzen
+et Chaves–Porto B du 14/12). **Aucune implémentation avant approbation
+explicite.** Risque moyen (sémantique des compteurs persistés +
+ordonnancement du tick résultats, parité Worker/Express) : sauvegarde
+recommandée = un commit séparé par lot après approbation, retour =
+revert du commit du lot. Aucun déploiement sans demande séparée.
+Aucun changement de cadence de collecte ni de budget subrequests
+(1 appel feed par tick résultats conservé).
+
+## Lot 1 — `up`/`past` définis par l'horaire de coup d'envoi
+
+- Helper partagé `matchPhase(obs, now)` dans `src/observatoire.js`
+  (importé par Worker et Express) : `past` si score présent **ou**
+  coup d'envoi (`obs.date`, ISO complet) < `now − 3 h` ; `up` sinon.
+  La marge de 3 h couvre les matchs en cours dont le score n'est pas
+  encore collecté. Dates illisibles → repli sur la règle actuelle
+  (score seul), jamais d'invention.
+- `worker/collect.js` (`computeDayCounters`) : compteurs `up`/`past`
+  via le helper (paramètre `now` injectable pour les tests).
+- `worker/index.js` (`slicedMatches` + branche legacy de
+  `handleMatches`) et `server.js` (filtre `when`, compteurs à la
+  volée) : même prédicat via le helper.
+- Client (`normalizeMatch`) : `up` aligné sur la même règle à partir
+  de `at` (déjà parsé) — ceinture si un payload ancien traîne.
+- **Migration des compteurs existants** : les `dayIndex` persistés
+  gardent l'ancienne définition jusqu'à ce que leur jour soit
+  réécrit. Recalcul unique gardé par un drapeau meta
+  (`dayIndexV2`) : au premier tick/awn après déploiement, recharger
+  chaque fichier-jour présent, recalculer ses compteurs avec la
+  nouvelle règle, persister (19 jours en prod — un seul passage,
+  borné par le tick). Sans ce recalcul, les totaux `up` des routes
+  paresseuses divergeraient des listes filtrées.
+
+## Lot 2 — Rotation des résultats anti-famine + appariement inter-jours
+
+- `worker/collect.js` (branche mode jours et legacy) : horodatages
+  de tentative par date persistés dans la meta
+  (`resultsAttempts: {date: iso}`) ; candidate = date de la fenêtre
+  avec `up > 0` (nouvelle définition du lot 1) **la moins récemment
+  tentée** (jamais tentée en premier). Une date bloquée ne peut plus
+  affamer les autres au-delà d'un tour complet.
+- Appariement inter-jours : au tick de la date D, appliquer le
+  `resultData` du feed D **aussi à la tranche D−1** (chargée en plus,
+  persistée si modifiée) — appariement par `fixtureId` uniquement,
+  sans filtre de date pour cette seconde tranche. Couvre le cas
+  Chaves (score au feed du 15, observation du 14). Coût : un
+  chargement de jour supplémentaire par tick résultats (5 min),
+  aucun appel feed en plus.
+- Branche legacy (Express/local) : même passe sans filtre de date
+  sur la liste complète (le feed reste celui de la date candidate).
+- Zlin–Plzen restera sans score (absent des deux feeds) : après le
+  lot 1 il s'affiche en « passé non vérifié », ce qui est la vérité
+  disponible ; la rotation anti-famine l'essaiera périodiquement
+  sans bloquer les autres dates.
+
+## Exclus explicitement
+
+- Inventer ou forcer un score absent des feeds (Zlin) ; supprimer les
+  observations sans score (leurs cotes font partie de l'historique).
+- Changer la cadence (1 tick résultats / 5 min, 1 appel feed) ou
+  élargir la fenêtre de rattrapage au-delà de `LAB_BACKFILL_DAYS`.
+- Toucher à la définition de `verified`/`evaluable` (les compteurs de
+  qualité restent indexés sur le score, seuls `up`/`past` changent).
+
+## Tests et vérification (par lot, puis finale)
+
+1. Unitaires : `matchPhase` (score présent, coup d'envoi futur,
+   passé < 3 h, passé > 3 h sans score, date illisible) ;
+   `computeDayCounters` nouvelle définition ; filtres `when` Worker
+   (sliced + legacy) et Express.
+2. Rotation : deux dates candidates dont l'ancienne est bloquée →
+   alternance par plus ancienne tentative ; application inter-jours
+   (obs J−1 appariée par le feed J) en mode jours et legacy.
+3. Migration : `dayIndex` v1 reclassé une fois (drapeau posé,
+   compteurs cohérents avec les listes filtrées ensuite).
+4. Rejeu navigateur/API prod (après déploiement séparé) : les deux
+   matchs du 14/12 ne sont plus en tête des « à venir » ; Chaves
+   affiche 0-1 vérifié ou non selon le feed ; Zlin en « passé »
+   sans score ; compteurs d'accueil cohérents avec les listes.
+5. `npm run build`, `npm run lint`, `npm test`, `npm run verify:ui`.
+
+## Déploiement
+
+Commit/push/déploiement = accord explicite séparé (AGENTS.md), un
+commit par lot. Retour arrière : revert du commit du lot (les
+compteurs recalculés du lot 1 sont régénérables dans les deux sens —
+le drapeau de migration devra être retiré au revert pour recalculer,
+ou accepté tel quel si la définition revert est l'ancienne).
+
+## Mise en œuvre (2026-12-15, approbation utilisateur « Oui, lots 1+2 »)
+
+- **Lot 1** : helper partagé `matchPhase` (+ `UPCOMING_GRACE_MS`
+  3 h) dans `src/observatoire.js` — `past` si score présent ou coup
+  d'envoi dépassé de la grâce, `up` sinon ; date seule (sans heure)
+  traitée comme fin de journée pour ne pas classer « passé » un match
+  du jour même. Appliqué à `computeDayCounters` (paramètre `now`),
+  aux filtres `when` et compteurs Worker (paresseux + legacy) et
+  Express, au `up` client (`normalizeMatch`, parité sur `kickoff`).
+  Les résumés de matchs portent désormais `kickoff` (ISO complet) en
+  plus de `date` (inchangée). Migration unique `dayIndexPhaseV2`
+  dans `prepareTick` : recalcul des compteurs persistés au premier
+  tick après déploiement (drapeau posé aussi par la migration jours).
+- **Lot 2** : candidates résultats triées par tentative la moins
+  récente (`meta.resultsAttempts`, consignée succès comme erreur,
+  égalité → plus récente d'abord) ; branche mode jours : le feed du
+  jour candidat est aussi appliqué à la tranche J−1 (chargée en plus,
+  persistée via `extraDayWrites` quand elle change) ; branche legacy :
+  application sans filtre de date sur la liste complète.
+- Tests ajoutés : `matchPhase` (observatoire), compteurs par phase,
+  anti-famine et application inter-jours (worker), résumé `kickoff`
+  (observatoireRoutes). Vérifications locales : `build`, `lint`,
+  **243 tests**, `verify:ui` verts. Commit/push/déploiement : en
+  attente d'une demande explicite séparée ; après déploiement,
+  contrôle prod attendu : Zlin–Plzen et Chaves–Porto B hors des
+  « à venir », Chaves résolu 0-1 dès qu'un tick résultats passe
+  (rotation anti-famine), Zlin en « passé non vérifié ».
+
+### Vérification prod et seconds correctifs (2026-12-15, déploiement 3d11c5ce puis 602671e1)
+
+Le premier contrôle après déploiement a attrapé deux défauts du
+présent lot, corrigés avant clôture :
+
+1. **Garde inter-jours neutralisée par la migration** : après
+   recalcul v2, la veille a `up=0` (tout est « passé » par phase) —
+   la condition `up > 0` de l'application inter-jours ne se
+   déclenchait plus jamais. La tranche veille est désormais
+   examinée dès qu'elle existe dans l'index, sans condition de
+   compteur (test ajusté : veille à `up=0`).
+2. **Jour courant absent de l'index jamais candidat** : les
+   candidates ne venaient que des clés de `dayIndex` ; le jour
+   courant pas encore persisté par un tick cotes n'y figure pas,
+   donc son feed n'était jamais demandé et sa veille jamais
+   appliquée. Les dates de fenêtre absentes de l'index sont
+   candidates (l'anti-famine borne le coût des dates vides).
+   Garde symétrique dans la migration : une liste vide ne peut plus
+   écraser un compteur existant.
+
+Preuve prod après le second déploiement (sonde lecture seule) :
+migration v2 observée (14/12 : up=0, past=35), puis **Chaves–Porto B
+résolu 0-1** appliqué depuis le feed du 15 au tick résultats de
+18:40:41Z (fenêtre de quelques minutes), Zlin–Plzen toujours sans
+score (absent des feeds — « passé non vérifié »). Anomalie annexe
+toujours ouverte : les fichiers-jours du jour courant et futurs ne
+sont pas persistés en base (`lab-day-2026-12-15.json` absente alors
+que `dayIndex` porte les compteurs 16→18/12) — préexistante au lot,
+à diagnostiquer séparément si les « à venir » du jour manquent à
+l'écran en isolat froid.
+
+---
+
 # Plan — données d'accueil qui ne s'actualisent pas (safe-debug, 2026-12-15)
 
 Diagnostic : section « Données de la page d'accueil qui ne s'actualisent

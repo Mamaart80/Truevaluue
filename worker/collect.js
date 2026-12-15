@@ -7,6 +7,7 @@ import {
   classifyConfiguration,
   favoriteOf,
   goalsProfile,
+  matchPhase,
   normalizeOdds,
   rankSides,
 } from '../src/observatoire.js';
@@ -36,8 +37,10 @@ export function labOutcomeFor(market, result = {}) {
 // Compteurs d'un jour : servent l'overview et les comptes de /matches sans
 // avoir a parser les observations. Definitions alignees sur index.js :
 // verified/conflicts/nonVerified sur toutes les observations du jour,
-// evaluable = score fini + favori 1x2 (meme si resultat en conflit).
-export function computeDayCounters(list = []) {
+// evaluable = score fini + favori 1x2 (meme si resultat en conflit),
+// up/past = phase horaire (matchPhase : score ou coup d'envoi depasse
+// de plus de la grace = past, sinon up).
+export function computeDayCounters(list = [], now = Date.now()) {
   const counters = {
     n: 0, complet: 0, incoherent: 0, verified: 0, conflicts: 0, nonVerified: 0,
     up: 0, past: 0, evaluable: 0, hits: 0, brierSum: 0, coverage: {}, leagues: [], sources: {},
@@ -55,7 +58,7 @@ export function computeDayCounters(list = []) {
     else if (verdict === false) counters.conflicts += 1;
     else counters.nonVerified += 1;
     const played = Number.isFinite(o?.results?.homeScore) && Number.isFinite(o?.results?.awayScore);
-    if (played) counters.past += 1; else counters.up += 1;
+    if (matchPhase(o, now) === 'past') counters.past += 1; else counters.up += 1;
     for (const market of LAB_MARKETS) {
       if ((o?.markets?.[market] || []).some((side) => Number.isFinite(side?.probPct))) {
         counters.coverage[market] = (counters.coverage[market] || 0) + 1;
@@ -222,7 +225,7 @@ function capSnapshots(snapshots) {
   return out;
 }
 
-export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365, daysMode = false, changedDay = null, dayObservations = null, dayIndexMutations = null } = {}) {
+export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365, daysMode = false, changedDay = null, dayObservations = null, dayIndexMutations = null, extraDayWrites = null } = {}) {
   if (daysMode) {
     // Mode jours : seul le jour touche est reecrit ; l'index des compteurs
     // en meta fait foi pour l'overview et les comptes de /matches. La meta
@@ -239,6 +242,16 @@ export function persistLab(store, labStore, metaUpdates, { observationsChanged =
         store.setJson(dayKeyOf(changedDay), dayObservations);
       } else {
         delete dayIndex[changedDay];
+      }
+    }
+    // Jours supplémentaires touchés au même tick (application
+    // inter-jours des résultats : la tranche veille mise à jour par
+    // le feed du jour candidat, cf. runCollectTick).
+    if (extraDayWrites) {
+      for (const [d, list] of Object.entries(extraDayWrites)) {
+        if (!list?.length) continue;
+        dayIndex[d] = computeDayCounters(list);
+        store.setJson(dayKeyOf(d), list);
       }
     }
     meta.dayIndex = dayIndex;
@@ -442,19 +455,51 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
   if (!forcedDate && tick % 5 === 0 && typeof client.collectResults === 'function') {
     if (daysMode) {
       const idx = meta.dayIndex || {};
-      // Plus récente d'abord : les scores du jour se reflètent en
-      // quelques minutes ; les jours anciens se rattrapent ensuite
-      // (même budget, une date par tick résultats).
-      const candidates = Object.keys(idx)
-        .filter((d) => windowDaysSet.has(d) && (idx[d]?.up || 0) > 0)
-        .sort()
-        .reverse();
+      // Anti-famine : la candidate la moins récemment tentée d'abord
+      // (jamais tentée en premier, puis la plus récente à égalité).
+      // Une date bloquée par un fixture définitivement sans score ne
+      // peut plus affamer les autres indéfiniment.
+      const attempts = (meta.resultsAttempts && typeof meta.resultsAttempts === 'object' && !Array.isArray(meta.resultsAttempts))
+        ? meta.resultsAttempts : {};
+      // Candidates : dates de la fenêtre encore « à venir » selon les
+      // compteurs, plus celles absentes de l'index (aujourd'hui pas
+      // encore persisté par un tick cotes, par exemple) — sinon une
+      // date hors index ne serait jamais tentée et sa veille jamais
+      // appliquée. L'anti-famine borne le coût des dates vides.
+      const candidates = [...windowDaysSet]
+        .filter((d) => !(d in idx) || (idx[d]?.up || 0) > 0)
+        .sort((a, b) => {
+          const aa = Date.parse(attempts[a] || '') || 0;
+          const ab = Date.parse(attempts[b] || '') || 0;
+          if (aa !== ab) return aa - ab;
+          return a < b ? 1 : -1;
+        });
       const date = candidates[0] || today;
+      const nextAttempts = { ...attempts, [date]: new Date(nowMs).toISOString() };
+      const prevDay = new Date(new Date(`${date}T00:00:00Z`).getTime() - 86_400_000).toISOString().slice(0, 10);
       try {
         const report = await client.collectResults(date);
         const dayObs = (await loadDay(date)) || [];
         const applied = applyLabResultData(dayObs, report.resultData, date);
         const retained = applyRetentionToSlice(applied.observations, retentionDays);
+        // Inter-jours : le feed du jour candidat peut contenir des
+        // matchs datés de la veille (fenêtres de jour décalées côté
+        // source) — appliquer aussi à la tranche précédente.
+        let extraDayWrites = null;
+        let prevUpdated = 0;
+        // Pas de garde sur le compteur up de la veille : depuis la
+        // définition par phase, une veille entièrement « passée » peut
+        // encore contenir des scores à appliquer depuis le feed du jour.
+        if (idx[prevDay]) {
+          const prevObs = (await loadDay(prevDay)) || [];
+          if (prevObs.length) {
+            const prevApplied = applyLabResultData(prevObs, report.resultData, null);
+            if (prevApplied.updated > 0) {
+              prevUpdated = prevApplied.updated;
+              extraDayWrites = { [prevDay]: applyRetentionToSlice(prevApplied.observations, retentionDays) };
+            }
+          }
+        }
         const mutations = { set: {}, delete: [] };
         const pruneCandidate = pruneCandidateOf(labStore.meta, retentionDays, date);
         if (pruneCandidate) {
@@ -467,30 +512,43 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
           workerTick: tick,
           resultUpdatedAt: new Date().toISOString(),
           resultCalls: report.calls,
-        }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays });
-        return { kind: 'results', date, updated: applied.updated, calls: report.calls };
+          resultsAttempts: nextAttempts,
+        }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays, extraDayWrites });
+        return { kind: 'results', date, updated: applied.updated + prevUpdated, calls: report.calls };
       } catch (err) {
-        persistLab(store, labStore, { workerTick: tick }, { daysMode: true, retentionDays });
+        persistLab(store, labStore, { workerTick: tick, resultsAttempts: nextAttempts }, { daysMode: true, retentionDays });
         return { kind: 'results', date, error: err?.message || String(err) };
       }
     }
+    const attempts = (meta.resultsAttempts && typeof meta.resultsAttempts === 'object' && !Array.isArray(meta.resultsAttempts))
+      ? meta.resultsAttempts : {};
     const missing = [...new Set((labStore.observations || [])
       .filter((o) => !Number.isFinite(o.results?.homeScore) || !Number.isFinite(o.results?.awayScore))
       .map((o) => String(o.date || '').slice(0, 10))
-      .filter((d) => windowDaysSet.has(d)))].sort().reverse();
+      .filter((d) => windowDaysSet.has(d)))]
+      .sort((a, b) => {
+        const aa = Date.parse(attempts[a] || '') || 0;
+        const ab = Date.parse(attempts[b] || '') || 0;
+        if (aa !== ab) return aa - ab;
+        return a < b ? 1 : -1;
+      });
     const date = missing[0] || today;
+    const nextAttempts = { ...attempts, [date]: new Date(nowMs).toISOString() };
     try {
       const report = await client.collectResults(date);
-      const applied = applyLabResultData(labStore.observations || [], report.resultData, date);
+      // Sans filtre de date : le feed du jour candidat peut contenir
+      // des matchs datés de la veille (fenêtres décalées côté source).
+      const applied = applyLabResultData(labStore.observations || [], report.resultData, null);
       labStore.observations = applied.observations;
       persistLab(store, labStore, {
         workerTick: tick,
         resultUpdatedAt: new Date().toISOString(),
         resultCalls: report.calls,
+        resultsAttempts: nextAttempts,
       }, { observationsChanged: applied.updated > 0, retentionDays });
       return { kind: 'results', date, updated: applied.updated, calls: report.calls };
     } catch (err) {
-      persistLab(store, labStore, { workerTick: tick }, { observationsChanged: false, retentionDays });
+      persistLab(store, labStore, { workerTick: tick, resultsAttempts: nextAttempts }, { observationsChanged: false, retentionDays });
       return { kind: 'results', date, error: err?.message || String(err) };
     }
   }
