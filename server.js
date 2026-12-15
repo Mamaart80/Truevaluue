@@ -410,9 +410,12 @@ export function createApp(sourcesOrCfg = null) {
   app.use('/api', apiLimiter);
   // Le webhook Telegram est exclu : ce sont des updates poussés par Telegram,
   // pas des appels clients, et un 429 provoquerait des réessais inutiles.
+  // Bucket sensible : POST uniquement (parité Worker). Les lectures
+  // (statut auth, observatoire) saturaient le plafond en navigation
+  // normale et renvoyaient 429 sur le login admin.
   app.use(
     ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/billing/promo', '/api/billing/affiliate', '/api/v2', '/api/observatoire', '/api/cron/sync'],
-    sensitiveLimiter
+    (req, res, next) => (req.method === 'GET' ? next() : sensitiveLimiter(req, res, next))
   );
 
   // « Observatoire » est le nouveau nom de l'ancien Lab v2. Les routes

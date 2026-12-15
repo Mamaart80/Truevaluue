@@ -661,7 +661,10 @@ async function loadAffiliateInfo() {
 
 async function ensureAdmin() {
   if (state._adminLoading) return;
-  if (state.adminInfo && !state.adminInfo.isAdmin) return;
+  // Statut connu seulement : un échec de lecture (ex. 429 passager) ne
+  // fige pas admin_configured=false, sinon l'écran bascule en mode
+  // initialisation piégée (claim 409 en production) toute la session.
+  if (state.adminInfo && !state.adminInfo.isAdmin && typeof state.adminInfo.admin_configured === 'boolean') return;
   if (state.adminInfo?.isAdmin && (state.adminOverview || state._adminOverviewTried)) return;
   state._adminLoading = true;
   try {
@@ -679,7 +682,10 @@ async function ensureAdmin() {
       api.adminLogout();
     }
     const pub = await api.authStatus().catch(() => null);
-    state.adminInfo = { isAdmin: false, admin_configured: Boolean(pub?.admin_configured) };
+    state.adminInfo = {
+      isAdmin: false,
+      admin_configured: typeof pub?.admin_configured === 'boolean' ? pub.admin_configured : undefined,
+    };
   } finally {
     state._adminLoading = false;
   }
@@ -769,8 +775,33 @@ async function doAdminLogin() {
   state.adminBusy = true;
   renderPage(true);
   try {
-    if (state.adminInfo?.admin_configured === false) await api.adminClaim(passcode);
-    else await api.adminLogin(passcode);
+    // Statut inconnu (lecture initiale en échec, ex. 429) : le relire avant
+    // de choisir login/claim plutôt que de supposer « non configuré ».
+    let configured = state.adminInfo?.admin_configured;
+    if (configured !== true && configured !== false) {
+      const pub = await api.authStatus().catch(() => null);
+      configured = typeof pub?.admin_configured === 'boolean' ? pub.admin_configured : undefined;
+      if (configured !== undefined) state.adminInfo = { isAdmin: false, admin_configured: configured };
+    }
+    if (configured === false) {
+      try {
+        await api.adminClaim(passcode);
+      } catch (err) {
+        // Accès déjà configuré (amorçage env en production) malgré un
+        // statut lu en échec plus tôt : retenter une fois en connexion.
+        if (err?.status !== 409) throw err;
+        state.adminInfo = { isAdmin: false, admin_configured: true };
+        await api.adminLogin(passcode);
+      }
+    } else {
+      try {
+        await api.adminLogin(passcode);
+      } catch (err) {
+        // Rien n'est configuré (login refusé 403) : initialiser avec ce code.
+        if (err?.status !== 403) throw err;
+        await api.adminClaim(passcode);
+      }
+    }
     state.adminInfo = { isAdmin: true, admin_configured: true };
     state._adminOverviewTried = false;
     state.adminPasscodeDraft = '';

@@ -62,7 +62,9 @@ async function fetchAdminJson(path, options = {}) {
     // Réponse non JSON : on remonte une erreur lisible ci-dessous.
   }
   if (!res.ok || body?.ok === false) {
-    throw new Error(body?.error || `Erreur serveur (${res.status}).`);
+    const err = new Error(body?.error || `Erreur serveur (${res.status}).`);
+    err.status = res.status;
+    throw err;
   }
   return body;
 }
@@ -93,7 +95,9 @@ async function fetchJson(base, path, options = {}) {
     // Réponse non JSON : on remonte une erreur lisible ci-dessous.
   }
   if (!res.ok || body?.ok === false) {
-    throw new Error(body?.error || `Erreur serveur (${res.status}).`);
+    const err = new Error(body?.error || `Erreur serveur (${res.status}).`);
+    err.status = res.status;
+    throw err;
   }
   return body;
 }

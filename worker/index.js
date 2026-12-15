@@ -1523,8 +1523,12 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (isApi) {
       const lim = apiLimiter(clientIp);
       if (lim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(lim.retryAfter), 'X-RateLimit-Limit': '120', 'X-RateLimit-Remaining': String(lim.remaining) });
+      // Bucket sensible : POST uniquement. Les lectures (statut auth,
+      // observatoire) saturaient le plafond en navigation normale et
+      // renvoyaient 429 sur le login admin ; la brute-force visée est
+      // aux POST (auth Telegram, login/claim admin, billing).
       const sensitivePaths = ['/api/auth', '/api/billing/checkout', '/api/billing/crypto/checkout', '/api/billing/promo', '/api/billing/affiliate', '/api/v2', '/api/observatoire', '/api/lab/v2', '/api/cron/sync'];
-      if (sensitivePaths.some((p) => path.startsWith(p))) {
+      if (method !== 'GET' && sensitivePaths.some((p) => path.startsWith(p))) {
         const slim = sensitiveLimiter(clientIp);
         if (slim.limited) return jsonRes({ ok: false, error: 'Trop de requêtes. Veuillez patienter quelques secondes.' }, 429, { 'Retry-After': String(slim.retryAfter), 'X-RateLimit-Limit': '20', 'X-RateLimit-Remaining': String(slim.remaining) });
       }

@@ -241,6 +241,17 @@ try {
     await page.evaluate(() => { window.location.hash = '#/admin'; });
     await page.waitForTimeout(500);
     check('Page dédiée #/admin : formulaire administrateur présent', ci(await text(), 'Administration') && ci(await text(), 'Code administrateur') && (await page.locator('#admin-passcode').count()) === 1);
+    // Statut admin illisible au chargement (429 simulé) : l'écran ne doit
+    // pas basculer en « Initialiser l'accès admin » ni se figer dessus —
+    // le login qui suit doit aboutir une fois le statut redevenu lisible.
+    await page.route('**/api/auth/status', (route) => route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Trop de requêtes.' }) }));
+    await page.evaluate(() => { window.location.hash = '#/espace'; });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => { window.location.hash = '#/admin'; });
+    await page.waitForTimeout(800);
+    const degraded = await text();
+    check('Admin dégradé (statut en 429) : bouton « Se connecter », aucune initialisation piégée', ci(degraded, 'Se connecter') && !ci(degraded, 'Initialiser l’accès admin'));
+    await page.unroute('**/api/auth/status');
     await page.fill('#admin-passcode', 'test-admin-secret-123');
     await page.getByRole('button', { name: 'Se connecter' }).click();
     await page.waitForTimeout(1200);

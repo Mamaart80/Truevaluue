@@ -1112,3 +1112,74 @@ JSON invalide (`value: undefined`) rejeté en PGRST102 à chaque tick.
   apparue en base au tick de complétion (19:37Z), là où aucun
   fichier du jour n'avait jamais persisté. Commit/push : demande
   explicite séparée.
+
+## Plan proposé — Page admin piégée (429 puis 409 claim) (2026-12-15, en attente d'approbation)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Page admin ». Deux
+lots indépendants, parité Worker + Express requise pour le lot 2,
+aucun changement de sémantique d'auth (passcode env/hash, sessions
+inchangés).
+
+### Lot 1 — Client fail-safe (cœur du piège)
+
+- `site/app.js` (`ensureAdmin`) : si `authStatus` échoue, ne plus
+  poser `admin_configured = false` ; laisser l'état inconnu
+  (`adminInfo` non figé) pour que la vue conserve « Se connecter »
+  (`configured = info?.admin_configured !== false`) et que le
+  prochain passage retente le statut. Ne rendre le statut
+  « non-admin » collant (garde l. 664) que lorsqu'il est connu.
+- `site/app.js` (`doAdminLogin`) : si l'état « configuré » est
+  inconnu, re-interroger `authStatus` avant de choisir
+  claim/login ; si un claim répond 409 « déjà configuré », basculer
+  l'état à configuré et retenter une fois en login avec le même
+  passcode. (Propre : propager `err.status` dans
+  `fetchAdminJson`/`fetchJson`, `site/modules/api.js`, pour éviter
+  un match sur le texte du message.)
+- Test : couverture `verify:ui`/unitaire du scénario « status en
+  429 au premier chargement → bouton Se connecter → login accepté »
+  (le harnais Playwright couvre déjà le happy path `#/admin`).
+
+### Lot 2 — Limiteur sensible (parité `worker/index.js` + `server.js`)
+
+- Restreindre le bucket sensible aux écritures et aux endpoints
+  d'auth à risque, et en exclure les lectures pures
+  (`GET /api/auth/status`, lectures observatoire/lab) qui saturent
+  le bucket en navigation normale ; conserver la protection
+  anti-brute-force sur POST login/claim/telegram et billing.
+  Alternative minimale si on ne veut pas exclure les GET :
+  relever le plafond sensible (20 → 60/min/IP).
+- Arbitrage sécurité à valider : un limiteur dédié login/claim
+  plus strict (ex. 10/min/IP) peut accompagner l'exclusion des GET,
+  le passcode env étant comparé en SHA-256 constant-time et le
+  hash DB en scrypt (déjà coûteux par essai).
+- Test : nouveau scénario même-IP au seam Worker HTTP (aujourd'hui
+  les tests contournent le limiteur par IP unique par appel,
+  `test/promo.test.js:213-215`) : séquence de lectures > 20/min
+  sans 429, puis rafale de POST login au-delà du plafond → 429 ;
+  parité Express couverte par `test/rateLimit.test.js`.
+
+### Hors plan
+
+- Aucun changement aux secrets, au passcode en base (jamais
+  claimé en prod), ni au principe « bootstrap par env » Express.
+- Déploiement seulement sur accord explicite séparé (comme les
+  lots précédents) ; contournement immédiat décrit dans
+  `DIAGNOSIS.md` en attendant.
+
+### Implémentation (2026-12-15, lots 1+2 approuvés par l'utilisateur)
+
+- Lot 1 : `ensureAdmin` ne fige plus `admin_configured=false` sur
+  statut illisible (inconnu non collant, retenté à la navigation
+  suivante) ; `doAdminLogin` relit le statut si inconnu, retente
+  en login après un claim 409 et en claim après un login 403
+  (`err.status` propagé par `fetchAdminJson`/`fetchJson`).
+- Lot 2 : bucket sensible restreint aux POST dans le Worker
+  (`worker/index.js`) et Express (`server.js`, parité) ; les GET
+  de lecture (statut auth, observatoire) ne comptent plus.
+- Tests : séquences même-IP au seam Worker HTTP et Express
+  (25 lectures sans 429, 21e POST login → 429) ; scénario
+  `verify:ui` « statut 429 au chargement → Se connecter → login
+  abouti ». Vérifications : build, lint, **248 tests**, verify:ui
+  verts. Déployé sur accord explicite (« push et déploie ») :
+  Worker `b1ddcaf3`, preuve prod = 25 lectures statut même IP en
+  200 puis login admin 200 ; commit/push dans la même demande.

@@ -967,3 +967,21 @@ test('SupabaseBlobStore : dropText sur un fichier sale ne casse pas le flush (PG
   assert.deepEqual(parsed.value, [{ fixtureId: 'X', results: { homeScore: null } }]);
   assert.equal(parsed.key, 'lab-day-2026-12-15.json');
 });
+
+test('limiteur sensible : les lectures ne saturent plus le bucket, les POST login restent bornes (meme IP)', async () => {
+  const { app } = makeApp();
+  const headers = { 'cf-connecting-ip': '203.0.113.50' };
+  // 25 lectures du statut meme IP : au-dela du plafond sensible de 20,
+  // mais les GET sont exclus du bucket -> aucun 429.
+  for (let i = 0; i < 25; i += 1) {
+    const r = await call(app, '/api/auth/status', { headers });
+    assert.equal(r.status, 200, `lecture ${i + 1} sans 429`);
+  }
+  // Les POST login mauvais passcode comptent toujours : 21e -> 429.
+  let last = null;
+  for (let i = 0; i < 21; i += 1) {
+    last = await call(app, '/api/auth/admin/login', { method: 'POST', body: { passcode: 'mauvais-code' }, headers });
+  }
+  assert.equal(last.status, 429, '21e POST sensible meme IP borne');
+  assert.equal(last.json?.ok, false);
+});

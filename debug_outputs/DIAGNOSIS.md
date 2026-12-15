@@ -988,3 +988,84 @@ complets. Les lots 1+2 du plan précédent (sélection du jour dans
 la rotation, garde anti-effacement d'index) restent en place :
 ils traitent la partie ordonnancement, ce addendum traite la
 partie persistance — les deux étaient nécessaires.
+
+---
+
+# Diagnostic — Page admin : « trop de tentatives » puis « accès admin déjà configuré » (2026-12-15)
+
+Symptôme rapporté par l'utilisateur : tentative de connexion sur
+`#/admin` → le site répond « trop de tentatives » (429), puis
+« un accès administrateur est déjà configuré » (409), en boucle.
+Aucun code applicatif modifié à ce stade (safe-debug : diagnostic
+seul, correctif sur approbation).
+
+## Chaîne causale confirmée (code + reproduction locale + sonde prod)
+
+1. **Bucket sensible partagé trop étroit.** Le Worker (`worker/index.js:1526-1529`,
+   parité Express `server.js:408,413-416`) compte dans un même
+   limiteur de **20 requêtes/min/IP** (`makeLimiter`, fenêtre fixe
+   60 s, buckets conservés par isolat chaud via `defaultApp`) :
+   tout `/api/auth*` **et** les lectures `/api/observatoire`,
+   `/api/v2`, `/api/lab/v2`. Or un démarrage normal de la Mini App
+   consomme déjà plusieurs de ces requêtes à la minute
+   (POST auth Telegram, `loadProInfo` → GET status, `ensureAdmin`
+   → GET status, `ensureData` → GET observatoire, intervalle 30 s
+   et `visibilitychange` sans exclusion de la route admin,
+   `refreshAdminOverview` → 3 appels). Des tentatives répétées,
+   un IP mobile partagé (NAT) ou des rechargements suffisent à
+   saturer le bucket ; dès lors **toute** requête sensible —
+   y compris un POST login avec le bon passcode — est rejetée en
+   429 « Trop de requêtes… » *avant* d'atteindre le handler
+   (`worker/index.js:1523-1531`).
+2. **Repli client trompeur.** `ensureAdmin` (`site/app.js:681-682`) :
+   si `authStatus` échoue (429 compris), `pub` vaut `null` et
+   l'état devient `admin_configured = Boolean(null?.admin_configured)`
+   = **false**. La vue affiche alors « Initialiser l'accès admin »
+   (`site/modules/views.js:1565,1572`) et `doAdminLogin`
+   (`site/app.js:772`) appelle l'endpoint **claim** au lieu du login.
+3. **État collant.** La garde `if (state.adminInfo && !state.adminInfo.isAdmin) return;`
+   (`site/app.js:664`) ne re-interrogera jamais le statut pendant
+   la session : même après la réinitialisation du bucket (≤ 60 s),
+   l'écran reste piégé en mode initialisation jusqu'à rechargement
+   complet de la session.
+4. **409 systématique en production.** Le claim répond 409 « Un
+   accès administrateur est déjà configuré. Utilisez la connexion
+   admin. » (`worker/index.js:1798`) dès qu'`ADMIN_PASSCODE` est
+   défini en env — ce qui est le cas en prod, où l'accès est
+   amorcé par l'env et jamais « claimé » en base. Sonde prod
+   (lecture seule, IP propre) : `GET /api/auth/status` → 200,
+   `admin_configured: true`, `admin_claimed: false`. Le mode
+   initialisation ne peut donc jamais aboutir en production ;
+   combiné au point 2, l'utilisateur est enfermé dans la boucle
+   429 → claim → 409.
+
+## Reproduction (locale, magasin mémoire, même IP — script jetable supprimé)
+
+```
+status #1: 200 admin_configured = true
+status #21 (apres 20 requetes sensibles): 429 "Trop de requêtes…"
+login (bon passcode, bucket sature): 429 "Trop de requêtes…"
+claim (repli client apres 429): 409 "Un accès administrateur est déjà configuré…"
+login (fenetre neuve, autre IP): 200 token presente = true
+```
+
+## Hypothèses écartées
+
+- **Mauvais passcode** : produirait 401 « Code administrateur
+  invalide » après le handler ; la reproduction montre le login
+  correct accepté (200) dès que le bucket n'est pas saturé, et le
+  login via API avec le passcode du `.env` a déjà été prouvé.
+- **Accès admin non configuré / claim requis** : la sonde prod
+  répond `admin_configured: true` (amorçage par `ADMIN_PASSCODE`).
+- **Token admin expiré** : retomberait sur le formulaire de
+  connexion simple, pas sur le 409 de claim.
+
+## Contournement immédiat (sans code)
+
+Attendre ≥ 60 s sans ouvrir l'app (réinitialisation du bucket),
+fermer/rouvrir complètement la Mini App (état de session neuf),
+aller directement à `#/admin` et saisir le passcode en une fois :
+si le bouton dit « Se connecter », le statut a été lu correctement
+et le login doit passer. Si le bouton dit encore « Initialiser
+l'accès admin » après un rechargement propre, ne pas tenter
+l'initialisation (vouée au 409) et attendre une fenêtre propre.

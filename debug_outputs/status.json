@@ -1,40 +1,38 @@
 {
-  "current_subject": "Fichiers-jours du jour et du futur jamais persistes en base (matchs du jour/futur absents en isolat froid)",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (sections Fichiers-jours + Addendum cause racine confirmee, 2026-12-15)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section fichiers-jours lots 1-3 + lot 4 persistance dropText/flush)",
+  "current_subject": "Page admin piegee : 429 « trop de tentatives » puis 409 « acces admin deja configure » en boucle",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section « Page admin : trop de tentatives puis acces admin deja configure », 2026-12-15)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section « Plan propose — Page admin piegee », lots 1 client fail-safe + 2 limiteur sensible, en attente d'approbation)",
   "status": "deployed",
-  "approval": "Utilisateur : « Oui, lots 1+2+3 » puis « Deploye maintenant », et diagnostic complementaire demande (« oui ») aboutissant au lot 4 persistance deploye sur le meme enchainement. Commit/push non encore demandes pour ce lot.",
-  "likely_cause_category": "Ordonnancement cotes dependant d'une progression preexistante pour aujourd'hui + passages a vide effacant l'index ; et surtout liberation du texte brut d'un fichier-jour sale par dropText entre setJson et flush, produisant un corps JSON invalide rejete en PGRST102 a chaque tick (fichiers-jours du jour/futur jamais inseres, mises a jour des anciens jours figées a leur premiere ecriture).",
+  "approval": "Utilisateur : « Lots 1+2 (recommande) » puis « push et deploie » (2026-12-15). Deploiement Worker puis commit/push dans la meme demande.",
+  "likely_cause_category": "Limiteur sensible partage 20/min/IP incluant les lectures (auth/status, observatoire) sature par la navigation normale de la Mini App ; sur 429 du statut, le client pose admin_configured=false de facon collante pour la session, choisit le claim au lieu du login, et le serveur repond 409 puisque l'acces est amorce par ADMIN_PASSCODE en production (claim jamais possible en prod).",
   "evidence": [
-    "Base (REST, lecture seule) : cles lab-day-* arretees au 2026-12-14 (16 fichiers) ; aucune pour le 15, 16, 17, 18/12 alors que lab-meta.dayIndex porte des compteurs pour 16 (n=1), 17 (n=1), 18 (n=3) et plus d'entree pour le 15.",
-    "lab-meta.labProgress : entrees 16/12 (offset 12/158), 17/12 (72/135), 18/12 (12/243) mises a jour le 15/12 au soir ; aucune entree 2026-12-15 (aujourd'hui). collectedDays s'arrete au 2026-12-14.",
-    "Code : la selection cotes choisit prog[today] s'il existe, sinon un jour futur (worker/collect.js:562-568) ; finalizeCollectMeta supprime la progression des la completion (collect.js:335) ; persistLab en mode jours supprime l'entree d'index quand la slice retenue est vide (collect.js:236-243) ; collectDaily ne conserve que les matchs a >=3 marches Lab (src/flashscore.js:749), les lots futurs a vide avancent quand meme l'offset.",
-    "Logs Worker en direct (~2 min) : ticks cotes sur 16/17/18 et resultats sur le 15, tous avec stockage:[] au flush final — explique par le bail d'alertes qui flushe tout au milieu du tick (le flush final ne trouve plus rien de sale), pas par un echec.",
-    "Ecriture REST d'une cle neuve verifiee fonctionnelle (sonde 201/lecture/suppression sur cle de diagnostic, reversible).",
-    "Logs Worker apres journalisation (lot 3) : « Supabase put lab-day-2026-12-15.json: HTTP 400 PGRST102 Empty or invalid json » a chaque tick cotes du jour ; replays Node des payloads piles (slices, cumul, concurrence, auth, taille) tous en 201 — l'invalidite venait du corps construit cote Worker apres dropText (texts.get(file) === undefined -> value:undefined)."
+    "Code serveur : worker/index.js:1526-1529 (parite server.js:408,413-416) — bucket sensible 20/min/IP sur /api/auth*, /api/observatoire, /api/v2, /api/lab/v2, verifie avant le routage ; makeLimiter fenetre fixe 60 s (worker/index.js:231-248), buckets persistant par isolat chaud (defaultApp, worker/index.js:2226-2230).",
+    "Code client : site/app.js:681-682 — authStatus en echec (429) => admin_configured=false ; site/app.js:664 — statut non-admin collant pour la session ; site/app.js:772 — doAdminLogin choisit adminClaim quand admin_configured===false ; site/modules/views.js:1565,1572 — bouton « Initialiser l'acces admin ».",
+    "Code serveur : worker/index.js:530,1798 — isAdminConfigured() vrai des qu'ADMIN_PASSCODE est defini (cas prod) => claim toujours en 409 « Un acces administrateur est deja configure ».",
+    "Sonde prod lecture seule (IP propre) : GET /api/auth/status -> 200, admin_configured=true, admin_claimed=false (bootstrap env, aucun hash en base).",
+    "Reproduction locale (meme IP, magasin memoire, script jetable supprime) : 21e GET status -> 429 ; POST login avec le bon passcode pendant saturation -> 429 ; POST claim (repli client) -> 409 deja configure ; login fenetre neuve -> 200 avec token.",
+    "Les tests existants contournent le limiteur par IP unique par appel (test/promo.test.js:213-215) : le piege meme-IP n'est couvert par aucun test."
   ],
   "implemented_fix": [
-    "Lot 1 : aujourd'hui entre dans la rotation cotes un tick sur deux tant qu'il n'est pas dans collectedDays (progression existante toujours prioritaire), les dates futures gardent l'autre tick (worker/collect.js).",
-    "Lot 2 : persistLab mode jours conserve l'entree d'index d'un jour deja compte (n>0) sur passage a vide, sans ecrire de fichier vide ; suppression inchangee pour les jours inconnus et via la retention.",
-    "Lot 3 : la ligne « tick termine » journalise stockageErreurs (5 premieres) quand le flush rapporte des erreurs ; les messages d'erreur Supabase put incluent le corps de reponse borne (240 car.).",
-    "Lot 4 (cause racine persistance) : dropText ne libere plus le texte d'un fichier dirty (SupabaseBlobStore et MemoryBlobStore) ; flush() replie sur le cache parse si le texte manque et journalise « contenu absent au flush » au lieu d'envoyer un corps invalide."
+    "Lot 1 (client) : ensureAdmin ne pose plus admin_configured=false quand le statut est illisible (inconnu non collant, retente a la navigation suivante) ; doAdminLogin relit le statut si inconnu, retente en login apres un claim 409 et en claim apres un login 403 ; err.status propage par fetchAdminJson/fetchJson (site/modules/api.js).",
+    "Lot 2 (serveur, parite Worker + Express) : le bucket sensible de 20/min/IP ne compte plus que les POST ; les lectures GET (statut auth, observatoire, lab) en sont exclues, la protection anti-brute-force des POST login/claim/telegram/billing est inchangee.",
+    "Tests : sequences meme-IP Worker (test/worker.test.js) et Express (test/rateLimit.test.js) — 25 lectures sans 429, 21e POST login -> 429 ; scenario verify:ui statut 429 au chargement puis login abouti. Build, lint, 248 tests et verify:ui verts."
   ],
   "deployment": {
     "code_commits": [],
-    "origin": "non committe a ce stade (arbre local, voir git status)",
-    "worker_version": "7ddefe1b-83f3-4659-93c4-aa65ca12559a (lots 1-3 : voir historique des deploiements du jour)",
+    "origin": "committe et pousse avec ce lot (hash dans l'historique git, branche main synchronisee avec origin/main)",
+    "worker_version": "b1ddcaf3-9616-43bd-9ac0-d9e03501a704",
     "date": "2026-12-15",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "Sonde base apres deploiement du lot 4 : la cle lab-day-2026-12-15.json est apparue en base au tick de completion de la collecte du jour (19:37Z, progression 150/156 -> terminee), apres des jours d'absence malgre des ticks cotes quotidiens complets ; sante/ready 200."
+    "proof": "Sonde prod apres deploiement (Worker b1ddcaf3) : 25 lectures GET /api/auth/status depuis la meme IP toutes en 200 (plus de saturation par les lectures) et POST login avec le passcode du .env -> 200 avec token. Avant correctif, la meme sequence saturait le bucket sensible en 429."
   },
   "not_done": [
-    "Commit/push du correctif : accord explicite separe requis.",
-    "Confirmation utilisateur en Mini App : les matchs du jour/futur visibles de facon constante d'un chargement a l'autre (isolat froid comme chaud).",
-    "Les fichiers-jours anciens (jusqu'au 14/12) peuvent contenir des scores figés a leur premiere ecriture (mises a jour rejetees en PGRST102 avant le lot 4) : les ticks resultats courants les reecrivent au fil de la rotation anti-famine (fenetre J-3..J), les jours plus anciens restent figes — sans impact sur les agregats naturels (compteurs meta a jour), contenu des listes datees anciennes a reverifier si un ecart est signale."
+    "Confirmation utilisateur en Mini App : #/admin affiche « Se connecter » et le login admin aboutit en une saisie du passcode.",
+    "Note : une rafale de POST login (>20/min/IP) reste volontairement bornee en 429 (anti-brute-force) ; le piege client (initialisation collee) est supprime, un 429 transitoire ne deroute plus vers le claim."
   ],
   "previous_fix": {
-    "subject": "Matchs deja passes affiches « a venir » sans resultat verifie",
+    "subject": "Fichiers-jours du jour et du futur jamais persistes en base (dropText/flush + rotation)",
     "status": "deployed",
-    "note": "Worker 602671e1 deploye le 2026-12-15, commit e3982f5 pousse : phase horaire up/past + migration des compteurs, rotation anti-famine et application inter-jours (Chaves resolu 0-1 en prod, Zlin classe passe non verifie)."
+    "note": "Worker 7ddefe1b deploye le 2026-12-15, commit cf6fc8d pousse : cause racine dropText sur fichier sale corrigee (PGRST102), rotation du jour et garde anti-effacement, lab-day-2026-12-15.json apparue en base au tick de completion."
   }
 }
