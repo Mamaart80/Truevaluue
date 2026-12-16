@@ -374,6 +374,7 @@ test('computeDayCounters : up/past par horaire de coup d’envoi (grâce 3 h)', 
   const c = computeDayCounters(list, now);
   assert.equal(c.up, 1, 'coup d’envoi futur : à venir');
   assert.equal(c.past, 2, 'passé de plus de 3 h sans score + score présent : passés');
+  assert.equal(c.scorelessPast, 1, 'seul le passé sans score compte (pas le futur ni le scoré)');
   assert.equal(c.evaluable, 1);
 });
 
@@ -441,6 +442,112 @@ test('collect tick résultats : le feed du jour appliqué aussi à la tranche ve
   assert.equal(persisted[0].results.homeScore, 0);
   assert.equal(persisted[0].results.awayScore, 1);
   assert.equal(store.getJson('lab-meta.json').dayIndex[yesterday].past, 1, 'compteurs de la veille reclassés en passé');
+});
+
+test('collect tick résultats : une date up=0 avec scorelessPast reste candidate et se résorbe', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const store = new MemoryBlobStore({});
+  const target = dayStr(-2);
+  const today = dayStr(0);
+  const scoreless = (id, hour) => ({
+    fixtureId: id, date: `${target}T${hour}:00:00.000Z`, league: 'L', home: 'A', away: 'B',
+    results: { homeScore: null, awayScore: null, homeHt: null, awayHt: null, resultVerified: null },
+    markets: {}, signature: { complet: true },
+  });
+  const dayObs = [scoreless('S1', '15'), scoreless('S2', '18')];
+  const labStore = {
+    observations: [],
+    meta: {
+      workerTick: 4,
+      dayIndex: {
+        [target]: { n: 2, up: 0, past: 2, scorelessPast: 2 },
+        [today]: { n: 1, up: 0, past: 1, scorelessPast: 0 },
+        [dayStr(-1)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+        [dayStr(-3)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+      },
+      resultsAttempts: { [today]: new Date().toISOString() },
+    },
+  };
+  const client = {
+    enabled: true,
+    status: () => ({ nom: 'flashscore', active: true, blocked: false }),
+    blocked: () => false,
+    async collectResults(date) {
+      assert.equal(date, target, 'la date passée sans score est choisie malgré up=0');
+      return {
+        resultData: [
+          { id: 'S1', homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0, scoreVerified: true },
+          { id: 'S2', homeScore: 1, awayScore: 1, homeHt: 0, awayHt: 1, scoreVerified: true },
+        ],
+        calls: 1, blocked: false,
+      };
+    },
+    async collectDaily() { throw new Error('collecte cotes interdite dans ce test'); },
+  };
+  const tick = await runCollectTick({
+    client, store, labStore, labOptions, daysMode: true,
+    loadDay: async (d) => (d === target ? dayObs : []),
+  });
+  assert.equal(tick.kind, 'results');
+  assert.equal(tick.date, target);
+  assert.equal(tick.updated, 2, 'les deux scores appliqués');
+  const persisted = store.getJson(dayKeyOf(target), []);
+  assert.deepEqual(persisted.map((o) => o.results.homeScore), [2, 1]);
+  const counters = store.getJson('lab-meta.json').dayIndex[target];
+  assert.equal(counters.scorelessPast, 0, 'compteurs réécrits : plus aucun passé sans score');
+  assert.equal(counters.past, 2);
+});
+
+test('collect tick résultats : scorelessPast hors fenêtre tenté au plus toutes les 6 h', async () => {
+  const { optionsWith: withOpts } = await import('../src/observatoire.js');
+  const labOptions = withOpts({});
+  const old = dayStr(-10);
+  const makeLab = (attemptAgoMs) => ({
+    observations: [],
+    meta: {
+      workerTick: 4,
+      // Toutes les dates de la fenêtre sont inéligibles (closes sans
+      // scorelessPast) : seul le throttle sur la date ancienne décide.
+      dayIndex: {
+        [old]: { n: 1, up: 0, past: 1, scorelessPast: 1 },
+        [dayStr(0)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+        [dayStr(-1)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+        [dayStr(-2)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+        [dayStr(-3)]: { n: 0, up: 0, past: 0, scorelessPast: 0 },
+      },
+      resultsAttempts: { [old]: new Date(Date.now() - attemptAgoMs).toISOString() },
+    },
+  });
+  const makeClient = () => {
+    const calls = [];
+    return {
+      calls,
+      enabled: true,
+      status: () => ({ nom: 'flashscore', active: true, blocked: false }),
+      blocked: () => false,
+      async collectResults(date) { calls.push(date); return { resultData: [], calls: 1, blocked: false }; },
+      async collectDaily() { throw new Error('collecte cotes interdite dans ce test'); },
+    };
+  };
+  // Tentative récente (< 6 h) : la date hors fenêtre n'est pas retentée.
+  {
+    const client = makeClient();
+    const tick = await runCollectTick({
+      client, store: new MemoryBlobStore({}), labStore: makeLab(3600_000), labOptions, daysMode: true, loadDay: async () => [],
+    });
+    assert.equal(tick.date, dayStr(0), 'throttle : pas de re-tentative hors fenêtre avant 6 h');
+    assert.deepEqual(client.calls, [dayStr(0)]);
+  }
+  // Tentative ancienne (> 6 h) : la date hors fenêtre redevient candidate.
+  {
+    const client = makeClient();
+    const tick = await runCollectTick({
+      client, store: new MemoryBlobStore({}), labStore: makeLab(7 * 3600_000), labOptions, daysMode: true, loadDay: async () => [],
+    });
+    assert.equal(tick.date, old, 'après 6 h : la date sans score est de nouveau tentée');
+    assert.deepEqual(client.calls, [old]);
+  }
 });
 
 test('collect tick cotes : aujourd’hui entre dans la rotation même sans progression préalable', async () => {

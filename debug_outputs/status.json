@@ -1,36 +1,38 @@
 {
-  "current_subject": "Perte d'ecriture multi-isolat sur store-meta.json (abonnements/redemptions ecrasable par le flush d'un isolat perime)",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (sections « Verrouillage Pro » et « Perte d'écriture store-meta.json multi-isolat », 2026-12-16)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (sections « Correctif verrouillage Pro » déployé et « Plan proposé — Merge au flush pour store-meta.json », lot 1 implémenté en attente de déploiement, lot 2 structurel hors périmètre)",
+  "current_subject": "Matchs passes sans resultat enregistre (31 fixtures uniques du 13/12 absentes de tout fichier score, pourtant presentes au feed source)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section « Matchs passes sans resultat enregistre », 2026-12-16)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section « Plan proposé — Matchs passes sans resultat », lot 1 scorelessPast recommandé, lot 2 lab-meta optionnel ; en attente d'approbation)",
   "status": "deployed",
-  "approval": "Verrouillage : « Lots 1+2 » puis safe-debug « oui corrige » — déployé (Worker b5f84e00). Store-meta : « Lot 1 merge au flush (recommandé) » puis « oui déploie » — déployé (Worker 21c7b609). Commit/push toujours non demandés.",
-  "likely_cause_category": "Course de démarrage côté client : la lecture de statut lancée avant l'auth Telegram (non authentifiée, ralentie par les lenteurs Supabase) peut finir après la lecture authentifiée et écraser state.proInfo en non-Pro ; ensuite aucune relecture n'était déclenchée puisque proInfo existait, figeant le verrouillage pour la session.",
+  "approval": "Utilisateur : « Lot 1 (recommandé) » puis « oui déploie » (2026-12-16) — déployé en Worker 51618a27. Commit/push non demandés pour ce lot.",
+  "likely_cause_category": "Eligibilite des dates au tick resultats fondee sur les compteurs de phase (up>0) : des qu'une ecriture recalcule une date a up=0, elle sort definitivement de la rotation meme s'il reste des matchs passes sans score dont le score n'etait pas encore au feed lors des dernieres tentatives ; fenetre J-3 qui fige ensuite les dates sorties.",
   "evidence": [
-    "Base (REST, lecture seule) : un seul abonnement, plan owner actif, expiration 2035-01-01 ; les codes promo FREE1 (free_days, 1 jour, actif, sans limite, expire 2026-12-20) et 2 autres codes sont présents.",
-    "Sondes prod : GET /api/auth/status avec jeton propriétaire émis localement -> 200 authentifié, is_pro true, plan owner ; GET overview avec ce jeton -> 200 ; POST /api/auth/telegram forgé -> 401 ; /api/ready revenu à 200 (503 transitoire « hydratation impossible » au premier essai).",
-    "Journaux Worker (tail ~3 min) : tick cron normal, mais erreurs intermittentes « Supabase hydrate jours: HTTP 500 », timeouts loadDays et promesses orphelines — de quoi retarder une lecture de statut.",
-    "Code client : loadProInfo sans garde d'ordre (site/app.js:577-) ; relecture seulement si proInfo absent (:565) ; initTelegram lit le statut après auth (:1481) en concurrence avec la lecture de démarrage.",
-    "Anomalie séparée : l'échange de test FREE1 (compte diagfree1001) avait répondu 200/expires +1 jour et uses=1 dans l'isolat servi, mais abonnement de test et clé promo_redemptions sont absents de store-meta.json en base relue ensuite — réécriture multi-isolat depuis une copie périmée (fichier entier), owner et codes intacts."
+    "Base (lecture seule, 2026-12-16) : fixtures uniques sans score dans tous les fichiers 11→15/12 = 67, dont 31 datées du 13/12, 1 du 14/12 (Zlin-Plzen, reporté source, légitime), 35 du 16/12 (jour en cours). Les sans-score des 11/12 existent scorés en doublon dans le fichier de leur propre date.",
+    "Feed source en direct (1 appel) : collectResults('2026-12-13') contient les 31/31 fixtures uniques du 13/12 avec scores (ex. Osijek-Varazdin 2-1) — le pipeline ne les a jamais appliqués.",
+    "Code : candidats résultats = fenêtre J-3 avec up>0 ou absentes de l'index (worker/collect.js:472-479) ; application jour même filtrée obs.date===candidate (:186,:486) ; inter-jours seulement via le candidat du lendemain (:496-505). Une date recalculée à up=0 n'est plus jamais tentée.",
+    "resultsAttempts en meta : seules les dates 2026-12-15 et 2026-12-16 y figurent — le 13/12 n'a pas été (ou plus été) candidat récent ; lab-meta.json (fichier entier sans merge) peut aussi perdre des tentatives entre isolats (facteur contributif non prouvé principal).",
+    "Comptages fichiers : 13/12 = 50/125 sans score dans son fichier (dont les 31 uniques, surtout collectés la veille dans le fichier du 12/12) ; la source rolling-window explique les matchs du lendemain dans le fichier de la veille."
   ],
   "implemented_fix": [
-    "Verrouillage Pro (lots 1+2, déployé — voir previous_fix pour le détail) : garde d'époque dans loadProInfo + relecture du statut à chaque navigation quand non-Pro.",
-    "Store-meta lot 1 (déployé Worker 21c7b609) : MiniSettings suit les surcharges par clé/utilisateur/heartbeat ; SupabaseBlobStore.mergeFlush relit la ligne distante et applique les seules surcharges locales avant écriture (échec de merge = pas de réécriture locale) ; tous les flushs du Worker passent par settings.flush() ; test deux isolats simulés vert (249 tests)."
+    "Lot 1 (déployé Worker 51618a27) : computeDayCounters expose scorelessPast (passés sans score fini) ; les candidats du tick résultats mode jours sont éligibles sur up>0, scorelessPast>0, absence d'index ou champ absent (rattrapage J-7 auto-résorbant) en fenêtre J-LAB_BACKFILL_DAYS, plus toute date à scorelessPast>0 hors fenêtre tentée au plus toutes les 6 h — une date recalculée à up=0 ne sort plus de la rotation tant qu'il reste des scores à appliquer.",
+    "Tests : compteur scorelessPast ; tick résultats sur date up=0/scorelessPast>0 (scores appliqués, compteur réécrit à 0) ; throttle hors fenêtre des deux côtés de 6 h. Build, lint, 251 tests et verify:ui verts."
   ],
   "deployment": {
-    "code_commits": [],
-    "origin": "committé et poussé avec ce lot le 2026-12-16 (branche main synchronisée avec origin/main, hash dans l'historique git) : lots promo (ee7d1b4d), verrouillage (b5f84e00) et merge store-meta (21c7b609) déployés puis figés",
-    "worker_version": "21c7b609-4551-47e2-9a38-71cd9dd85db0",
+    "code_commits": [
+      "(ce commit)"
+    ],
+    "origin": "committé et poussé avec ce lot le 2026-12-16 (branche main synchronisée avec origin/main, hash dans l'historique git) ; déployé Worker 51618a27",
+    "worker_version": "51618a27-c395-4928-93ff-6b5cb176633b",
     "date": "2026-12-16",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "Déploiement Worker 21c7b609 (merge store-meta). Preuve prod post-déploiement : relecture Supabase de store-meta.json toutes les ~15 s pendant 190 s — abonnement du compte de test, redemption FREE1, code FREE1 et abonnement owner présents à chaque lecture malgré les ticks cron par minute ; POST validate FREE1 ensuite -> 400 « déjà utilisé », donc la redemption est bien persistée et relue par un isolat quelconque. À noter : l'échange de test avait fini par persister en base entre la constatation de disparition et ce retest (redeem rejoué -> 400 déjà utilisé d'emblée), le merge protège désormais les flushs suivants."
+    "proof": "Surveillance DB post-déploiement (relectures ~45 s) : uniques sans score du 13/12 à 31 avant tentative, tentative 2026-12-13 consignée à 09:57:41Z dans resultsAttempts, puis 0 unique sans score au relevé suivant (+428 s) ; le 14/12 conserve 1 unique (Zlin-Plzen, absent des feeds, légitime)."
   },
   "not_done": [
-    "Confirmation utilisateur du commit/push par l'historique git (branche main synchronisée après push).",
-    "Confirmation utilisateur en Mini App après réouverture complète : verrouillage Pro disparu (sinon signaler l’écran vu) ; codes promo et abonnement owner à revérifier visuellement."
+    "Confirmation utilisateur en Mini App : les matchs du 13/12 affichent leurs résultats.",
+    "Lot 2 optionnel (merge lab-meta) : seulement si des rotations désordonnées subsistent."
   ],
   "previous_fix": {
-    "subject": "Verrouillage Pro dans Telegram (lots 1+2 : garde d'époque loadProInfo + relecture du statut à chaque navigation quand non-Pro)",
+    "subject": "Store-meta merge anti-perte + verrouillage Pro + saisie promo (lots déployés ee7d1b4d/b5f84e00/21c7b609)",
     "status": "deployed",
-    "note": "Déployé le 2026-12-16 (Worker b5f84e00, non commité à ce stade) sur approbation safe-debug « oui corrige » : seule la dernière lecture de statut écrit proInfo, et le statut non-Pro est relu aux navigations. Avant cela : lots promo saisie déployés le 2026-12-15 (Workers 4d136deb/ee7d1b4d), code FREE1 créé puis testé par l'utilisateur le 2026-12-16."
+    "note": "Commit 285e050 poussé le 2026-12-16 : merge au flush pour store-meta.json (Worker 21c7b609, preuve prod sur FREE1), garde d'époque loadProInfo + relecture statut (b5f84e00), brouillon promo + exclusion admin des revalidations + focus (ee7d1b4d). Code FREE1 de l'utilisateur testé de bout en bout le même jour."
   }
 }

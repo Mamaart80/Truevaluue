@@ -39,11 +39,12 @@ export function labOutcomeFor(market, result = {}) {
 // verified/conflicts/nonVerified sur toutes les observations du jour,
 // evaluable = score fini + favori 1x2 (meme si resultat en conflit),
 // up/past = phase horaire (matchPhase : score ou coup d'envoi depasse
-// de plus de la grace = past, sinon up).
+// de plus de la grace = past, sinon up),
+// scorelessPast = passes sans score fini (eligibilite du tick resultats).
 export function computeDayCounters(list = [], now = Date.now()) {
   const counters = {
     n: 0, complet: 0, incoherent: 0, verified: 0, conflicts: 0, nonVerified: 0,
-    up: 0, past: 0, evaluable: 0, hits: 0, brierSum: 0, coverage: {}, leagues: [], sources: {},
+    up: 0, past: 0, scorelessPast: 0, evaluable: 0, hits: 0, brierSum: 0, coverage: {}, leagues: [], sources: {},
   };
   const leagues = new Set();
   for (const o of list || []) {
@@ -58,7 +59,13 @@ export function computeDayCounters(list = [], now = Date.now()) {
     else if (verdict === false) counters.conflicts += 1;
     else counters.nonVerified += 1;
     const played = Number.isFinite(o?.results?.homeScore) && Number.isFinite(o?.results?.awayScore);
-    if (matchPhase(o, now) === 'past') counters.past += 1; else counters.up += 1;
+    if (matchPhase(o, now) === 'past') {
+      counters.past += 1;
+      // Passé sans score : signal d'éligibilité pour le tick résultats,
+      // indépendant de up (une date à up=0 peut encore avoir des scores
+      // à appliquer — les compteurs seuls l'excluraient à tort).
+      if (!played) counters.scorelessPast += 1;
+    } else counters.up += 1;
     for (const market of LAB_MARKETS) {
       if ((o?.markets?.[market] || []).some((side) => Number.isFinite(side?.probPct))) {
         counters.coverage[market] = (counters.coverage[market] || 0) + 1;
@@ -469,8 +476,33 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
       // encore persisté par un tick cotes, par exemple) — sinon une
       // date hors index ne serait jamais tentée et sa veille jamais
       // appliquée. L'anti-famine borne le coût des dates vides.
-      const candidates = [...windowDaysSet]
-        .filter((d) => !(d in idx) || (idx[d]?.up || 0) > 0)
+      // Éligibilité élargie aux passés sans score (scorelessPast) :
+      // une date recalculée à up=0 avec des scores pas encore au feed
+      // lors des dernières tentatives ne doit pas sortir de la rotation
+      // pour toujours. Hors fenêtre, ces dates ne sont tentées qu'une
+      // fois par 6 h (reports définitifs type match reporté à la source).
+      // Les anciennes entrées sans le champ scorelessPast sont éligibles
+      // en rattrapage borné (J-7) jusqu'à leur première réécriture.
+      const catchupFrom = new Date(nowMs - 7 * 86_400_000).toISOString().slice(0, 10);
+      const scorelessRetryMs = 6 * 3600_000;
+      const eligible = (d) => {
+        if (!(d in idx)) return windowDaysSet.has(d);
+        const c = idx[d] || {};
+        if ((c.up || 0) > 0) return windowDaysSet.has(d);
+        if (c.scorelessPast === undefined) return windowDaysSet.has(d) || d >= catchupFrom;
+        if ((c.scorelessPast || 0) > 0) {
+          if (windowDaysSet.has(d)) return true;
+          const lastAttempt = Date.parse(attempts[d] || '') || 0;
+          return nowMs - lastAttempt >= scorelessRetryMs;
+        }
+        return false;
+      };
+      const universe = new Set([
+        ...windowDaysSet,
+        ...Object.keys(idx).filter((d) => (idx[d]?.scorelessPast || 0) > 0 || (idx[d]?.scorelessPast === undefined && d >= catchupFrom)),
+      ]);
+      const candidates = [...universe]
+        .filter(eligible)
         .sort((a, b) => {
           const aa = Date.parse(attempts[a] || '') || 0;
           const ab = Date.parse(attempts[b] || '') || 0;

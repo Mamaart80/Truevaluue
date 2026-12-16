@@ -1252,3 +1252,77 @@ et traiter séparément — non inclus dans ce lot client.
   scénario intercepté (1re lecture non authentifiée retardée →
   écran verrouillé → navigation → statut relu → déverrouillé),
   audit:ui 0 erreur. Déploiement sur accord explicite séparé.
+
+---
+
+# Diagnostic — Matchs passes sans resultat enregistre (2026-12-16)
+
+Symptôme rapporté : à certains endroits, des matchs n'ont pas eu
+leur résultat enregistré. Diagnostic seul (aucun code modifié).
+
+## État des lieux en base (lecture seule, 2026-12-16 ~09:29Z)
+
+- `lab-meta` frais (tick 5132). Fichiers-jours 11→15/12 relus :
+  beaucoup d'observations passées sans score **dans leur fichier**
+  (11/12 : 21/75, 12/12 : 54/194, 13/12 : 50/125, 14/12 : 1/35),
+  mais l'essentiel sont des doublons : des matchs datés du
+  lendemain collectés la veille au soir (fenêtre de feed source
+  décalée), présents scorés dans le fichier de leur propre date.
+- **Fixtures uniques sans score partout (11→15/12)** :
+  `fixtureId|date(obs)` sans aucun score dans aucun fichier =
+  **67**, dont **31 datées du 13/12**, 1 du 14/12 (Zlin–Plzen,
+  déjà établi : absent des feeds, reporté à la source —
+  légitime), et 35 datées du 16/12 (jour en cours, non concluant).
+- **Preuve source** : `collectResults('2026-12-13')` en direct
+  (1 appel feed) contient les **31/31** fixtures uniques du
+  13/12 avec leurs scores. Ce n'est donc ni un report ni une
+  absence source : le pipeline ne les a jamais appliqués.
+- `resultsAttempts` en meta ne contient que 2026-12-15 et
+  2026-12-16 : le 13/12 n'a pas été (ou plus été) tenté en
+  candidat résultats récent.
+
+## Mécanisme (code `worker/collect.js`)
+
+1. Les observations sont rangées dans le fichier du **jour de
+   collecte** (`changedDay`), alors que `obs.date` est le vrai
+   coup d'envoi : la veille au soir, le fichier du jour contient
+   déjà des matchs du lendemain (et inversement la fenêtre
+   source déborde).
+2. Le tick résultats (1 tick sur 5, mode jours) choisit sa date
+   parmi la fenêtre J-3..J seulement si absente de l'index ou si
+   le compteur **`up` > 0** (`collect.js:472-479`), en
+   anti-famine sur `resultsAttempts`. L'application le jour même
+   filtre `obs.date === date candidate` (`:486`, `:182-186`) ;
+   les matchs du lendemain présents dans le fichier de la veille
+   ne sont rattrapés que par l'application inter-jours quand le
+   candidat est le lendemain (`:496-505`, seulement si des
+   scores sont effectivement appliqués ce passage-là).
+3. **Le défaut** : dès qu'une écriture (tick résultats du
+   lendemain en inter-jours, ou tick du jour) recalcule les
+   compteurs d'une date avec la phase horaire, `up` passe à 0
+   (tous les coups d'envoi sont passés) — **même s'il reste des
+   matchs passés sans score** dont le score n'était pas encore
+   dans le feed au moment de la tentative (matchs du soir
+   tentés en journée, scores arrivés ensuite). La date sort
+   alors définitivement des candidates (`up > 0` faux), et
+   ses matchs sans score sont figés. C'est le cas du 13/12 :
+   les 31 uniques (surtout dans le fichier du 12/12, collectés
+   la veille) n'ont jamais reçu leur score, pourtant présent
+   au feed dès le lendemain.
+4. Facteur contributif possible (non prouvé comme principal) :
+   `resultsAttempts` vit dans `lab-meta.json`, fichier entier
+   réécrit à chaque tick sans merge (le merge du 16/12 ne couvre
+   que `store-meta.json`) — des tentatives enregistrées ont pu
+   être perdues par des écritures de méta plus anciennes,
+   désordonnant l'anti-famine les jours précédents.
+
+## Correctif proposé (voir PATCH_PLAN.md)
+
+Compteurs `scorelessPast` dans `computeDayCounters` (passés
+sans score fini) + éligibilité des candidates fondée sur ce
+compteur (et non plus seulement sur `up`) : dates de la fenêtre
+avec `up>0`, `scorelessPast>0` ou champ absent (rattrapage
+borné J-7 auto-résorbant), plus toute date antérieure avec
+`scorelessPast>0` tentée au plus toutes les 6 h (borne le
+coût des reports définitifs type Zlin). Hors périmètre :
+merge de `lab-meta.json` (même famille, lot séparé optionnel).

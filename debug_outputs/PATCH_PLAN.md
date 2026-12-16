@@ -1353,3 +1353,60 @@ CalibrationStore et le service promo restent inchangés, Express
   classe de problème, mais migration et parité Express plus
   lourdes. `lab-meta.json` (même famille fichier-entier) peut
   être traité dans le même chantier ultérieur.
+
+## Plan proposé — Matchs passes sans resultat : éligibilité sur `scorelessPast` (2026-12-16, en attente d'approbation)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Matchs passes sans
+resultat enregistre ». Preuve source : les 31 fixtures uniques
+du 13/12 sans score sont toutes au feed du 13/12 avec score.
+
+### Lot 1 — Compteur `scorelessPast` + éligibilité des candidats résultats (recommandé)
+
+- `worker/collect.js` (`computeDayCounters`) : nouveau compteur
+  `scorelessPast` = observations en phase `past` sans score fini
+  (`homeScore`/`awayScore` non finis). Rétrocompatible : les
+  consommateurs d'index ignorent le champ supplémentaire.
+- `runCollectTick` (mode jours, candidats résultats) :
+  éligibles les dates de la fenêtre J-`LAB_BACKFILL_DAYS` absentes
+  de l'index, avec `up>0`, avec `scorelessPast>0`, ou sans champ
+  `scorelessPast` (anciennes entrées, rattrapage auto-résorbant
+  à la première réécriture) ; **plus** toute date d'index avec
+  `scorelessPast>0` hors fenêtre, tentée seulement si la
+  dernière tentative (`resultsAttempts`) date de plus de 6 h
+  (borne le coût des reports définitifs type Zlin–Plzen).
+  Anti-famine existante inchangée parmi les éligibles.
+- Tests : `computeDayCounters` (champ scorelessPast) ; tick
+  résultats mode jours avec index `up=0, scorelessPast>0` →
+  la date est choisie, les scores du faux feed sont appliqués
+  (jour même + inter-jours), compteurs réécrits à
+  `scorelessPast=0` ; date hors fenêtre scorelessPast>0
+  tentée une fois puis throttlée <6 h.
+- Preuve prod après déploiement (accord séparé) : les 31
+  fixtures uniques du 13/12 récupèrent leur score en base
+  (relecture DB), Zlin reste sans score (source absente).
+
+#### Implémentation lot 1 (2026-12-16, approuvé par l'utilisateur)
+
+- `worker/collect.js` : `computeDayCounters` expose
+  `scorelessPast` ; candidats résultats mode jours éligibles sur
+  `up>0`, `scorelessPast>0`, absence d'index, ou champ absent
+  (rattrapage J-7) en fenêtre, plus toute date à
+  `scorelessPast>0` hors fenêtre tentée au plus toutes les 6 h.
+- Tests : compteur scorelessPast ; date `up=0` résorbée par le
+  tick (scores appliqués, compteur réécrit à 0) ; throttle hors
+  fenêtre 6 h des deux côtés. Build, lint, **251 tests**,
+  verify:ui verts. Déployé sur accord explicite (« oui déploie ») :
+  Worker `51618a27` ; preuve prod par relectures DB toutes les
+  ~45 s — tentative 13/12 consignée à 09:57Z puis uniques sans
+  score du 13/12 : 31 → 0 (le 14/12 conserve son unique cas
+  légitime, Zlin–Plzen absent des feeds). Commit/push : demande
+  explicite séparée requise.
+
+### Lot 2 — Optionnel : merge au flush pour `lab-meta.json`
+
+- Même famille que store-meta : appliquer le principe du merge
+  (surcharges par clé sur copie relue) à `lab-meta.json` pour
+  stabiliser `resultsAttempts`/`labProgress` entre isolats.
+  Plus invasif (meta écrite à chaque tick par plusieurs
+  chemins) ; à ne lancer que si le lot 1 laisse des rotations
+  désordonnées visibles.
