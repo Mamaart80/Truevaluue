@@ -404,7 +404,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     labStore.meta = { ...labStore.meta, dayIndex, dayIndexPhaseV2: true };
     blobStore.setJson('lab-meta.json', labStore.meta);
-    const flushed = await blobStore.flush();
+    const flushed = await settings.flush();
     if (flushed.errors?.length) throw new Error(`migration jours: ${flushed.errors.map((e) => e.key).join(', ')}`);
     console.log(`[worker] migration jours terminee : ${buckets.size} fichier(s)-jour`);
     return true;
@@ -426,7 +426,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     labStore.meta.dayIndexPhaseV2 = true;
     blobStore.setJson('lab-meta.json', labStore.meta);
-    const flushed = await blobStore.flush();
+    const flushed = await settings.flush();
     if (flushed.errors?.length) throw new Error(`recalcul compteurs phase: ${flushed.errors.map((e) => e.key).join(', ')}`);
     console.log(`[worker] compteurs de jours recalcules (phase horaire) : ${days.length} jour(s)`);
     return true;
@@ -610,7 +610,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   async function flushState(ctx) {
     const p = (async () => {
       await mergeAlertsStateBeforeFlush();
-      return blobStore.flush();
+      // Via MiniSettings : store-meta.json est fusionné sur la copie
+      // distante relue avant écriture (pas d'écrasement multi-isolat).
+      return settings.flush();
     })().catch((err) => console.error('Flush Supabase impossible:', err?.message || err));
     if (ctx?.waitUntil) ctx.waitUntil(p);
     else await p;
@@ -1437,7 +1439,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     } catch (err) {
       console.error('[worker] sauvegarde quotidienne impossible:', err?.message || err);
     }
-    const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
+    const stockage = await settings.flush().catch((err) => ({ error: err?.message || String(err) }));
     return { tick, tickError: tickError?.message || null, alertes, rappelsExpiration, sauvegarde, stockage };
   }
 
@@ -1703,7 +1705,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           labStore.observations = [];
         }
         await mergeAlertsStateBeforeFlush();
-    const stockage = await blobStore.flush().catch((err) => ({ error: err?.message || String(err) }));
+    const stockage = await settings.flush().catch((err) => ({ error: err?.message || String(err) }));
         dataVersion += 1;
         return jsonRes({ ok: true, source: 'flashscore', stockage, ...summary });
       } catch (err) {

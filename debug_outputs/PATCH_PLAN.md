@@ -1183,3 +1183,173 @@ inchangés).
   verts. Déployé sur accord explicite (« push et déploie ») :
   Worker `b1ddcaf3`, preuve prod = 25 lectures statut même IP en
   200 puis login admin 200 ; commit/push dans la même demande.
+
+## Plan proposé — Saisie promo effacée par les re-rendus (2026-12-15, en attente d'approbation)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Création de code promo
+(jours gratuits) ». Correctif client uniquement (le backend
+free_days est sain) ; aucun changement serveur nécessaire.
+
+### Lot 1 — Exclure `#/admin` des revalidations d'arrière-plan + brouillon promo persisté (recommandé)
+
+- `site/app.js` : l'intervalle 30 s et le handler
+  `visibilitychange` n'appellent plus `ensureData` quand la route
+  est `admin` (et `introuvable`), alignés sur le handler
+  `hashchange` (`:1385`) qui exclut déjà ces routes. La fraîcheur
+  des données d'accueil est inchangée ; la page admin n'a pas
+  besoin des données observatoire.
+- `site/app.js` + `site/modules/views.js` +
+  `site/modules/state.js` : brouillon promo dans l'état
+  (`adminPromoDraft` : code/type/valeur/plafond/expiration),
+  mis à jour par les événements délégués `input`/`change` des
+  champs `promo-admin-*`, relu dans le HTML de `adminPromoHtml`
+  (valeurs et option `selected`). Le brouillon est conservé sur
+  les re-rendus d'action (busy, erreur de création, rafraîchissement
+  des listes) et effacé seulement après une création réussie.
+- Test `verify:ui` : saisie free_days complète → `visibilitychange`
+  → valeurs intactes ; clic Créer → code dans la liste ; second
+  envoi du même code (erreur 409) → brouillon toujours présent.
+
+### Lot 2 — Optionnel : restaurer le focus des champs après re-rendu
+
+- Étendre la capture de focus de `renderPage` (`site/app.js:503`)
+  aux inputs/selects identifiés par `id`, pour ne plus perdre le
+  curseur lors d'un re-rendu résiduel (arrivée sur la page,
+  `loadProInfo`…). Plus invasif ; utile seulement si le lot 1
+  laisse des cas visibles.
+
+### Hors plan
+
+- `ensureData` continue de rendre sur retour cache pour les
+  écrans de données (comportement fraîcheur inchangé) ; pas de
+  transformation du formulaire en `<form>` (le bouton
+  `type="button"` actuel est correct).
+- Déploiement seulement sur accord explicite séparé ; contournement
+  immédiat dans `DIAGNOSIS.md` en attendant.
+
+### Implémentation (2026-12-15, lot 1 approuvé par l'utilisateur)
+
+- `site/app.js` : intervalle 30 s et `visibilitychange`
+  n'appellent plus `ensureData` sur les routes `admin` /
+  `introuvable` (aligné sur `hashchange`) ; brouillon promo
+  photographié sur `input`/`change` des champs `promo-admin-*`
+  (`captureAdminPromoDraft`), resynchronisé au clic Créer,
+  conservé en cas d'échec, effacé après création réussie.
+- `site/modules/views.js` + `state.js` : `adminPromoDraft`
+  relu dans le formulaire promo (valeurs + `selected`).
+- Test `verify:ui` : saisie free_days → `visibilitychange` →
+  valeurs intactes ; création → code « 7 jours offerts » dans la
+  liste ; doublon 409 → brouillon toujours dans le champ code.
+  Vérifications : build, lint, **248 tests**, verify:ui verts.
+  Déployé sur accord explicite (« déploie ») : Worker `4d136deb`,
+  preuve prod = asset `app.min.js` servi avec `adminPromoDraft`
+  et statut 200. Commit/push : en attente de demande explicite.
+
+### Implémentation lot 2 (2026-12-15, approuvé par « oui » de l'utilisateur)
+
+- `site/app.js` (`renderPage`) : capture de focus étendue aux
+  champs `INPUT`/`SELECT`/`TEXTAREA` identifiés par `id` —
+  restauration par `getElementById` après re-rendu en place, avec
+  la sélection (début/fin) restaurée quand le champ la supporte.
+  La branche `[data-action]` existante garde la priorité.
+- Test `verify:ui` : clic Créer déclenché sans déplacer le focus
+  depuis le champ code → après les re-rendus busy/finally, le
+  focus est toujours sur `#promo-admin-code`, code créé dans la
+  liste. Build, lint, **248 tests**, verify:ui verts.
+  Déployé sur accord explicite (« règle proprement… teste…
+  déploie », utilisateur partant dormir) : Worker `ee7d1b4d`,
+  preuve prod = asset `app.min.js` avec `adminPromoDraft` et
+  `selectionStart`, statut 200 ; audit:ui 0 erreur. Commit/push :
+  en attente de demande explicite.
+
+## Correctif verrouillage Pro (2026-12-16, lots 1+2 approuvés, implémenté en attente de déploiement)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Verrouillage Pro dans
+Telegram ». Client uniquement.
+
+- Lot 1 : garde d'époque dans `loadProInfo` (`site/app.js`) —
+  `state._proEpoch` incrémenté à chaque appel ; une lecture
+  supplantée n'écrit plus `state.proInfo` et ne touche plus
+  `_proLoading`.
+- Lot 2 : `applyRouteState` relit le statut quand l'état connu
+  est non-Pro/non-admin (récupération à la navigation suivante).
+- Test `verify:ui` : statut intercepté (1re réponse non
+  authentifiée retardée de 2 s, réponses suivantes owner) →
+  écran verrouillé, puis navigation → statut relu → déverrouillé.
+  Build, lint, **248 tests**, verify:ui, audit:ui (0/0) verts.
+- Hors lot (séparé) : perte d'écriture multi-isolat sur
+  `store-meta.json` observée sur l'échange de test FREE1
+  (abonnement de test et `promo_redemptions` disparus de la
+  base, owner et codes intacts) — diagnostic/correctif dédié à
+  planifier (relecture + merge avant flush), non déployé ici.
+- Déploiement/commit : accords explicites séparés requis.
+
+### Correctif verrouillage déployé (2026-12-16)
+
+Sur « oui corrige » (safe-debug) de l'utilisateur : Worker
+`b5f84e00` déployé, preuve prod = asset `app.min.js` contenant
+`_proEpoch` et statut 200. Le commit/push des lots en attente
+(promo 1+2, verrouillage) reste à demander explicitement.
+
+## Plan proposé — Merge au flush pour `store-meta.json` (2026-12-16, en attente d'approbation)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Perte d'écriture
+`store-meta.json` multi-isolat ». Worker uniquement
+(`worker/store.js`) ; l'interface `MiniSettings`/
+CalibrationStore et le service promo restent inchangés, Express
+(processus unique, mémoire cohérente) n'est pas concerné.
+
+### Lot 1 — Surcharges suivies + merge avant écriture (recommandé)
+
+- `MiniSettings` suit les surcharges depuis le dernier
+  chargement/flush réussi : clés `settings` touchées
+  (`setSetting`, `claimSettingOnce`), utilisateurs
+  `subscriptions` touchés (`upsertSubscription`), noms
+  `source_heartbeats` touchés (`recordSourceHeartbeats`).
+- Au flush de `store-meta.json` : relecture de la ligne distante,
+  application des seules surcharges locales sur la copie
+  fraîche, écriture du résultat, cache local réaligné sur le
+  résultat fusionné, surcharges effacées. Même sémantique dans
+  `MemoryBlobStore` pour les tests.
+- Test au seam magasin (deux paires `SupabaseBlobStore` +
+  `MiniSettings` sur un faux distant partagé, simulant deux
+  isolats) : A écrit abonnement + redemption et flushe ; B,
+  chargé avant, écrit une clé sans rapport et flushe ; la base
+  finale contient les deux écritures. Plus test de conflit même
+  clé (dernier flush gagne pour cette clé).
+- Vérifications : build, lint, suite complète, verify:ui ;
+  déploiement séparé sur accord explicite.
+
+#### Implémentation lot 1 (2026-12-16, approuvé par l'utilisateur)
+
+- `worker/store.js` : `MiniSettings` suit les surcharges
+  (`_dirtySettingKeys`, `_dirtySubscriptionIds`,
+  `_dirtyHeartbeatNames`) dans `setSetting`/`claimSettingOnce`/
+  `upsertSubscription`/`recordSourceHeartbeats` ;
+  `SupabaseBlobStore.mergeFlush` relit la ligne distante,
+  applique les surcharges sur la copie fraîche (`_mergeOverlay`,
+  heartbeats en section entière) et réécrit ; échec de merge =
+  aucune réécriture locale du fichier (les autres fichiers
+  flushent normalement, store-meta reste sale pour retry).
+  Même sémantique dans `MemoryBlobStore`.
+- `worker/index.js` : tous les flushs passent par
+  `settings.flush()` (merge-aware) — `flushState`, ticks et
+  migrations — au lieu de `blobStore.flush()` direct.
+- Test deux isolats simulés (`test/worker.test.js`, faux distant
+  partagé) : écritures du pair conservées après flush d'un
+  isolat chargé avant, conflit même clé = dernier flush.
+  Build, lint, **249 tests**, verify:ui verts.
+  Déployé sur accord explicite (« oui déploie ») : Worker
+  `21c7b609`. Preuve prod : après déploiement, l'abonnement et la
+  redemption FREE1 du compte de diagnostic sont restés présents
+  en base sur 190 s d'observation (plusieurs ticks cron) et la
+  validation répond « déjà utilisé » — aucune disparition.
+  Commit/push : demande explicite séparée requise.
+
+### Lot 2 — Structurel (plus tard, hors périmètre immédiat)
+
+- Remplacer le blob unique par des lignes par clé
+  (réglages/abonnements) en migration Supabase : supprime la
+  classe de problème, mais migration et parité Express plus
+  lourdes. `lab-meta.json` (même famille fichier-entier) peut
+  être traité dans le même chantier ultérieur.

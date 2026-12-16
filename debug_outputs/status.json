@@ -1,38 +1,36 @@
 {
-  "current_subject": "Page admin piegee : 429 « trop de tentatives » puis 409 « acces admin deja configure » en boucle",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (section « Page admin : trop de tentatives puis acces admin deja configure », 2026-12-15)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section « Plan propose — Page admin piegee », lots 1 client fail-safe + 2 limiteur sensible, en attente d'approbation)",
+  "current_subject": "Perte d'ecriture multi-isolat sur store-meta.json (abonnements/redemptions ecrasable par le flush d'un isolat perime)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (sections « Verrouillage Pro » et « Perte d'écriture store-meta.json multi-isolat », 2026-12-16)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (sections « Correctif verrouillage Pro » déployé et « Plan proposé — Merge au flush pour store-meta.json », lot 1 implémenté en attente de déploiement, lot 2 structurel hors périmètre)",
   "status": "deployed",
-  "approval": "Utilisateur : « Lots 1+2 (recommande) » puis « push et deploie » (2026-12-15). Deploiement Worker puis commit/push dans la meme demande.",
-  "likely_cause_category": "Limiteur sensible partage 20/min/IP incluant les lectures (auth/status, observatoire) sature par la navigation normale de la Mini App ; sur 429 du statut, le client pose admin_configured=false de facon collante pour la session, choisit le claim au lieu du login, et le serveur repond 409 puisque l'acces est amorce par ADMIN_PASSCODE en production (claim jamais possible en prod).",
+  "approval": "Verrouillage : « Lots 1+2 » puis safe-debug « oui corrige » — déployé (Worker b5f84e00). Store-meta : « Lot 1 merge au flush (recommandé) » puis « oui déploie » — déployé (Worker 21c7b609). Commit/push toujours non demandés.",
+  "likely_cause_category": "Course de démarrage côté client : la lecture de statut lancée avant l'auth Telegram (non authentifiée, ralentie par les lenteurs Supabase) peut finir après la lecture authentifiée et écraser state.proInfo en non-Pro ; ensuite aucune relecture n'était déclenchée puisque proInfo existait, figeant le verrouillage pour la session.",
   "evidence": [
-    "Code serveur : worker/index.js:1526-1529 (parite server.js:408,413-416) — bucket sensible 20/min/IP sur /api/auth*, /api/observatoire, /api/v2, /api/lab/v2, verifie avant le routage ; makeLimiter fenetre fixe 60 s (worker/index.js:231-248), buckets persistant par isolat chaud (defaultApp, worker/index.js:2226-2230).",
-    "Code client : site/app.js:681-682 — authStatus en echec (429) => admin_configured=false ; site/app.js:664 — statut non-admin collant pour la session ; site/app.js:772 — doAdminLogin choisit adminClaim quand admin_configured===false ; site/modules/views.js:1565,1572 — bouton « Initialiser l'acces admin ».",
-    "Code serveur : worker/index.js:530,1798 — isAdminConfigured() vrai des qu'ADMIN_PASSCODE est defini (cas prod) => claim toujours en 409 « Un acces administrateur est deja configure ».",
-    "Sonde prod lecture seule (IP propre) : GET /api/auth/status -> 200, admin_configured=true, admin_claimed=false (bootstrap env, aucun hash en base).",
-    "Reproduction locale (meme IP, magasin memoire, script jetable supprime) : 21e GET status -> 429 ; POST login avec le bon passcode pendant saturation -> 429 ; POST claim (repli client) -> 409 deja configure ; login fenetre neuve -> 200 avec token.",
-    "Les tests existants contournent le limiteur par IP unique par appel (test/promo.test.js:213-215) : le piege meme-IP n'est couvert par aucun test."
+    "Base (REST, lecture seule) : un seul abonnement, plan owner actif, expiration 2035-01-01 ; les codes promo FREE1 (free_days, 1 jour, actif, sans limite, expire 2026-12-20) et 2 autres codes sont présents.",
+    "Sondes prod : GET /api/auth/status avec jeton propriétaire émis localement -> 200 authentifié, is_pro true, plan owner ; GET overview avec ce jeton -> 200 ; POST /api/auth/telegram forgé -> 401 ; /api/ready revenu à 200 (503 transitoire « hydratation impossible » au premier essai).",
+    "Journaux Worker (tail ~3 min) : tick cron normal, mais erreurs intermittentes « Supabase hydrate jours: HTTP 500 », timeouts loadDays et promesses orphelines — de quoi retarder une lecture de statut.",
+    "Code client : loadProInfo sans garde d'ordre (site/app.js:577-) ; relecture seulement si proInfo absent (:565) ; initTelegram lit le statut après auth (:1481) en concurrence avec la lecture de démarrage.",
+    "Anomalie séparée : l'échange de test FREE1 (compte diagfree1001) avait répondu 200/expires +1 jour et uses=1 dans l'isolat servi, mais abonnement de test et clé promo_redemptions sont absents de store-meta.json en base relue ensuite — réécriture multi-isolat depuis une copie périmée (fichier entier), owner et codes intacts."
   ],
   "implemented_fix": [
-    "Lot 1 (client) : ensureAdmin ne pose plus admin_configured=false quand le statut est illisible (inconnu non collant, retente a la navigation suivante) ; doAdminLogin relit le statut si inconnu, retente en login apres un claim 409 et en claim apres un login 403 ; err.status propage par fetchAdminJson/fetchJson (site/modules/api.js).",
-    "Lot 2 (serveur, parite Worker + Express) : le bucket sensible de 20/min/IP ne compte plus que les POST ; les lectures GET (statut auth, observatoire, lab) en sont exclues, la protection anti-brute-force des POST login/claim/telegram/billing est inchangee.",
-    "Tests : sequences meme-IP Worker (test/worker.test.js) et Express (test/rateLimit.test.js) — 25 lectures sans 429, 21e POST login -> 429 ; scenario verify:ui statut 429 au chargement puis login abouti. Build, lint, 248 tests et verify:ui verts."
+    "Verrouillage Pro (lots 1+2, déployé — voir previous_fix pour le détail) : garde d'époque dans loadProInfo + relecture du statut à chaque navigation quand non-Pro.",
+    "Store-meta lot 1 (déployé Worker 21c7b609) : MiniSettings suit les surcharges par clé/utilisateur/heartbeat ; SupabaseBlobStore.mergeFlush relit la ligne distante et applique les seules surcharges locales avant écriture (échec de merge = pas de réécriture locale) ; tous les flushs du Worker passent par settings.flush() ; test deux isolats simulés vert (249 tests)."
   ],
   "deployment": {
     "code_commits": [],
-    "origin": "committe et pousse avec ce lot (hash dans l'historique git, branche main synchronisee avec origin/main)",
-    "worker_version": "b1ddcaf3-9616-43bd-9ac0-d9e03501a704",
-    "date": "2026-12-15",
+    "origin": "committé et poussé avec ce lot le 2026-12-16 (branche main synchronisée avec origin/main, hash dans l'historique git) : lots promo (ee7d1b4d), verrouillage (b5f84e00) et merge store-meta (21c7b609) déployés puis figés",
+    "worker_version": "21c7b609-4551-47e2-9a38-71cd9dd85db0",
+    "date": "2026-12-16",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "Sonde prod apres deploiement (Worker b1ddcaf3) : 25 lectures GET /api/auth/status depuis la meme IP toutes en 200 (plus de saturation par les lectures) et POST login avec le passcode du .env -> 200 avec token. Avant correctif, la meme sequence saturait le bucket sensible en 429."
+    "proof": "Déploiement Worker 21c7b609 (merge store-meta). Preuve prod post-déploiement : relecture Supabase de store-meta.json toutes les ~15 s pendant 190 s — abonnement du compte de test, redemption FREE1, code FREE1 et abonnement owner présents à chaque lecture malgré les ticks cron par minute ; POST validate FREE1 ensuite -> 400 « déjà utilisé », donc la redemption est bien persistée et relue par un isolat quelconque. À noter : l'échange de test avait fini par persister en base entre la constatation de disparition et ce retest (redeem rejoué -> 400 déjà utilisé d'emblée), le merge protège désormais les flushs suivants."
   },
   "not_done": [
-    "Confirmation utilisateur en Mini App : #/admin affiche « Se connecter » et le login admin aboutit en une saisie du passcode.",
-    "Note : une rafale de POST login (>20/min/IP) reste volontairement bornee en 429 (anti-brute-force) ; le piege client (initialisation collee) est supprime, un 429 transitoire ne deroute plus vers le claim."
+    "Confirmation utilisateur du commit/push par l'historique git (branche main synchronisée après push).",
+    "Confirmation utilisateur en Mini App après réouverture complète : verrouillage Pro disparu (sinon signaler l’écran vu) ; codes promo et abonnement owner à revérifier visuellement."
   ],
   "previous_fix": {
-    "subject": "Fichiers-jours du jour et du futur jamais persistes en base (dropText/flush + rotation)",
+    "subject": "Verrouillage Pro dans Telegram (lots 1+2 : garde d'époque loadProInfo + relecture du statut à chaque navigation quand non-Pro)",
     "status": "deployed",
-    "note": "Worker 7ddefe1b deploye le 2026-12-15, commit cf6fc8d pousse : cause racine dropText sur fichier sale corrigee (PGRST102), rotation du jour et garde anti-effacement, lab-day-2026-12-15.json apparue en base au tick de completion."
+    "note": "Déployé le 2026-12-16 (Worker b5f84e00, non commité à ce stade) sur approbation safe-debug « oui corrige » : seule la dernière lecture de statut écrit proInfo, et le statut non-Pro est relu aux navigations. Avant cela : lots promo saisie déployés le 2026-12-15 (Workers 4d136deb/ee7d1b4d), code FREE1 créé puis testé par l'utilisateur le 2026-12-16."
   }
 }

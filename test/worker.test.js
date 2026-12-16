@@ -968,6 +968,66 @@ test('SupabaseBlobStore : dropText sur un fichier sale ne casse pas le flush (PG
   assert.equal(parsed.key, 'lab-day-2026-12-15.json');
 });
 
+test('MiniSettings multi-isolat : le flush fusionne store-meta au lieu d ecraser les ecritures du pair', async () => {
+  const remote = new Map();
+  remote.set('store-meta.json', JSON.stringify({
+    settings: { base: '1' },
+    subscriptions: { u0: { telegram_user_id: 'u0', status: 'active', plan: 'owner', expires_at: '2035-01-01T00:00:00.000Z' } },
+    source_heartbeats: {},
+  }));
+  const fakeFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (!init?.method || init.method === 'GET') {
+      const keyParam = u.searchParams.get('key') || '';
+      let keys = [];
+      if (keyParam.startsWith('in.(')) keys = keyParam.slice(4, -1).split(',').map((k) => decodeURIComponent(k));
+      else if (keyParam.startsWith('eq.')) keys = [decodeURIComponent(keyParam.slice(3))];
+      const rows = keys.filter((k) => remote.has(k)).map((k) => ({ key: k, raw: remote.get(k) }));
+      return { ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) };
+    }
+    if (init.method === 'POST') {
+      const body = JSON.parse(init.body);
+      remote.set(body.key, body.raw);
+      return { ok: true, status: 201, json: async () => ({}), text: async () => '' };
+    }
+    return { ok: false, status: 405, json: async () => ({}), text: async () => '' };
+  };
+  const envArg = { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'sb_test' };
+  const storeA = new SupabaseBlobStore(envArg, fakeFetch);
+  await storeA.load();
+  const storeB = new SupabaseBlobStore(envArg, fakeFetch);
+  await storeB.load();
+  const setA = new MiniSettings(storeA);
+  const setB = new MiniSettings(storeB);
+
+  // Isolat A : abonnement + redemption promo, puis flush.
+  setA.upsertSubscription({ telegramUserId: 'u1', plan: 'promo', expiresAt: '2026-12-20T00:00:00.000Z' });
+  setA.setSetting('promo_redemptions', JSON.stringify({ FREE1: [{ userId: 'u1' }] }));
+  await setA.flush();
+
+  // Isolat B, chargé avant les écritures de A : écriture sans rapport, flush.
+  // Sans merge, ce flush écraserait store-meta et perdrait A.
+  setB.setSetting('alert_tick_lease', JSON.stringify({ id: 'b' }));
+  await setB.flush();
+
+  let merged = JSON.parse(remote.get('store-meta.json'));
+  assert.equal(merged.subscriptions.u0.plan, 'owner', 'seed conserve');
+  assert.equal(merged.subscriptions.u1.plan, 'promo', 'abonnement du pair conserve');
+  assert.ok(merged.settings.promo_redemptions.includes('u1'), 'redemption du pair conservee');
+  assert.ok(merged.settings.alert_tick_lease.includes('"b"'), 'ecriture locale conservee');
+  assert.equal(merged.settings.base, '1');
+
+  // Conflit sur la même clé : dernier flush gagne pour cette clé, le reste survit.
+  setA.setSetting('shared', 'A');
+  await setA.flush();
+  setB.setSetting('shared', 'B');
+  await setB.flush();
+  merged = JSON.parse(remote.get('store-meta.json'));
+  assert.equal(merged.settings.shared, 'B', 'dernier flush gagne sur la cle en conflit');
+  assert.ok(merged.subscriptions.u1, 'abonnement toujours present apres conflit');
+  assert.ok(merged.settings.alert_tick_lease.includes('"b"'), 'lease toujours present apres conflit');
+});
+
 test('limiteur sensible : les lectures ne saturent plus le bucket, les POST login restent bornes (meme IP)', async () => {
   const { app } = makeApp();
   const headers = { 'cf-connecting-ip': '203.0.113.50' };

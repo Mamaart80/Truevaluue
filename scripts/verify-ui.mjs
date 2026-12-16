@@ -1,7 +1,7 @@
 // Vérification navigateur de l'interface simplifiée (3 écrans).
 // Usage : node scripts/verify-ui.mjs
 // Démarre un serveur de test en mémoire, ouvre Chromium et contrôle les écrans.
-/* global console, window */
+/* global console, window, document, Event, MouseEvent, setTimeout */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -257,6 +257,61 @@ try {
     await page.waitForTimeout(1200);
     const adminText = await text();
     check('Admin connecté : listes chargées (pas bloquées en « Chargement… »)', ci(adminText, 'Diagnostic de la collecte') && !ci(adminText, 'Chargement des codes promo') && ci(adminText, 'Aucun code promo') && ci(adminText, 'Aucune affiliation'));
+    // Saisie promo « jours gratuits » : un retour au premier plan ne doit
+    // plus l'effacer (route admin exclue des revalidations d'arrière-plan,
+    // brouillon conservé dans l'état).
+    await page.fill('#promo-admin-code', 'UIJOURS7');
+    await page.selectOption('#promo-admin-type', 'free_days');
+    await page.fill('#promo-admin-value', '7');
+    await page.fill('#promo-admin-max', '3');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(800);
+    const promoKept = await page.evaluate(() => ({
+      code: document.getElementById('promo-admin-code')?.value || '',
+      type: document.getElementById('promo-admin-type')?.value || '',
+      value: document.getElementById('promo-admin-value')?.value || '',
+      max: document.getElementById('promo-admin-max')?.value || '',
+    }));
+    check('Promo jours gratuits : saisie conservée après retour au premier plan', promoKept.code === 'UIJOURS7' && promoKept.type === 'free_days' && promoKept.value === '7' && promoKept.max === '3');
+    // Focus pendant les re-rendus de création (busy puis finally, en place) :
+    // déclencher le clic sans déplacer le focus, le curseur doit rester
+    // sur le champ code restauré par id.
+    await page.evaluate(() => {
+      const el = document.getElementById('promo-admin-code');
+      el?.focus();
+      document.querySelector('button[data-action="admin-promo-create"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(1500);
+    const focusAfterCreate = await page.evaluate(() => document.activeElement?.id || '');
+    check('Promo : focus restauré sur le champ code après les re-rendus de création', focusAfterCreate === 'promo-admin-code');
+    check('Promo jours gratuits créée : présente dans la liste', ci(await text(), 'UIJOURS7') && ci(await text(), '7 jours offerts'));
+    // Doublon (409) : la saisie doit rester dans les champs pour correction.
+    await page.fill('#promo-admin-code', 'UIJOURS7');
+    await page.selectOption('#promo-admin-type', 'free_days');
+    await page.fill('#promo-admin-value', '7');
+    await page.locator('button[data-action="admin-promo-create"]').click();
+    await page.waitForTimeout(1500);
+    const promoAfterError = await page.evaluate(() => document.getElementById('promo-admin-code')?.value || '');
+    check('Promo en erreur (doublon) : brouillon conservé dans le champ code', promoAfterError === 'UIJOURS7');
+    // Verrouillage Pro transitoire au démarrage (1re lecture de statut non
+    // authentifiée et lente) : la navigation suivante doit relire le statut
+    // et déverrouiller, sans fermer/rouvrir l'app.
+    let proStatusCalls = 0;
+    await page.route('**/api/auth/status', async (route) => {
+      proStatusCalls += 1;
+      const payload = proStatusCalls === 1
+        ? { ok: true, authenticated: false, is_admin: false, is_pro: false, payments_enabled: true, pro_price_stars: 2000, pro_plans: [{ id: 'monthly', days: 30, priceStars: 2000 }] }
+        : { ok: true, authenticated: true, is_admin: false, is_pro: true, payments_enabled: true, subscription_plan: 'owner', subscription_expires_at: '2035-01-01T00:00:00.000Z', pro_price_stars: 2000, pro_plans: [{ id: 'monthly', days: 30, priceStars: 2000 }] };
+      if (proStatusCalls === 1) await new Promise((r) => setTimeout(r, 2000));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+    });
+    await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(3500);
+    check('Verrouillage transitoire : écran Pro après la 1re lecture non authentifiée', ci(await text(), 'Accès réservé aux abonnés'));
+    await page.evaluate(() => { window.location.hash = '#/espace'; });
+    await page.waitForTimeout(1800);
+    check('Récupération : la navigation suivante relit le statut et déverrouille', !ci(await text(), 'Accès réservé aux abonnés') && ci(await text(), 'Profil'));
+    await page.unroute('**/api/auth/status');
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(500);
   }

@@ -1069,3 +1069,186 @@ si le bouton dit « Se connecter », le statut a été lu correctement
 et le login doit passer. Si le bouton dit encore « Initialiser
 l'accès admin » après un rechargement propre, ne pas tenter
 l'initialisation (vouée au 409) et attendre une fenêtre propre.
+
+---
+
+# Diagnostic — Création de code promo (jours gratuits) : la page « se recharge » pendant la saisie (2026-12-15)
+
+Symptôme rapporté : sur `#/admin`, en voulant créer un code promo
+de type jours gratuits, la page se recharge toute seule. Hypothèse
+de l'utilisateur : lié à une des étapes précédentes. Aucun code
+modifié (safe-debug : diagnostic seul).
+
+## Chaîne causale confirmée (code + reproduction navigateur locale)
+
+1. **Les champs promo n'ont aucun état.** Dans
+   `site/modules/views.js:1513-1517`, les inputs/select du
+   formulaire promo (« Code », « Type », « Valeur », « Plafond »,
+   « Expiration ») sont rendus sans valeur liée à `state` — aucun
+   brouillon n'est conservé (contrairement au passcode admin, lié à
+   `state.adminPasscodeDraft`, ou à la date admin). Or chaque
+   `renderPage` remplace tout le DOM (`app.innerHTML`,
+   `site/app.js:517`) : toute valeur non persistée dans `state`
+   disparaît, et la restauration de focus ne concerne que les
+   éléments `[data-action]` (`site/app.js:503`) — ces champs ont
+   des `id`, pas de `data-action`, donc le focus est perdu aussi.
+2. **Des re-rendus surviennent pendant la saisie sur `#/admin`.**
+   L'étape fraîcheur (`af4f363`, confirmée par `git log -S
+   setInterval`) a ajouté deux déclencheurs de revalidation :
+   intervalle de 30 s (`site/app.js:1392-1394`) et
+   `visibilitychange` (`:1395-1397`, retour au premier plan — cas
+   fréquent en Mini App Telegram : bascule d'app, clavier, retour
+   d'une autre application). Ces deux-là appellent `ensureData`
+   **sans exclure la route admin**, alors que le handler
+   `hashchange` exclut bien `admin` (`:1385`). Et `ensureData`
+   rend inconditionnellement en `finally` (`:619-622`), même sur
+   retour cache TTL sans fetch : toutes les ~30 s (et à chaque
+   retour au premier plan), la page admin est re-rendue et le
+   formulaire promo en cours de saisie est effacé — d'où
+   l'impression de rechargement. Le type « jours gratuits »
+   n'y est pour rien côté code, mais sa saisie (type + valeur
+   jours + plafond + expiration) prend plus de temps et expose
+   davantage au déclencheur.
+3. **Le clic « Créer le code » aggrave la perte en cas d'échec.**
+   Le handler (`site/app.js:1021-1042`) capture le payload puis
+   rend immédiatement (`adminBusy`) et encore en `finally` : en
+   cas d'erreur (validation, doublon, réseau), la saisie est
+   perdue et doit être retapée — même perception de rechargement.
+
+## Reproduction (navigateur local, serveur de test, script supprimé)
+
+```
+apres saisie             : {"code":"DIAGJOURS","type":"free_days","value":"7","max":"5","active":"promo-admin-max"}
+apres visibilitychange   : {"code":"","type":"percent","value":"","max":"0","active":"BODY"}
+apres nouvelle saisie    : {"code":"DIAGJOURS","type":"free_days","value":"7","max":"5","active":"promo-admin-max"}
+apres intervalle 30 s    : {"code":"","type":"percent","value":"","max":"0","active":"BODY"}
+apres clic Creer : code present dans la liste = true | mention jours offerts = true
+```
+
+Donc : saisie effacée par les deux déclencheurs ; création
+free_days elle-même fonctionnelle en une passe non interrompue
+(cohérent avec le seam Worker `POST /api/auth/admin/promo-codes`
+free_days → 201 déjà testé dans `test/promo.test.js:245`).
+
+## Hypothèses écartées
+
+- **Backend free_days défectueux** : création prouvée en navigateur
+  local (Express) et au seam Worker (201) ; le bug est avant
+  l'envoi (saisie perdue avant le clic).
+- **Soumission de formulaire / rechargement navigateur** : le
+  formulaire promo n'est pas un `<form>` et le bouton est
+  `type="button"` avec handler délégué ; aucun `location.reload`.
+- **Effet des lots admin-limiteur (`35d6158`)** : ce lot n'a touché
+  ni l'intervalle, ni le rendu ; les déclencheurs datent de
+  l'étape fraîcheur `af4f363`.
+
+## Contournement immédiat (sans code)
+
+Remplir le formulaire et cliquer « Créer le code » en une passe
+de moins de ~30 s, sans basculer hors de la Mini App pendant la
+saisie. Si les champs s'effacent **avant** le clic, rien n'a été
+créé : ressaisir et créer aussitôt. Si l'effacement survient
+**après** le clic, le code a pu être créé : vérifier la liste en
+bas du panneau avant de retenter (doublon = erreur), et
+désactiver tout code créé par inadvertance.
+
+---
+
+# Diagnostic — Verrouillage Pro dans Telegram alors que l'abonnement owner est actif (2026-12-16)
+
+Symptôme : l'utilisateur voit l'écran de verrouillage Pro dans la
+Mini App Telegram, comme non authentifié/non-Pro. Serveur vérifié
+sain par sondes : abonnement `owner` actif jusqu'en 2035 en base,
+`GET /api/auth/status` avec un jeton propriétaire émis localement
+→ authentifié, `is_pro: true`, plan owner ; accès données
+overview avec ce jeton → 200 ; endpoint Telegram répond 401 à un
+`initData` forgé (format) ; `/api/ready` revenu à 200 après un 503
+transitoire (`hydratation impossible`).
+
+## Chaîne causale retenue (course au démarrage, code)
+
+1. Au démarrage, `applyRouteState` lance une première lecture de
+   statut (`loadProInfo`, `site/app.js:565`) **avant** que
+   `initTelegram` ait authentifié Telegram et stocké le jeton ;
+   cette lecture part donc non authentifiée. `initTelegram` lance
+   ensuite une seconde lecture (`:1481`), authentifiée celle-là.
+2. `loadProInfo` n'avait **aucune garde d'ordre** : les deux
+   lectures écrivaient `state.proInfo` dans leur ordre d'arrivée.
+   Si la première (non authentifiée, ralentie par les lenteurs
+   Supabase observées dans les journaux du 16/12 : `Supabase
+   hydrate jours: HTTP 500`, timeouts) finit **après** la seconde,
+   l'état `isPro: false` écrase l'état authentifié.
+3. L'état faux est ensuite figé pour la session : la relecture
+   n'était déclenchée que si `state.proInfo` était absent
+   (`:565`) — un objet `proInfo` non-Pro ne provoque aucune
+   relecture aux navigations suivantes. D'où le verrouillage
+   persistant malgré un abonnement actif.
+
+## Diagnostic détaillé — Perte d'écriture `store-meta.json` multi-isolat (2026-12-16, à traiter séparément)
+
+Mécanisme confirmé dans `worker/store.js` :
+
+- `MiniSettings` mute l'objet parsé en cache de `store-meta.json`
+  (`settings`, `subscriptions`, `source_heartbeats`) via
+  `_meta()`/`_save()` (`worker/store.js:299-326,362-392`) ; la
+  salissure n'est suivie qu'au niveau **fichier entier**
+  (`dirty`, `:193-198`).
+- `refreshCore()` (`:102-123`) recharge la copie distante des
+  fichiers cœur, mais **ignore tout fichier localement dirty** —
+  donc un isolat ayant une écriture en attente ne reverra jamais
+  les écritures des pairs avant son flush.
+- `flush()` (`:201-247`) réécrit ensuite le fichier entier depuis
+  sa copie mémoire, sans relecture ni merge. Scénario perdu :
+  isolat B charge `store-meta.json`, l'isolat A y écrit
+  (abonnement + `promo_redemptions`) et flushe, puis B flushe une
+  écriture sans rapport (tick alertes/lease, backup, compteurs)
+  depuis sa copie antérieure → les écritures de A disparaissent
+  de la base. C'est exactement la disparition observée pour
+  l'échange de test FREE1 (réponse 200 et compteur 1 dans
+  l'isolat servi, puis ni abonnement de test ni clé
+  `promo_redemptions` en base, alors que le code `FREE1` créé
+  avant le chargement de B survit).
+- Conséquences potentielles au-delà du test : abonnements
+  achetés, redemptions promo, attributions affiliés, états
+  d'alertes ou du lease peuvent être perdus selon la fenêtre
+  entre chargement et flush d'un isolat pair (le tick cron
+  flushe fréquemment). L'abonnement owner et les codes actuels
+  sont intacts à la relecture du 2026-12-16.
+
+Correctif proposé (lot séparé, voir `PATCH_PLAN.md`) : merge au
+flush limité à `store-meta.json` — `MiniSettings` suit les clés
+salies (settings par clé, abonnements par utilisateur,
+heartbeats par nom) ; avant écriture, le magasin relit la ligne
+distante, applique uniquement ces surcharges sur la copie
+fraîche, écrit le résultat et réaligne son cache. Conflit sur la
+même clé : dernier flush gagne pour cette clé seulement.
+`lab-meta.json` relève de la même famille (fichier entier) mais
+hors périmètre de ce lot.
+
+## Anomalie séparée découverte (hors correctif verrouillage)
+
+L'échange de test du code `FREE1` (compte de diagnostic) avait
+répondu 200 avec compteur à 1 côté admin dans l'isolat ayant
+servi la requête, mais la base relue ensuite ne contient **ni**
+l'abonnement du compte test **ni** la clé `promo_redemptions`
+alors que le code `FREE1` (créé le matin même) y est bien. Un
+autre isolat a réécrit `store-meta.json` depuis une copie en
+mémoire antérieure à l'échange (perte d'écriture multi-isolat
+sur fichier entier, risque déjà identifié en revue). L'abonnement
+owner et les codes promo actuels sont intacts à la relecture.
+Correctif de fond (relecture/merge avant flush) à diagnostiquer
+et traiter séparément — non inclus dans ce lot client.
+
+## Correctif implémenté (lots 1+2 approuvés, en attente de déploiement)
+
+- Lot 1 : garde d'époque dans `loadProInfo` — chaque appel
+  incrémente `state._proEpoch` ; seule la dernière lecture
+  commencée écrit `state.proInfo` (et ne peut effacer
+  `_proLoading` que si elle est la dernière).
+- Lot 2 : `applyRouteState` relit le statut à chaque navigation
+  quand l'état connu est non-Pro/non-admin, pour récupérer après
+  un échec transitoire sans fermer/rouvrir l'app.
+- Vérification : build, lint, 248 tests, `verify:ui` vert avec
+  scénario intercepté (1re lecture non authentifiée retardée →
+  écran verrouillé → navigation → statut relu → déverrouillé),
+  audit:ui 0 erreur. Déploiement sur accord explicite séparé.

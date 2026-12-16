@@ -1509,12 +1509,13 @@ function adminPromoHtml() {
         : '<span class="muted">Désactivé</span>';
       return `<div class="row-between"><span><b>${esc(c.code)}</b> — ${esc(label)} · ${esc(uses)} utilisation(s)${exp}</span>${action}</div>`;
     }).join('') : '<p class="muted">Aucun code promo pour le moment.</p>');
+  const draft = state.adminPromoDraft || {};
   return `<h3>Codes promo</h3>
-  <div class="row-between"><label for="promo-admin-code">Code</label><input id="promo-admin-code" class="admin-input" type="text" autocomplete="off" spellcheck="false" placeholder="BIENVENUE20"></div>
-  <div class="row-between"><label for="promo-admin-type">Type</label><select id="promo-admin-type" class="admin-input"><option value="percent">Réduction (%)</option><option value="free_days">Jours gratuits</option></select></div>
-  <div class="row-between"><label for="promo-admin-value">Valeur (% ou jours)</label><input id="promo-admin-value" class="admin-input" type="number" min="1" step="1" placeholder="20"></div>
-  <div class="row-between"><label for="promo-admin-max">Plafond global (0 = illimité)</label><input id="promo-admin-max" class="admin-input" type="number" min="0" step="1" value="0"></div>
-  <div class="row-between"><label for="promo-admin-expires">Expiration (optionnel)</label><input id="promo-admin-expires" class="admin-input" type="date"></div>
+  <div class="row-between"><label for="promo-admin-code">Code</label><input id="promo-admin-code" class="admin-input" type="text" autocomplete="off" spellcheck="false" placeholder="BIENVENUE20" value="${esc(draft.code || '')}"></div>
+  <div class="row-between"><label for="promo-admin-type">Type</label><select id="promo-admin-type" class="admin-input"><option value="percent"${draft.type === 'free_days' ? '' : ' selected'}>Réduction (%)</option><option value="free_days"${draft.type === 'free_days' ? ' selected' : ''}>Jours gratuits</option></select></div>
+  <div class="row-between"><label for="promo-admin-value">Valeur (% ou jours)</label><input id="promo-admin-value" class="admin-input" type="number" min="1" step="1" placeholder="20" value="${esc(draft.value ?? '')}"></div>
+  <div class="row-between"><label for="promo-admin-max">Plafond global (0 = illimité)</label><input id="promo-admin-max" class="admin-input" type="number" min="0" step="1" value="${esc(draft.maxUses ?? 0)}"></div>
+  <div class="row-between"><label for="promo-admin-expires">Expiration (optionnel)</label><input id="promo-admin-expires" class="admin-input" type="date" value="${esc(draft.expiresAt || '')}"></div>
   <div class="chip-row"><button type="button" class="btn btn-primary" data-action="admin-promo-create" ${state.adminBusy ? 'disabled' : ''}>Créer le code</button></div>
   ${rows}`;
 }

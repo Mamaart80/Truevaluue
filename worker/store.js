@@ -245,6 +245,52 @@ export class SupabaseBlobStore {
     }
     return { saved, skipped, ...(errors.length ? { errors } : {}) };
   }
+
+  // Flush fusionne d'un seul fichier : relecture distante puis application
+  // des surcharges locales (mergeFn) avant écriture. Sans fusion, un
+  // isolat à la copie périmée réécrivait le fichier entier et perdait
+  // les écritures des pairs intervenues depuis son chargement.
+  async mergeFlush(file, mergeFn) {
+    if (!this.enabled) return { saved: [], skipped: [file], reason: 'supabase non configuré' };
+    try {
+      const res = await this.fetchImpl(`${this.url}/rest/v1/app_state?select=raw&key=eq.${encodeURIComponent(file)}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`Supabase mergeFlush relecture ${file}: HTTP ${res.status}`);
+      const rows = await res.json();
+      const remoteRaw = Array.isArray(rows) && rows.length ? rows[0].raw : null;
+      let remote = null;
+      if (typeof remoteRaw === 'string') {
+        try { remote = JSON.parse(remoteRaw); } catch { throw new Error(`Supabase mergeFlush ${file}: JSON distant invalide`); }
+      }
+      const localText = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (localText === undefined) throw new Error(`Supabase mergeFlush ${file}: contenu local absent`);
+      let local;
+      try { local = JSON.parse(localText); } catch { throw new Error(`Supabase mergeFlush ${file}: JSON local invalide`); }
+      const merged = mergeFn(remote, local);
+      const text = JSON.stringify(merged);
+      const body = `{"key":${JSON.stringify(file)},"value":${text},"raw":${JSON.stringify(text)}}`;
+      const put = await this.fetchImpl(`${this.url}/rest/v1/app_state`, {
+        method: 'POST',
+        headers: { ...this.headers(), Prefer: 'resolution=merge-duplicates,return=minimal', 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!put.ok) {
+        const detail = await put.text().catch(() => '');
+        throw new Error(`Supabase mergeFlush put ${file}: HTTP ${put.status} ${detail.slice(0, 240)}`);
+      }
+      this.texts.set(file, text);
+      this.parsed.set(file, merged);
+      this.synced.set(file, digestOf(text));
+      this.dirty.delete(file);
+      return { saved: [file], skipped: [] };
+    } catch (err) {
+      this.lastError = err;
+      return { saved: [], skipped: [], errors: [{ key: file, error: err?.message || String(err) }] };
+    }
+  }
 }
 
 export class MemoryBlobStore {
@@ -287,6 +333,21 @@ export class MemoryBlobStore {
     this.dirty.clear();
     return { saved, skipped: [] };
   }
+  async mergeFlush(file, mergeFn) {
+    const localText = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+    if (localText === undefined) return { saved: [], skipped: [], errors: [{ key: file, error: 'contenu absent au flush' }] };
+    let local;
+    try { local = JSON.parse(localText); } catch { return { saved: [], skipped: [], errors: [{ key: file, error: 'JSON local invalide' }] }; }
+    let merged;
+    try { merged = mergeFn(JSON.parse(JSON.stringify(local)), local); } catch (err) {
+      return { saved: [], skipped: [], errors: [{ key: file, error: err?.message || String(err) }] };
+    }
+    const text = JSON.stringify(merged);
+    this.texts.set(file, text);
+    this.parsed.set(file, merged);
+    this.dirty.delete(file);
+    return { saved: [file], skipped: [] };
+  }
 }
 
 // Adaptateur réglages/abonnements sur store-meta.json : même surface que
@@ -294,6 +355,12 @@ export class MemoryBlobStore {
 export class MiniSettings {
   constructor(store) {
     this.store = store;
+    // Surcharges locales depuis le dernier flush réussi : au flush,
+    // elles sont appliquées sur la copie distante relue (merge)
+    // plutôt que d'écraser le fichier entier depuis notre copie.
+    this._dirtySettingKeys = new Set();
+    this._dirtySubscriptionIds = new Set();
+    this._dirtyHeartbeatNames = new Set();
   }
 
   _meta() {
@@ -322,14 +389,70 @@ export class MiniSettings {
     const meta = this._meta();
     meta.settings[String(key)] = String(value);
     this._save(meta);
+    this._dirtySettingKeys.add(String(key));
     return true;
+  }
+
+  _mergeOverlay(remote, local, overlay) {
+    if (!remote || typeof remote !== 'object') return local;
+    const merged = remote;
+    if (!merged.settings || typeof merged.settings !== 'object') merged.settings = {};
+    if (!merged.subscriptions || typeof merged.subscriptions !== 'object') merged.subscriptions = {};
+    if (!merged.source_heartbeats || typeof merged.source_heartbeats !== 'object') merged.source_heartbeats = {};
+    const localSettings = local?.settings && typeof local.settings === 'object' ? local.settings : {};
+    const localSubs = local?.subscriptions && typeof local.subscriptions === 'object' ? local.subscriptions : {};
+    const localHeartbeats = local?.source_heartbeats && typeof local.source_heartbeats === 'object' ? local.source_heartbeats : {};
+    for (const key of overlay.settings) {
+      if (Object.hasOwn(localSettings, key)) merged.settings[key] = localSettings[key];
+    }
+    for (const id of overlay.subscriptions) {
+      if (Object.hasOwn(localSubs, id)) merged.subscriptions[id] = localSubs[id];
+    }
+    if (overlay.heartbeats.length) merged.source_heartbeats = { ...localHeartbeats };
+    return merged;
   }
 
   // Flush immediat des fichiers dirty : le tick d'alertes rend l'etat
   // d'envoi durable apres chaque message, sans attendre la fin
   // d'invocation (sinon une invocation tuee perd les marques).
+  // Pour store-meta.json, les surcharges locales sont fusionnées sur
+  // la copie distante relue (mergeFlush) : les écritures des isolats
+  // pairs intervenues depuis notre chargement survivent à notre flush.
   async flush() {
-    return this.store.flush();
+    const overlay = {
+      settings: [...this._dirtySettingKeys],
+      subscriptions: [...this._dirtySubscriptionIds],
+      heartbeats: [...this._dirtyHeartbeatNames],
+    };
+    const hasOverlay = overlay.settings.length || overlay.subscriptions.length || overlay.heartbeats.length;
+    if (!hasOverlay || typeof this.store.mergeFlush !== 'function') return this.store.flush();
+    const merged = await this.store.mergeFlush('store-meta.json', (remote, local) => this._mergeOverlay(remote, local, overlay));
+    if (merged.errors?.length) {
+      // Merge impossible : ne surtout pas laisser le flush restant
+      // réécrire la copie locale périmée par-dessus la distante.
+      this.store.dirty.delete('store-meta.json');
+      const rest = await this.store.flush();
+      this.store.dirty.add('store-meta.json');
+      return {
+        saved: rest.saved || [],
+        skipped: rest.skipped || [],
+        errors: [...merged.errors, ...(rest.errors || [])],
+      };
+    }
+    const rest = await this.store.flush();
+    const errors = [...(merged.errors || []), ...(rest.errors || [])];
+    const reason = merged.reason || rest.reason || null;
+    if (!errors.length && !reason) {
+      for (const key of overlay.settings) this._dirtySettingKeys.delete(key);
+      for (const id of overlay.subscriptions) this._dirtySubscriptionIds.delete(id);
+      for (const name of overlay.heartbeats) this._dirtyHeartbeatNames.delete(name);
+    }
+    return {
+      saved: [...new Set([...(merged.saved || []), ...(rest.saved || [])])],
+      skipped: rest.skipped || [],
+      ...(errors.length ? { errors } : {}),
+      ...(reason ? { reason } : {}),
+    };
   }
 
   claimSettingOnce(key, value) {
@@ -339,6 +462,7 @@ export class MiniSettings {
     if (Object.prototype.hasOwnProperty.call(meta.settings, id)) return false;
     meta.settings[id] = String(value);
     this._save(meta);
+    this._dirtySettingKeys.add(id);
     return true;
   }
 
@@ -373,6 +497,7 @@ export class MiniSettings {
       updated_at: new Date().toISOString(),
     };
     this._save(meta);
+    this._dirtySubscriptionIds.add(id);
     return this.getSubscription(id);
   }
 
@@ -388,6 +513,7 @@ export class MiniSettings {
     }
     meta.source_heartbeats = clean;
     this._save(meta);
+    for (const name of Object.keys(clean)) this._dirtyHeartbeatNames.add(name);
     return true;
   }
 

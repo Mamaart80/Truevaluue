@@ -67,6 +67,7 @@ export const state = {
   adminPasscodeDraft: '',
   adminError: null,
   adminDate: '',
+  adminPromoDraft: {},
   adminPromoCodes: null,
   adminAffiliates: null,
   // Abonnement Pro (/api/auth/status) : null tant que non chargé.

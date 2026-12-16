@@ -512,6 +512,14 @@ function renderPage(preserveScroll = false) {
         zone: ae.dataset.zone || '',
         text: (ae.textContent || '').trim(),
       };
+    } else if (ae && app.contains(ae) && ae.id && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA')) {
+      // Champs de formulaire (promo admin, recherche…) : restaurer le
+      // focus par id, curseur compris, lors des re-rendus résiduels.
+      focusCapture = {
+        id: ae.id,
+        selectionStart: Number.isInteger(ae.selectionStart) ? ae.selectionStart : null,
+        selectionEnd: Number.isInteger(ae.selectionEnd) ? ae.selectionEnd : null,
+      };
     }
   }
   app.innerHTML = translateHtml(html);
@@ -523,7 +531,16 @@ function renderPage(preserveScroll = false) {
     app.querySelector('h1')?.focus({ preventScroll: true });
   } else {
     window.scrollTo(0, scrollY);
-    if (focusCapture) {
+    if (focusCapture?.id) {
+      const el = document.getElementById(focusCapture.id);
+      el?.focus({ preventScroll: true });
+      if (el && typeof el.setSelectionRange === 'function' && focusCapture.selectionStart !== null) {
+        try {
+          const len = String(el.value || '').length;
+          el.setSelectionRange(Math.min(focusCapture.selectionStart, len), Math.min(focusCapture.selectionEnd ?? focusCapture.selectionStart, len));
+        } catch { /* type de champ sans sélection restaurable */ }
+      }
+    } else if (focusCapture) {
       const candidates = [...app.querySelectorAll(`[data-action="${CSS.escape(focusCapture.action)}"]`)]
         .filter((el) => (el.dataset.value || '') === focusCapture.value
           && (el.dataset.tab || '') === focusCapture.tab
@@ -545,7 +562,10 @@ function renderPage(preserveScroll = false) {
   }
   syncTelegramBackButton();
   if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
-  if (!state.proInfo && !state._proLoading) loadProInfo();
+  // Statut absent : lecture initiale. Statut non-Pro connu : relecture à
+  // chaque navigation, pour récupérer après une auth Telegram réussie ou
+  // un échec transitoire (429, lenteur) sans fermer/rouvrir l'app.
+  if (!state._proLoading && (!state.proInfo || (!state.proInfo.isPro && !state.proInfo.isAdmin))) loadProInfo();
   if (name === 'espace' || name === 'alertes') ensureFollowPages();
   if (name === 'admin') ensureAdmin();
 }
@@ -558,9 +578,15 @@ function setRefreshBusy(busy) {
 }
 
 async function loadProInfo() {
+  // Garde d'ordre : au démarrage, la lecture lancée avant l'auth Telegram
+  // (non authentifiée, parfois lente) peut finir après celle post-auth
+  // (authentifiée) et l'écraser — verrouillage Pro figé toute la session.
+  // Seule la dernière lecture commencée a le droit d'écrire l'état.
+  const epoch = (state._proEpoch = (state._proEpoch || 0) + 1);
   state._proLoading = true;
   try {
     const info = await api.authStatus();
+    if (epoch !== state._proEpoch) return;
     const prev = state.proInfo?.isPro;
     const monthlyFallback = Number(info?.pro_price_stars) || 2000;
     const plans = Array.isArray(info?.pro_plans)
@@ -596,9 +622,9 @@ async function loadProInfo() {
       else ensureData(true);
     }
   } catch {
-    state.proInfo = null;
+    if (epoch === state._proEpoch) state.proInfo = null;
   } finally {
-    state._proLoading = false;
+    if (epoch === state._proEpoch) state._proLoading = false;
   }
 }
 
@@ -1027,10 +1053,12 @@ document.addEventListener('click', async (e) => {
       maxUses: Number(document.getElementById('promo-admin-max')?.value || 0),
       expiresAt: document.getElementById('promo-admin-expires')?.value || null,
     };
+    captureAdminPromoDraft();
     state.adminBusy = true;
     renderPage(true);
     try {
       await api.adminCreatePromo(payload);
+      state.adminPromoDraft = {};
       toast(`Code promo ${String(payload.code).trim().toUpperCase()} créé.`);
       await refreshAdminOverview();
     } catch (err) {
@@ -1328,8 +1356,23 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+// Brouillon du formulaire promo admin : photographié à chaque
+// saisie pour survivre aux re-rendus de page (busy, erreurs,
+// listes rafraîchies) au lieu d'être perdu avec le DOM remplacé.
+function captureAdminPromoDraft() {
+  if (!document.getElementById('promo-admin-code')) return;
+  state.adminPromoDraft = {
+    code: document.getElementById('promo-admin-code')?.value || '',
+    type: document.getElementById('promo-admin-type')?.value || 'percent',
+    value: document.getElementById('promo-admin-value')?.value || '',
+    maxUses: document.getElementById('promo-admin-max')?.value || '0',
+    expiresAt: document.getElementById('promo-admin-expires')?.value || '',
+  };
+}
+
 document.addEventListener('input', (e) => {
   const id = e.target?.id;
+  if (id?.startsWith('promo-admin-')) captureAdminPromoDraft();
   if (id === 'exp-search') {
     state.expQuery = e.target.value;
     state.expMore = false;
@@ -1344,6 +1387,10 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target?.id?.startsWith('promo-admin-')) {
+    captureAdminPromoDraft();
+    return;
+  }
   if (e.target?.id === 'detail-league-select') {
     state.detailLeague = e.target.value || 'all';
     state.detailPage = null;
@@ -1389,11 +1436,13 @@ window.addEventListener('hashchange', () => {
 // côté loadObservatoire, donc au plus un refetch par minute écran
 // visible, aucun quand l'onglet est caché. Contrôle toutes les 30 s
 // pour que le premier refetch suive le TTL de près (≤ ~90 s).
+// Page admin exclue (comme le hashchange ci-dessus) : aucun rendu
+// d'arrière-plan pendant la saisie des formulaires administrateur.
 setInterval(() => {
-  if (document.visibilityState === 'visible' && !state.loading) ensureData(false);
+  if (document.visibilityState === 'visible' && !state.loading && state.route.name !== 'admin' && state.route.name !== 'introuvable') ensureData(false);
 }, 30_000);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') ensureData(false);
+  if (document.visibilityState === 'visible' && state.route.name !== 'admin' && state.route.name !== 'introuvable') ensureData(false);
 });
 
 /* ---------- Démarrage ---------- */
