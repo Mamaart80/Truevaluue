@@ -1326,3 +1326,79 @@ borné J-7 auto-résorbant), plus toute date antérieure avec
 `scorelessPast>0` tentée au plus toutes les 6 h (borne le
 coût des reports définitifs type Zlin). Hors périmètre :
 merge de `lab-meta.json` (même famille, lot séparé optionnel).
+
+---
+
+# Diagnostic — Erreurs d'execution Cloudflare (exceededResources du 16/12) (2026-12-17)
+
+Symptôme : l'utilisateur voit des erreurs d'exécution dans le
+dashboard Cloudflare. Diagnostic seul (aucun code modifié),
+données via l'API analytique GraphQL du compte (`client/v4/graphql`,
+dataset `workersInvocationsAdaptive`, token du `.env`) et un
+`wrangler tail` de ~4 min (3 événements, aucun écart ce matin-là).
+
+## Faits établis (analytique 15→17/12, script `truevalue`)
+
+- **15/12** : fetch 1 277 succès (0 erreur), cron 1 436 succès ;
+  12 `clientDisconnected`.
+- **16/12** : fetch 1 645 succès, cron 1 470 succès, **23
+  `exceededResources` (err=23)**, 23 `clientDisconnected`.
+- **17/12 (jusqu'à ~05:40Z)** : 85 fetch + 336 cron, tous succès,
+  0 erreur à ce stade.
+- Les 23 `exceededResources` sont concentrées sur **deux minutes**
+  : 12:36Z (3 requêtes, ~353 ms CPU en moyenne, ~1 subrequest
+  chacune, colo AMS) et 12:37Z (20 requêtes, réponses HTTP 503
+  dans les deux minutes), version déployée `51618a27` (celle du
+  lot scorelessPast, en place depuis ~09:50Z). L'invocation la
+  plus lourde de la journée atteint ~1 s de CPU (succès inclus).
+- Le même après-midi, les succès montrent des pics CPU par
+  invocation (max ~0,9 s à 13h) : le profil est celui de
+  requêtes occasionnelles très lourdes, pas d'un échec global.
+
+## Mécanisme probable (code, routes lourdes en isolat froid)
+
+- En mode jours, seules `overview`, `matches` (GET) et `collect`
+  évitent le chargement complet (`worker/index.js:1664-1666`) ;
+  `configurations`, `performance` et `patterns` appellent
+  `ensureObservationsWithRetry` → `ensureObservationsLoaded` :
+  chargement des textes de **tous** les fichiers-jours
+  (21 jours indexes, 1 254 observations au 17/12), parsing de
+  chacun (cache `parsed` conservé), concaténation dans
+  `labStore.observations`, puis agrégats sur l'ensemble.
+- Sur un isolat froid, le pic mémoire/CPU (textes + objets
+  parsés conservés, snapshots et cotes par bookmaker inclus)
+  peut dépasser les limites d'exécution de l'isolat
+  (`exceededResources`, réponse 503 servie par la plateforme).
+  Le client retente les GET en 5xx jusqu'à 2 fois
+  (`fetchRetryGet`), ce qui transforme une ouverture d'écran
+  lourd en rafale (23 requêtes en 2 minutes ≈ quelques
+  ouvertures × retries, colo AMS unique = peu d'isolats chauds
+  concernés ce jour-là).
+- Symptômes associés déjà observés les 16/12 dans les journaux :
+  `Supabase hydrate jours: HTTP 500`, timeouts `loadDays`,
+  promesses orphelines — cohérents avec des chargements
+  complets répétés sous lenteur Supabase, sans rapport avec
+  les ticks cron (cron : 0 erreur sur 15→17/12).
+
+## Hypothèses écartées / limites
+
+- **Bug du dernier déploiement (scorelessPast)** : la version
+  incriminée (`51618a27`) ne touche que le choix des dates du
+  tick résultats (cron, 0 erreur) ; les dépassements sont en
+  `fetch`, concentrés 2 minutes, et des invocations à ~0,9 s
+  de CPU réussissent aussi sur d'autres versions/heures.
+- **Route précise** : le dataset adaptatif n'expose pas le
+  chemin de requête ; l'attribution aux routes à chargement
+  complet est par exclusion dans le code et par le profil
+  CPU/subrequests (parsing local, presque pas de subrequests).
+- **Finances/plans** : rien dans l'analytique ne montre un
+  refus de quota ; les succès dominent (~98 %).
+
+## Correctif proposé (voir PATCH_PLAN.md)
+
+Agrégation en flux par jour pour `configurations`/`performance`/
+`patterns` en mode jours (charger→agréger→libérer le jour,
+sans conserver toutes les observations parsées), chargement
+entrelacé dans `ensureObservationsLoaded` pour les appelants
+restants, et réduction de l'amplification par retries sur les
+routes lourdes. Détail et tests dans le plan.

@@ -157,6 +157,16 @@ export class SupabaseBlobStore {
     this.texts.delete(file);
   }
 
+  // Libere texte + copie parsee d'un fichier-jour deja agrege (flux par
+  // jour des routes lourdes) : le distant peut le recharger au besoin.
+  // Jamais sur un fichier sale (son contenu partirait au flush).
+  releaseDay(file) {
+    if (this.dirty.has(file)) return false;
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    return true;
+  }
+
   async deleteKey(file) {
     this.texts.delete(file);
     this.parsed.delete(file);
@@ -308,6 +318,9 @@ export class MemoryBlobStore {
     return { loaded: (days || []).map((d) => dayKeyOf(d)).filter((k) => this.texts.has(k)) };
   }
   dropText(file) { if (!this.dirty.has(file)) this.texts.delete(file); }
+  // Magasin de test adossé à sa propre mémoire : rien à libérer (pas de
+  // distant à recharger), on conserve les données seedées.
+  releaseDay() { return false; }
   async deleteKey(file) {
     this.texts.delete(file);
     this.parsed.delete(file);

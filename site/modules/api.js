@@ -33,11 +33,16 @@ function setAdminToken(token) {
 // isolate froid, le 1er calcul peut depasser les limites du Worker
 // (1102) le temps que l'isolate charge les observations ; la retentative
 // suivante sert alors le resultat chaud au lieu de vider l'ecran.
+// Routes lourdes (configurations/performance/patterns) : une seule
+// retentative apres 1,2 s — les rafales x3 martelaient des isolats
+// froids successifs lors des depassements exceededResources.
 async function fetchRetryGet(url, init) {
   const isGet = !init?.method || init.method === 'GET';
+  const heavy = /configurations|performance|patterns/.test(String(url || ''));
+  const maxRetries = heavy ? 1 : 2;
   let res = await fetch(url, init);
-  for (let attempt = 1; isGet && res.status >= 500 && attempt <= 2; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+  for (let attempt = 1; isGet && res.status >= 500 && attempt <= maxRetries; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, heavy ? 1200 : 300 * attempt));
     res = await fetch(url, init);
   }
   return res;

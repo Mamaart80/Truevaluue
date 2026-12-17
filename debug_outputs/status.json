@@ -1,38 +1,39 @@
 {
-  "current_subject": "Matchs passes sans resultat enregistre (31 fixtures uniques du 13/12 absentes de tout fichier score, pourtant presentes au feed source)",
-  "diagnosis": "debug_outputs/DIAGNOSIS.md (section « Matchs passes sans resultat enregistre », 2026-12-16)",
-  "patch_plan": "debug_outputs/PATCH_PLAN.md (section « Plan proposé — Matchs passes sans resultat », lot 1 scorelessPast recommandé, lot 2 lab-meta optionnel ; en attente d'approbation)",
+  "current_subject": "Erreurs d'execution Cloudflare : 23 exceededResources le 16/12 12:36-12:37Z (routes lourdes en isolat froid)",
+  "diagnosis": "debug_outputs/DIAGNOSIS.md (section « Erreurs d'execution Cloudflare », 2026-12-17)",
+  "patch_plan": "debug_outputs/PATCH_PLAN.md (section « Plan proposé — Erreurs d'exécution Cloudflare », lots 1+2 implémentés et déployés Worker 6f40874b)",
   "status": "deployed",
-  "approval": "Utilisateur : « Lot 1 (recommandé) » puis « oui déploie » (2026-12-16) — déployé en Worker 51618a27. Commit/push non demandés pour ce lot.",
-  "likely_cause_category": "Eligibilite des dates au tick resultats fondee sur les compteurs de phase (up>0) : des qu'une ecriture recalcule une date a up=0, elle sort definitivement de la rotation meme s'il reste des matchs passes sans score dont le score n'etait pas encore au feed lors des dernieres tentatives ; fenetre J-3 qui fige ensuite les dates sorties.",
+  "approval": "Utilisateur : « Lots 1+2 (recommandé) » puis « oui » au déploiement (2026-12-17) — déployé en Worker 6f40874b. Commit/push non demandés.",
+  "likely_cause_category": "Chargement complet de tous les fichiers-jours (textes + objets parsés conservés) sur les routes configurations/performance/patterns en isolat froid : pic CPU/mémoire au-delà des limites d'exécution (exceededResources, 503 plateforme), amplifié par les retries client sur 5xx.",
   "evidence": [
-    "Base (lecture seule, 2026-12-16) : fixtures uniques sans score dans tous les fichiers 11→15/12 = 67, dont 31 datées du 13/12, 1 du 14/12 (Zlin-Plzen, reporté source, légitime), 35 du 16/12 (jour en cours). Les sans-score des 11/12 existent scorés en doublon dans le fichier de leur propre date.",
-    "Feed source en direct (1 appel) : collectResults('2026-12-13') contient les 31/31 fixtures uniques du 13/12 avec scores (ex. Osijek-Varazdin 2-1) — le pipeline ne les a jamais appliqués.",
-    "Code : candidats résultats = fenêtre J-3 avec up>0 ou absentes de l'index (worker/collect.js:472-479) ; application jour même filtrée obs.date===candidate (:186,:486) ; inter-jours seulement via le candidat du lendemain (:496-505). Une date recalculée à up=0 n'est plus jamais tentée.",
-    "resultsAttempts en meta : seules les dates 2026-12-15 et 2026-12-16 y figurent — le 13/12 n'a pas été (ou plus été) candidat récent ; lab-meta.json (fichier entier sans merge) peut aussi perdre des tentatives entre isolats (facteur contributif non prouvé principal).",
-    "Comptages fichiers : 13/12 = 50/125 sans score dans son fichier (dont les 31 uniques, surtout collectés la veille dans le fichier du 12/12) ; la source rolling-window explique les matchs du lendemain dans le fichier de la veille."
+    "Analytique Cloudflare (GraphQL workersInvocationsAdaptive, 15→17/12) : 15/12 fetch 1277 succès/0 erreur, cron 1436/0 ; 16/12 fetch 1645 succès + 23 exceededResources (err=23) + 23 clientDisconnected, cron 1470/0 ; 17/12 au matin 85 fetch + 336 cron, 0 erreur.",
+    "Les 23 exceededResources : toutes le 16/12 entre 12:36Z (3 req., ~353 ms CPU moy., 1 subreq/req) et 12:37Z (20 req.), colo AMS unique, HTTP 503, version 51618a27 ; CPU max de la journée ~1 s aussi sur des succès (13h, 21h).",
+    "tail wrangler du 17/12 matin (~4 min, 3 événements) : aucun écart — phénomène intermittent lié aux isolats froids, pas un échec permanent.",
+    "Code : skipFullLoad limité à overview/matches/collect (worker/index.js:1664-1666) ; configurations/performance/patterns chargent tous les jours indexes (21 jours, 1254 observations en meta au 17/12) via ensureObservationsLoaded puis agrègent en mémoire.",
+    "Journaux du 16/12 (tail précédent) : Supabase hydrate jours HTTP 500, timeouts loadDays, promesses orphelines — symptômes des mêmes chargements complets sous lenteur Supabase ; le cron n'a aucune erreur analytique."
   ],
   "implemented_fix": [
-    "Lot 1 (déployé Worker 51618a27) : computeDayCounters expose scorelessPast (passés sans score fini) ; les candidats du tick résultats mode jours sont éligibles sur up>0, scorelessPast>0, absence d'index ou champ absent (rattrapage J-7 auto-résorbant) en fenêtre J-LAB_BACKFILL_DAYS, plus toute date à scorelessPast>0 hors fenêtre tentée au plus toutes les 6 h — une date recalculée à up=0 ne sort plus de la rotation tant qu'il reste des scores à appliquer.",
-    "Tests : compteur scorelessPast ; tick résultats sur date up=0/scorelessPast>0 (scores appliqués, compteur réécrit à 0) ; throttle hors fenêtre des deux côtés de 6 h. Build, lint, 251 tests et verify:ui verts."
+    "Lot 1 : configurations/performance/patterns agrègent en flux par jour (forEachDayLight + lightObservation sans snapshots ni cotes par bookmaker, médiane pré-calculée) avec libération de chaque fichier-jour après traitement (releaseDay) ; routes ajoutées au skipFullLoad en mode jours ; mapping 503 propre si le chargement échoue après réessai.",
+    "Lot 2 : ensureObservationsLoaded entrelace par lots de 7 jours (textes libérés au fil du parsing) ; retries client sur les GET lourds réduits à 1 tentative après 1,2 s.",
+    "Tests : flux configurations libérant les jours sur magasin distant simulé (rechargement au 2e appel), robustesse réessai/503 et concurrence adaptés au flux, parité legacy/migré conservée. Build, lint, 252 tests et verify:ui verts."
   ],
   "deployment": {
     "code_commits": [
       "(ce commit)"
     ],
-    "origin": "committé et poussé avec ce lot le 2026-12-16 (branche main synchronisée avec origin/main, hash dans l'historique git) ; déployé Worker 51618a27",
-    "worker_version": "51618a27-c395-4928-93ff-6b5cb176633b",
-    "date": "2026-12-16",
+    "origin": "committé et poussé avec ce lot le 2026-12-17 (branche main synchronisée avec origin/main, hash dans l'historique git) ; déployé Worker 6f40874b",
+    "worker_version": "6f40874b-de78-4441-84fd-c81f7c22b93e",
+    "date": "2026-12-17",
     "url": "https://truevalue.ratdepromo80.workers.dev",
-    "proof": "Surveillance DB post-déploiement (relectures ~45 s) : uniques sans score du 13/12 à 31 avant tentative, tentative 2026-12-13 consignée à 09:57:41Z dans resultsAttempts, puis 0 unique sans score au relevé suivant (+428 s) ; le 14/12 conserve 1 unique (Zlin-Plzen, absent des feeds, légitime)."
+    "proof": "Sondes prod avec jeton propriétaire : configurations 200 (21 configurations, 97 marges), performance 200, patterns 200, overview 200 (1254 observations). Analytique Cloudflare 17/12 après ingestion des sondes : 89 fetch + 351 cron, tous en succès, 0 exceededResources (contre 23 le 16/12 12:36-12:37Z)."
   },
   "not_done": [
-    "Confirmation utilisateur en Mini App : les matchs du 13/12 affichent leurs résultats.",
-    "Lot 2 optionnel (merge lab-meta) : seulement si des rotations désordonnées subsistent."
+    "Surveillance : si un nouveau cluster exceededResources apparaît dans le dashboard, noter l'heure exacte pour corréler (analytique par minute disponible).",
+    "Lot séparé déjà décrit : merge au flush pour lab-meta.json (stabilité resultsAttempts entre isolats)."
   ],
   "previous_fix": {
-    "subject": "Store-meta merge anti-perte + verrouillage Pro + saisie promo (lots déployés ee7d1b4d/b5f84e00/21c7b609)",
+    "subject": "Matchs passes sans resultat : éligibilité scorelessPast des ticks résultats",
     "status": "deployed",
-    "note": "Commit 285e050 poussé le 2026-12-16 : merge au flush pour store-meta.json (Worker 21c7b609, preuve prod sur FREE1), garde d'époque loadProInfo + relecture statut (b5f84e00), brouillon promo + exclusion admin des revalidations + focus (ee7d1b4d). Code FREE1 de l'utilisateur testé de bout en bout le même jour."
+    "note": "Déployé Worker 51618a27 le 2026-12-16, commit 699dfd3 poussé : les 31 uniques du 13/12 ont récupéré leur score en base (31→0), Zlin légitimement sans score."
   }
 }

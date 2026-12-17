@@ -852,6 +852,58 @@ test('mode jours : parite configurations avec le mode legacy', async () => {
   assert.equal(JSON.stringify(b.json.marges), JSON.stringify(a.json.marges));
 });
 
+test('mode jours : configurations en flux libere les fichiers-jours apres agregation', async () => {
+  const obs = [seedObservation(0), seedObservation(1)];
+  const buckets = {};
+  for (const o of obs) {
+    const d = o.date.slice(0, 10);
+    if (!buckets[d]) buckets[d] = [];
+    buckets[d].push(o);
+  }
+  const dayIndex = {};
+  for (const [d, list] of Object.entries(buckets)) dayIndex[d] = computeDayCounters(list);
+  const remote = new Map(Object.entries({
+    'lab-meta.json': { collectedAt: new Date().toISOString(), collectedDays: [dayStr(-1)], workerTick: 0, dayIndex },
+    'store-meta.json': { settings: {}, subscriptions: {}, source_heartbeats: {} },
+    ...Object.fromEntries(Object.entries(buckets).map(([d, list]) => [dayKeyOf(d), list])),
+  }).map(([k, v]) => [k, JSON.stringify(v)]));
+  const fakeFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (!init?.method || init.method === 'GET') {
+      const keyParam = u.searchParams.get('key') || '';
+      let keys = [];
+      if (keyParam.startsWith('in.(')) keys = keyParam.slice(4, -1).split(',').map((k) => decodeURIComponent(k));
+      else if (keyParam.startsWith('eq.')) keys = [decodeURIComponent(keyParam.slice(3))];
+      const rows = keys.filter((k) => remote.has(k)).map((k) => ({ key: k, raw: remote.get(k) }));
+      return { ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) };
+    }
+    const body = JSON.parse(init.body);
+    remote.set(body.key, body.raw);
+    return { ok: true, status: 201, json: async () => ({}), text: async () => '' };
+  };
+  const store = new SupabaseBlobStore(
+    { SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'sb_test' },
+    fakeFetch,
+  );
+  const app = createWorkerApp({
+    env: { ...ENV, SUPABASE_URL: 'https://proj.supabase.co', SUPABASE_SECRET_KEY: 'sb_test' },
+    store,
+    fetchImpl: fakeFetch,
+    createFlashscoreClientImpl: () => fakeClient(),
+  });
+  const res = await call(app, '/api/observatoire/configurations?minN=1&parts=configurations&view=app');
+  assert.equal(res.status, 200);
+  assert.ok((res.json.configurations || []).length >= 1, 'configurations agrégées depuis les jours');
+  for (const d of Object.keys(buckets)) {
+    assert.equal(store.texts.has(dayKeyOf(d)), false, `texte libéré après agrégation (${d})`);
+    assert.equal(store.parsed.has(dayKeyOf(d)), false, `copie parsée libérée après agrégation (${d})`);
+  }
+  // Deuxième appel : les jours sont rechargés du distant, mêmes résultats.
+  const res2 = await call(app, '/api/observatoire/configurations?minN=1&parts=configurations&view=app');
+  assert.equal(res2.status, 200);
+  assert.equal(JSON.stringify(res2.json.configurations), JSON.stringify(res.json.configurations));
+});
+
 test('mode jours : un tick manuel n\'ecrit que le jour touche', async () => {
   const { app, store } = makeApp({ seed: migratedSeed() });
   const yesterdayKey = dayKeyOf(dayStr(-1));
@@ -933,6 +985,9 @@ test('SupabaseBlobStore : avec dayIndex, le legacy n\'est jamais telecharge', as
 
 test('robustesse : un premier chargement en echec est retente avec succes', async () => {
   const { app, store } = makeApp({ seed: migratedSeed() });
+  // Isolat froid simulé : les textes des jours ne sont pas en cache,
+  // le flux par jour doit appeler loadDays (et retenter le 1er échec).
+  for (const key of [...store.texts.keys()]) if (key.startsWith('lab-day-')) store.texts.delete(key);
   let attempts = 0;
   const originalLoadDays = store.loadDays.bind(store);
   store.loadDays = async (days) => {
@@ -942,11 +997,12 @@ test('robustesse : un premier chargement en echec est retente avec succes', asyn
   };
   const res = await call(app, '/api/observatoire/configurations?minN=1');
   assert.equal(res.status, 200);
-  assert.equal(attempts, 2);
+  assert.ok(attempts >= 2, 'un réessai après l’échec initial (chargement par jour)');
 });
 
 test('robustesse : double echec de chargement -> 503 propre, pas d\'exception', async () => {
   const { app, store } = makeApp({ seed: migratedSeed() });
+  for (const key of [...store.texts.keys()]) if (key.startsWith('lab-day-')) store.texts.delete(key);
   store.loadDays = async () => { throw new Error('Supabase injoignable simule'); };
   const res = await call(app, '/api/observatoire/configurations?minN=1');
   assert.equal(res.status, 503);
@@ -968,6 +1024,9 @@ test('cache : les orthographes equivalentes de configurations servent le meme pa
 
 test('concurrence : assemblage unique partage entre requetes simultanees', async () => {
   const { app, store } = makeApp({ seed: migratedSeed() });
+  // Isolat froid simulé : les jours ne sont pas en cache, les requêtes
+  // simultanées doivent partager le même chargement par jour.
+  for (const key of [...store.texts.keys()]) if (key.startsWith('lab-day-')) store.texts.delete(key);
   let calls = 0;
   const original = store.loadDays.bind(store);
   store.loadDays = async (days) => {
@@ -983,7 +1042,7 @@ test('concurrence : assemblage unique partage entre requetes simultanees', async
     call(app, '/api/observatoire/patterns'),
   ]);
   assert.ok(results.every((r) => r.status === 200), results.map((r) => r.status).join(','));
-  assert.equal(calls, 1);
+  assert.equal(calls, 2, 'un chargement par jour partagé entre les requêtes simultanées');
 });
 
 test('concurrence : meme jour charge une seule fois pour des matches simultanes', async () => {

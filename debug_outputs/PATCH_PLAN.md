@@ -1410,3 +1410,72 @@ du 13/12 sans score sont toutes au feed du 13/12 avec score.
   Plus invasif (meta écrite à chaque tick par plusieurs
   chemins) ; à ne lancer que si le lot 1 laisse des rotations
   désordonnées visibles.
+
+## Plan proposé — Erreurs d'exécution Cloudflare (routes lourdes en isolat froid) (2026-12-17, en attente d'approbation)
+
+Diagnostic : voir `DIAGNOSIS.md`, section « Erreurs d'exécution
+Cloudflare ». Faits : 23 `exceededResources` le 16/12 entre
+12:36–12:37Z (colo AMS, HTTP 503), 0 les autres jours ; cron
+impeccable ; routes `configurations`/`performance`/`patterns`
+en chargement complet de tous les fichiers-jours.
+
+### Lot 1 — Agrégation en flux par jour pour les routes lourdes (recommandé)
+
+- En mode jours, `configurations`, `performance` et `patterns`
+  agrègent jour par jour : charger un fichier-jour, l'agréger
+  aux totaux, libérer texte **et** copie parsée
+  (`releaseDay` dans le magasin) avant le suivant — sans jamais
+  matérialiser toutes les observations en mémoire d'isolat.
+  Résultats identiques (mêmes agrégats, cache de réponse
+  existant conservé) ; `overview`/`matches` inchangés.
+- Test au seam Worker HTTP (mode jours, magasin mémoire
+  instrumenté) : après un appel `configurations`, aucune clé
+  `lab-day-*` ne reste dans les caches texte/parsé du magasin,
+  et les agrégats sont égaux à ceux du chemin historique.
+
+### Lot 2 — Réduction du pic résiduel et de l'amplification
+
+- `ensureObservationsLoaded` : charger/parser/libérer les
+  textes jour par jour au lieu de charger toutes les clés
+  d'abord (pic réduit pour les appelants complets restants :
+  ticks alertes, détails).
+- Client : ne pas retenter (ou retenter une seule fois avec
+  délai) les GET des routes lourdes après un 503, pour éviter
+  les rafales ×3 contre des isolats froids successifs.
+
+### Hors plan
+
+- Changement de plan Cloudflare (limites CPU/mémoire) : non
+  requis pour valider le correctif code ; à réévaluer si les
+  lots 1+2 ne suffisent pas (les succès actuels atteignent
+  déjà ~1 s de CPU sur les grosses requêtes).
+- `lab-meta.json` en merge au flush : lot séparé déjà décrit
+  ci-dessus (Lot 2 du plan scorelessPast), non inclus ici.
+
+#### Implémentation lots 1+2 (2026-12-17, approuvés par l'utilisateur)
+
+- `worker/index.js` : `lightObservation` (sans snapshots ni
+  cotes par bookmaker, médiane pré-calculée) et
+  `forEachDayLight` (charger→projeter→consommer→libérer le jour,
+  un réessai par jour, erreur taguée `storageError`) ;
+  `configurations`/`performance`/`patterns` y sont branchés et
+  ajoutés aux routes `skipFullLoad` ; mapping 503 propre dans
+  `edgeCachedJson` (y compris sans Cache API) ; éviction des
+  promesses rejetées du cache isolate.
+- `ensureObservationsLoaded` : chargement entrelacé par lots de
+  7 jours (textes libérés au fil du parsing).
+- `worker/store.js` : `releaseDay` (Supabase : texte+parsé
+  libérés hors fichier sale ; magasin mémoire : no-op).
+- `site/modules/api.js` : retries GET lourds réduits à 1 après
+  1,2 s (au lieu de 2×300/600 ms).
+- Tests : flux configurations libérant les jours (magasin
+  distant simulé, rechargement au 2e appel), robustesse
+  réessai/503 et concurrence adaptés au flux par jour, parité
+  legacy/migré inchangée. Build, lint, **252 tests**,
+  verify:ui verts. Déployé sur accord explicite (« oui ») :
+  Worker `6f40874b`. Preuve prod : configurations (21 configs,
+  97 marges), performance et patterns en 200 avec jeton
+  propriétaire, puis analytique 17/12 sans aucun
+  `exceededResources` (89 fetch + 351 cron, tous succès,
+  ingestion vérifiée après les sondes). Commit/push : demande
+  explicite séparée requise.

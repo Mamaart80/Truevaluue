@@ -326,12 +326,19 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         const dayIndex = labStore.meta?.dayIndex;
         if (dayIndex && Object.keys(dayIndex).length) {
           const days = Object.keys(dayIndex).sort();
-          await blobStore.loadDays(days);
           const all = [];
-          for (const day of days) {
-            const arr = blobStore.getJson(dayKeyOf(day), []);
-            if (Array.isArray(arr)) all.push(...arr);
-            blobStore.dropText(dayKeyOf(day));
+          // Entrelacé par lots de 7 jours : charger/parser/libérer les
+          // textes avant le lot suivant (pic mémoire d'isolat borné,
+          // les dépassements exceededResources venaient du chargement
+          // de tous les fichiers d'un coup en isolat froid).
+          for (let i = 0; i < days.length; i += 7) {
+            const chunk = days.slice(i, i + 7);
+            await blobStore.loadDays(chunk);
+            for (const day of chunk) {
+              const arr = blobStore.getJson(dayKeyOf(day), []);
+              if (Array.isArray(arr)) all.push(...arr);
+              blobStore.dropText(dayKeyOf(day));
+            }
           }
           all.sort((a, b) => {
             const da = String(a?.date || '');
@@ -378,6 +385,76 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     loadDay: (day) => loadDayObs(day),
     pruneDay: (day) => blobStore.deleteKey(dayKeyOf(day)),
   });
+
+  // Projection légère d'une observation pour les agrégations : sans
+  // snapshots ni cotes par bookmaker (les postes lourds en mémoire,
+  // inutilisés par configurations/performance/patterns). La médiane
+  // bookmaker est pré-calculée dans consensusOdds/recordedOdds quand
+  // ils manquent, pour garder les mêmes records qu'avec l'original.
+  function lightObservation(o) {
+    if (!o || typeof o !== 'object') return o;
+    const markets = {};
+    for (const [key, sides] of Object.entries(o.markets || {})) {
+      markets[key] = (sides || []).map((s) => {
+        const median = consensusFromBookmakers(s);
+        return {
+          label: s.label,
+          probPct: s.probPct,
+          rawPct: s.rawPct ?? null,
+          openingOdds: s.openingOdds ?? null,
+          odds: s.odds,
+          consensusOdds: Number.isFinite(s.consensusOdds) ? s.consensusOdds : median,
+          recordedOdds: Number.isFinite(s.recordedOdds) ? s.recordedOdds : median,
+        };
+      });
+    }
+    return {
+      fixtureId: o.fixtureId,
+      date: o.date,
+      league: o.league,
+      home: o.home,
+      away: o.away,
+      source: o.source,
+      intensity: o.intensity,
+      results: o.results,
+      signature: o.signature,
+      markets,
+    };
+  }
+
+  // Agrégation en flux par jour (mode jours) : chaque jour est chargé,
+  // projeté en léger, consommé puis libéré avant le suivant — aucun
+  // isolat ne matérialise toutes les observations parsées d'un coup
+  // (c'était le pic à l'origine des exceededResources du 16/12).
+  // Hors mode jours : projection de la liste déjà chargée.
+  async function forEachDayLight(consume) {
+    const dayIndex = labStore.meta?.dayIndex;
+    if (!dayIndex || !Object.keys(dayIndex).length) {
+      await ensureObservationsLoaded();
+      await consume((labStore.observations || []).map(lightObservation));
+      return;
+    }
+    await ensureLoaded();
+    for (const day of Object.keys(dayIndex).sort()) {
+      let list;
+      try {
+        list = await loadDayObs(day);
+      } catch {
+        try {
+          list = await loadDayObs(day);
+        } catch {
+          const err = new Error('Stockage temporairement indisponible.');
+          err.storageError = true;
+          throw err;
+        }
+      }
+      try {
+        await consume((Array.isArray(list) ? list : []).map(lightObservation));
+      } finally {
+        blobStore.releaseDay?.(dayKeyOf(day));
+      }
+    }
+  }
 
   const bucketOfDay = (obs) => {
     const d = String(obs?.date || '').slice(0, 10);
@@ -468,6 +545,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const value = build();
     if (responseCache.size >= 24) responseCache.clear();
     responseCache.set(ck, value);
+    if (value && typeof value.then === 'function') {
+      value.catch(() => { if (responseCache.get(ck) === value) responseCache.delete(ck); });
+    }
     return value;
   }
   function labRecords(list) {
@@ -802,7 +882,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     };
   }
 
-  function handleConfigurations(q) {
+  async function handleConfigurations(q) {
     // Parametres effectifs avant la cle de cache : les orthographes
     // equivalentes (source absente/observatoire/flashscore, minN absent/1)
     // partagent le meme calcul au lieu de le refaire a froid.
@@ -818,22 +898,24 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const view = String(q.get('view')) === 'app' ? 'app' : '';
     const wantConfigurations = parts !== 'marges';
     const wantMarges = parts !== 'configurations';
-    return cachedLab(`configurations:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}:${parts}:${view}`, () => {
+    return cachedLab(`configurations:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}:${parts}:${view}`, async () => {
       const byCode = new Map();
       const eligible = [];
-      for (const obs of labStore.observations || []) {
-        if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
-        if (intensity !== 'all' && obs.intensity !== intensity) continue;
-        if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
-        const code = obs.signature?.code;
-        if (!code) continue;
-        const flags = obs.signature?.flags || {};
-        if (balanced === '1' && !Object.values(flags).some(Boolean)) continue;
-        if (balanced === '0' && Object.values(flags).some(Boolean)) continue;
-        if (!byCode.has(code)) byCode.set(code, []);
-        byCode.get(code).push(obs);
-        eligible.push(obs);
-      }
+      await forEachDayLight((items) => {
+        for (const obs of items) {
+          if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
+          if (intensity !== 'all' && obs.intensity !== intensity) continue;
+          if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
+          const code = obs.signature?.code;
+          if (!code) continue;
+          const flags = obs.signature?.flags || {};
+          if (balanced === '1' && !Object.values(flags).some(Boolean)) continue;
+          if (balanced === '0' && Object.values(flags).some(Boolean)) continue;
+          if (!byCode.has(code)) byCode.set(code, []);
+          byCode.get(code).push(obs);
+          eligible.push(obs);
+        }
+      });
       const configurations = wantConfigurations
         ? [...byCode.entries()]
           .filter(([, items]) => items.length >= minN)
@@ -875,14 +957,24 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
-  function handlePerformance(q) {
+  async function handlePerformance(q) {
     const perfMarket = String(q.get('market') || 'all');
     const perfLeague = String(q.get('league') || 'all');
     const perfMinN = Math.max(1, Number.parseInt(String(q.get('minN') || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
     const view = String(q.get('view')) === 'app' ? 'app' : '';
-    return cachedLab(`performance:${perfMarket}:${perfLeague}:${perfMinN}:${view}`, () => {
+    return cachedLab(`performance:${perfMarket}:${perfLeague}:${perfMinN}:${view}`, async () => {
       const minN = perfMinN;
-      const records = labRecords();
+      const records = [];
+      const obsByLeague = {};
+      await forEachDayLight((items) => {
+        for (const o of items) {
+          records.push(...computeLabRecords([o]));
+          if (perfLeague !== 'all' && (o.league || '?') !== perfLeague) continue;
+          const lgName = o.league || '?';
+          if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
+          obsByLeague[lgName].push(o);
+        }
+      });
       const market = perfMarket;
       const league = perfLeague;
       const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
@@ -906,13 +998,6 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           : null;
         return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier };
       };
-      const obsByLeague = {};
-      for (const o of labStore.observations || []) {
-        if (league !== 'all' && (o.league || '?') !== league) continue;
-        const lgName = o.league || '?';
-        if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
-        obsByLeague[lgName].push(o);
-      }
       const perMarket = {};
       for (const key of new Set(filtered.map((r) => r.market))) {
         const rows = filtered.filter((r) => r.market === key);
@@ -1162,17 +1247,20 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     };
   }
 
-  function handlePatterns() {
-    return cachedLab('patterns', () => {
-      const records = labRecords();
+  async function handlePatterns() {
+    return cachedLab('patterns', async () => {
+      const records = [];
+      const byCode = new Map();
+      await forEachDayLight((items) => {
+        for (const o of items) {
+          records.push(...computeLabRecords([o]));
+          if (!o.signature?.code) continue;
+          if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
+          byCode.get(o.signature.code).push(o);
+        }
+      });
       const base = records.filter((r) => r.market === '1x2');
       const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
-      const byCode = new Map();
-      for (const o of labStore.observations || []) {
-        if (!o.signature?.code) continue;
-        if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
-        byCode.get(o.signature.code).push(o);
-      }
       const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
       const evaluableOf = (items) => items.filter(
         (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false && favoriteOf(o.markets?.['1x2'] || [])
@@ -1493,14 +1581,27 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
 
   async function edgeCachedJson(ctx, routePath, q, build) {
     const cacheApi = typeof caches !== 'undefined' ? caches.default : null;
-    if (!cacheApi) return jsonRes(build());
+    if (!cacheApi) {
+      try {
+        return jsonRes(await build());
+      } catch (err) {
+        if (err?.storageError) return errRes(503, 'Stockage temporairement indisponible.');
+        throw err;
+      }
+    }
     const key = canonicalCacheKey(routePath, q);
     try {
       const hit = await cacheApi.match(key);
       if (hit) return hit;
     } catch { /* cache indisponible : calcul direct */ }
     const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance');
-    const payload = heavy ? await serializedAnalytics(build) : build();
+    let payload;
+    try {
+      payload = heavy ? await serializedAnalytics(build) : await build();
+    } catch (err) {
+      if (err?.storageError) return errRes(503, 'Stockage temporairement indisponible.');
+      throw err;
+    }
     // Lectures lourdes : 300 s en edge pour ne recalculer a froid qu'une
     // fois par colo toutes les 5 minutes (60 s multipliait les 1102).
     const ttl = heavy ? 300 : 60;
@@ -1665,6 +1766,11 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         routePath === '/api/lab/v2/overview'
         || (routePath === '/api/lab/v2/matches' && method === 'GET')
         || routePath === '/api/lab/v2/collect'
+        // Routes lourdes : agrégation en flux par jour dans les handlers
+        // (forEachDayLight) — pas de chargement complet en isolat froid.
+        || routePath === '/api/lab/v2/configurations'
+        || routePath === '/api/lab/v2/performance'
+        || routePath === '/api/lab/v2/patterns'
       );
       if (!skipFullLoad) {
         try {
