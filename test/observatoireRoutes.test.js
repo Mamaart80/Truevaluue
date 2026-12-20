@@ -1153,3 +1153,49 @@ test('Lab v2 : /compare prend le match le plus récent (date), pas le dernier in
     ];
   });
 });
+
+test('Lab v2 : /odds expose cotes (ouverture, mouvement, marge, dispersion) et calibration', async () => {
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/odds');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ok, true);
+    assert.equal(r.body.n_observations, 2);
+    const m = r.body.cotes.par_marche['1x2'];
+    assert.equal(m.n, 2);
+    assert.equal(m.n_ouverture, 1);
+    assert.equal(m.ouverture_pct, 50);
+    assert.equal(m.n_mouvement, 1);
+    assert.equal(m.mouvement_abs_moyen_pp, 5);
+    assert.equal(m.hausse_pct, 100);
+    assert.equal(m.marge_moyenne_pct, 0.49);
+    assert.equal(m.bookmakers_moyens, 2);
+    assert.equal(m.dispersion_moyenne_pp, 9.87);
+    // Moins de 20 matchs dans la ligue : aucune ligne de ligue inventée.
+    assert.deepEqual(r.body.cotes.par_ligue, []);
+    const c = r.body.calibration.par_marche['1x2'];
+    assert.equal(c.n, 2);
+    assert.equal(c.taux, 100);
+    assert.equal(c.ecart_moyen_pct, 40);
+    assert.deepEqual(c.buckets.map((b) => b.tranche), ['60–80']);
+    assert.deepEqual(r.body.calibration.par_ligue, []);
+  }, (sources) => {
+    const side = (label, probPct, odds, extra = {}) => ({
+      label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book', rawPct: 100 / odds, ...extra,
+    });
+    const opened = observation(0, {
+      markets: {
+        '1x2': [
+          side('1', 60, 1.7, { openingOdds: 1.8, oddsByBookmaker: { A: 1.6, B: 1.9 } }),
+          side('X', 25, 4),
+          side('2', 15, 6),
+        ],
+      },
+      snapshots: [
+        { at: '2026-11-19', phase: 'opening', market: '1x2', side: '1', probPct: 55 },
+        { at: '2026-11-20', phase: 'close', market: '1x2', side: '1', probPct: 60 },
+      ],
+    });
+    const other = observation(1, { snapshots: [] });
+    sources.labStore.observations = [opened, other];
+  });
+});

@@ -27,6 +27,7 @@ import {
   variationFromSnapshots,
   wilsonInterval,
 } from '../src/observatoire.js';
+import { createOddsAggregator } from '../src/odds.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -476,6 +477,48 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     }
     const light = dedupeObservations(lightAll);
     await consume(delayed ? light.filter((o) => isPubliclyVisible(o, now)) : light);
+  }
+
+  // Parcours brut (observations complètes, snapshots et cotes par bookmaker
+  // inclus) pour les agrégations qui en ont besoin (cotes) : chaque
+  // fichier-jour est lu, consommé puis libéré. La déduplication inter-jours
+  // est faite par le consommateur (clé fixtureId|date).
+  async function forEachDayRaw(consume, delayed = false) {
+    const now = Date.now();
+    const cutoffDay = publicCutoff(now).toISOString().slice(0, 10);
+    const dayIndex = labStore.meta?.dayIndex;
+    if (!dayIndex || !Object.keys(dayIndex).length) {
+      await ensureObservationsWithRetry();
+      for (const o of dedupeObservations(labStore.observations || [])) {
+        if (delayed && !isPubliclyVisible(o, now)) continue;
+        consume(o);
+      }
+      return;
+    }
+    await ensureLoaded();
+    for (const day of Object.keys(dayIndex).sort()) {
+      if (delayed && day > cutoffDay) continue;
+      let list;
+      try {
+        list = await loadDayObs(day);
+      } catch {
+        try {
+          list = await loadDayObs(day);
+        } catch {
+          const err = new Error('Stockage temporairement indisponible.');
+          err.storageError = true;
+          throw err;
+        }
+      }
+      try {
+        for (const o of Array.isArray(list) ? list : []) {
+          if (delayed && !isPubliclyVisible(o, now)) continue;
+          consume(o);
+        }
+      } finally {
+        blobStore.releaseDay?.(dayKeyOf(day));
+      }
+    }
   }
 
   const bucketOfDay = (obs) => {
@@ -1480,6 +1523,21 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
+  async function handleOdds(delayed = false) {
+    const now = Date.now();
+    const scope = delayed ? 'delayed' : 'full';
+    return cachedLab(`odds:${scope}`, async () => {
+      const aggregator = createOddsAggregator(labOptions);
+      await forEachDayRaw((obs) => aggregator.add(obs), delayed);
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        ...aggregator.result(),
+        ...(delayed ? { retard: delayedMeta(now) } : {}),
+      };
+    });
+  }
+
   function handleConvergences(delayed = false) {
     const now = Date.now();
     return cachedLab(`convergences:${delayed ? 'delayed' : 'full'}`, () => {
@@ -1749,7 +1807,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const hit = await cacheApi.match(key);
       if (hit) return hit;
     } catch { /* cache indisponible : calcul direct */ }
-    const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance');
+    const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance') || routePath.endsWith('/odds');
     let payload;
     try {
       payload = heavy ? await serializedAnalytics(build) : await build();
@@ -1924,6 +1982,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         || routePath === '/api/lab/v2/configurations'
         || routePath === '/api/lab/v2/performance'
         || routePath === '/api/lab/v2/patterns'
+        || routePath === '/api/lab/v2/odds'
       );
       if (!skipFullLoad) {
         try {
@@ -1943,6 +2002,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (method === 'GET' && routePath === '/api/lab/v2/performance') return edgeCachedJson(ctx, routePath, q, () => handlePerformance(q, delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth, delayed));
     if (method === 'GET' && routePath === '/api/lab/v2/patterns') return edgeCachedJson(ctx, routePath, q, () => handlePatterns(delayed), delayed);
+    if (method === 'GET' && routePath === '/api/lab/v2/odds') return edgeCachedJson(ctx, routePath, q, () => handleOdds(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/movements') return edgeCachedJson(ctx, routePath, q, () => handleMovements(q, delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/convergences') return edgeCachedJson(ctx, routePath, q, () => handleConvergences(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return edgeCachedJson(ctx, routePath, q, () => handleContradictions(delayed), delayed);

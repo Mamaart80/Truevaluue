@@ -20,7 +20,11 @@ const cfg = {
 };
 // Jeu de donnees de test minimal : deux matchs joues avec tous les marches
 // du 1X2, pour prouver les fiches Marche/Ligue/Zone (selecteur + matchs).
-const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
+const side = (label, probPct, odds) => ({
+  label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book',
+  rawPct: 100 / odds, openingOdds: odds * 1.03,
+  oddsByBookmaker: { A: odds * 0.97, B: odds * 1.04 },
+});
 const labObs = (fixtureId, home, away) => ({
   fixtureId, date: '2026-11-20', league: 'Ligue A', home, away,
   results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0 },
@@ -35,6 +39,10 @@ const labObs = (fixtureId, home, away) => ({
   signature: { code: '1 | Oui | 1 | G2', complet: true, coherent: true, flags: { ft: true, btts: true, ht: true, goals: true }, version: 'verify-ui' },
   intensity: 'forte',
   concordance: { convergences: 2, neutrals: 1, contradictions: 0, unavailable: 0 },
+  snapshots: [
+    { at: '2026-11-19', phase: 'opening', market: '1x2', side: '1', probPct: 58 },
+    { at: '2026-11-20', phase: 'close', market: '1x2', side: '1', probPct: 60 },
+  ],
   source: 'flashscore',
   capturedAt: new Date().toISOString(),
 });
@@ -100,14 +108,15 @@ try {
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
   check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
-  check('navigation à 2 onglets seulement', (await page.locator('#nav a').count()) === 2);
+  check('navigation à 3 onglets', (await page.locator('#nav a').count()) === 3);
   check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
   check('icône Alertes (cloche) en haut à droite', (await page.locator('#alerts-btn').count()) === 1 && await page.locator('#alerts-btn').getAttribute('href') === '#/alertes');
   const navText = await page.locator('#nav').innerText();
-  check('navigation Accueil / Explorer', ci(navText, 'Accueil') && ci(navText, 'Explorer') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
+  check('navigation Accueil / Cotes / Explorer', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
   const home = await text();
-  check('accueil : héros ou état vide explicite', ci(home, 'Meilleure configuration') || ci(home, 'Aucun élément pour le moment'));
+  check('accueil : plus de héros « Meilleure configuration »', !ci(home, 'Meilleure configuration'));
+  check('accueil : bandeau à poids égal (cotes, marchés, ligues, configurations)', ci(home, 'Cotes suivies') && ci(home, 'Marchés') && ci(home, 'Ligues') && ci(home, 'Configurations'));
   check('accueil : pas de doublon explorateur sur l’accueil', !ci(home, 'Regrouper par'));
   check('accueil : motifs sans segments doublon', ci(home, 'Motifs statistiquement solides') && !ci(home, 'Explorer les preuves') && (await page.locator('#home-list').count()) === 0);
   check('accueil : meilleurs résultats', ci(home, 'Meilleurs résultats'));
@@ -115,8 +124,16 @@ try {
   check('mention 18+ et aucun gain garanti', ci(home, '18+') && ci(home, 'Aucun gain garanti'));
   await page.screenshot({ path: path.join(shots, 'truevalue-decouvrir.png'), fullPage: true });
 
+  await navTo('#/cotes', 'Cotes');
+  await page.getByRole('heading', { name: 'Mouvements et marges par marché' }).waitFor({ timeout: 15000 });
+  const oddsText = await text();
+  check('Cotes : chargées par /odds, sans état de chargement', apiRequests.some((u) => u.includes('/odds')) && !ci(oddsText, 'Chargement des cotes'));
+  check('Cotes : mouvements et calibration visibles', ci(oddsText, 'Mouvements et marges par marché') && ci(oddsText, 'Calibration par marché') && ci(oddsText, 'Résultat'));
+  await page.screenshot({ path: path.join(shots, 'truevalue-cotes.png'), fullPage: true });
+
   await navTo('#/explorer', 'Explorer');
   const expText = await text();
+  check('Explorer : défaut neutre sur Marché, seuil ≥20 joués', ci(await page.locator('.exp-summary-text').innerText(), 'Marché') && ci(expText, '≥20 joués') && (await page.locator('[data-action="exp-group"][data-value="mk"].on').count()) === 1);
   check('Explorer : filtre déroulé par défaut', ci(expText, 'Regrouper par') && ci(expText, 'Trier par') && ci(expText, 'Échantillon minimum') && (await page.locator('.fcell').count()) >= 10 && (await page.locator('[data-action="exp-toggle"]').getAttribute('aria-expanded')) === 'true');
   await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
   check('Filtre enroulé : corps caché, résumé toujours visible', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.fcell:visible').count()) === 0);
@@ -159,7 +176,7 @@ try {
   await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);
   check('Filtre : tri ROI appliqué et résumé visible', ci(await text(), 'tri ROI') && (await page.locator('.exp-reset').count()) === 1);
   await page.locator('.exp-reset').click(); await page.waitForTimeout(400);
-  check('Filtre : réinitialiser revient au défaut', ci(await text(), '≥100 joués'));
+  check('Filtre : réinitialiser revient au défaut (Marché, ≥20 joués)', ci(await page.locator('.exp-summary-text').innerText(), 'Marché') && ci(await text(), '≥20 joués'));
   check('Explorer : registre complet sans vitrine Pro', ci(expText, 'tout le registre') && !ci(expText, 'Truevalue Pro') && (await page.locator('[data-action="exp-shortcut"]').count()) === 0);
   await page.screenshot({ path: path.join(shots, 'truevalue-explorer.png'), fullPage: true });
   // Onglet actif sur une fiche : il doit suivre la section d'origine.
@@ -191,7 +208,8 @@ try {
       await page.goto(`${base}/#/marche/${k}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
       if ((await page.locator('.detail-selector[data-action="tab"], .detail-selector button[data-tab="matchs"]').count()) > 0 || (await page.locator('[data-tab="matchs"]').count()) > 0) { marketOk = true; break; }
     }
-    check('Fiche marché : sélecteur Configurations / Matchs présent', marketOk);
+    check('Fiche marché : sélecteur Marché / Configurations / Matchs présent', marketOk && (await page.locator('[data-tab="apercu"]').count()) > 0);
+    check('Fiche marché : premier onglet = Marché', (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Ce marché par ligue'));
     await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(2200);
     const hasRows = (await page.locator('.mrow').count()) > 0;
     const txtNow = await text();
@@ -199,14 +217,11 @@ try {
     check('Fiche marché onglet Matchs : favori du marché sur chaque ligne', ci(txtNow, 'Favori') && (await page.locator('.mrow-metric-fav').count()) > 0);
     await page.locator('[data-tab="configurations"]').first().click(); await page.waitForTimeout(800);
     check('Fiche marché onglet Configurations : retour aux configurations', ci(await text(), 'Configurations classées sur ce marché') || (await page.locator('[data-tab="configurations"][aria-pressed="true"]').count()) > 0);
-    // Ligue et zone : même sélecteur, une seule vue.
-    const leagueLink = page.locator('a[href^="#/ligue/"]').first();
-    if ((await leagueLink.count()) > 0) {
-      await leagueLink.click(); await page.waitForTimeout(1800);
-      check('Fiche ligue : sélecteur présent', (await page.locator('[data-tab="matchs"]').count()) > 0);
-      await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(1200);
-      check('Fiche ligue onglet Matchs : une seule vue', (await page.locator('[data-tab="matchs"][aria-pressed="true"]').count()) > 0);
-    }
+    // Ligue : même sélecteur, le premier onglet est la ligue elle-même.
+    await page.goto(`${base}/#/ligue/${encodeURIComponent('Ligue A')}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
+    check('Fiche ligue : sélecteur présent, premier onglet = Ligue', (await page.locator('[data-tab="matchs"]').count()) > 0 && (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Marchés dans cette ligue'));
+    await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(1200);
+    check('Fiche ligue onglet Matchs : une seule vue', (await page.locator('[data-tab="matchs"][aria-pressed="true"]').count()) > 0);
   }
 
   // Bouton « Suivre » : ouvre la carte de personnalisation (périmètre libre combiné).

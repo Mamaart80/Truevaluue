@@ -140,21 +140,26 @@ test('goalMarketLabel : la direction du favori est explicite, la clé reste stab
 import { buildExplorerRows, clearMatchesPages, loadMatchesPage, crossRow, crossMatchesParams, marginalByCode, marginalBlocks, signatureMatchesPattern } from '../site/modules/core.js';
 import { renderHome, renderMarginalDetail, renderCrossDetail } from '../site/modules/views.js';
 
-test('renderHome : la configuration mise en avant est un échantillon exploitable (≥100 joués)', () => {
+test('renderHome : trois cartes égales (Marché, Ligue, Configuration), échantillon exploitable en tête', () => {
   const cfg = (code, taux, joues) => ({
     code, taux, joues, n: joues + 1, brier: 0.2, roi: null, bestRoi: null,
     label: code, favori_confirmations: Math.round(taux * joues / 100), marches: {}, recent: null,
   });
   const html = renderHome({
-    overview: {},
+    overview: { observations: 200 },
     configurations: [cfg('1 | Oui | 1 | G4', 90.9, 11), cfg('1 | Non | 1 | G3', 78.3, 46), cfg('2 | Non | X | G2', 60, 120)],
-    markets: [], leagues: [], matches: [], marges: [], zones: [], cells: [],
+    markets: [{ key: '1x2', label: 'Résultat', n: 200, taux: 55, brier: 0.21, roi: -5, ic95: [53, 57] }],
+    leagues: [{ name: 'Ligue A', stats: { evaluable: 150, taux: 58, brier: 0.2, ic95: [55, 61] }, upcoming: 2, roi: null }],
+    matches: [], marges: [], zones: [], cells: [],
     patterns: { motifs: [], testsExplored: 0 },
     totalEvaluable: { evaluable: 177 },
   });
-  assert.ok(html.includes('Sur 120 matchs joués'), 'la config exploitable (120 joués) prime malgré un taux moindre');
-  assert.ok(!html.includes('Sur 46 matchs joués'));
-  assert.ok(!html.includes('Sur 11 matchs joués'));
+  assert.ok(html.includes('>Marché<') && html.includes('>Ligue<') && html.includes('>Configuration<'), 'trois dimensions à poids égal');
+  assert.ok(html.includes('120 joués'), 'la config exploitable (120 joués) prime malgré un taux moindre');
+  assert.ok(!html.includes('46 joués'));
+  assert.ok(!html.includes('11 joués'));
+  assert.ok(!html.includes('Meilleure configuration'), 'plus de « Meilleure configuration » en héros');
+  assert.ok(html.includes('Cotes suivies') && html.includes('Configurations'));
 });
 
 test('buildExplorerRows : regroupements simples et croisés avec échantillon explicite', () => {

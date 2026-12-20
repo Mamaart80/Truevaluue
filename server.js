@@ -43,6 +43,7 @@ import {
 import { CalibrationStore } from './src/calibration.js';
 import { delayedMeta, isPubliclyVisible } from './src/publicDelay.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
+import { summarizeOdds } from './src/odds.js';
 import { buildProPlans, loadConfig, proPlanById } from './src/config.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
@@ -2263,6 +2264,15 @@ export function createApp(sourcesOrCfg = null) {
     };
     return view === 'app' ? projectPerformanceForApp(payload) : payload;
     });
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
+  });
+
+  app.get('/api/lab/v2/odds', (req, res) => {
+    const payload = cachedLab(`${scopeKey(req)}:odds`, () => ({
+      ok: true,
+      version: sources.lab.version,
+      ...summarizeOdds(visibleObservations(req), labOptions),
+    }));
     return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 

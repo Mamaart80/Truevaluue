@@ -5,23 +5,25 @@
 import { state, saveFollows, savePrefs, applyTheme, isDelayedAccess } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
-  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, marketLabel, followTitle,
-  crossMatchesParams, crossPageKey, importServerFollows,
+  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, loadOdds, marketLabel, followTitle,
+  crossMatchesParams, crossPageKey, importServerFollows, DATA_TTL_MS,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, translateText, t } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
-  renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
+  renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail, renderOdds,
   publicDelayBannerHtml, renderAdminPage, TELEGRAM_APP_URL, TELEGRAM_BOT_ALERTS_URL,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
 
-// Deux onglets : Accueil (vitrine des meilleurs résultats) et Explorer (registre complet).
-// Le Profil (#/espace) est accessible par l'icône en haut à droite.
+// Trois onglets : Accueil (résultats), Cotes (ce que dit le marché) et
+// Explorer (registre complet). Le Profil (#/espace) est accessible par
+// l'icône en haut à droite.
 const NAV = Object.freeze([
   ['home', 'Accueil', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
+  ['cotes', 'Cotes', '#/cotes', '<path d="M4 19V5M4 19h16M8 15l4-5 3 3 4-6"/>'],
   ['explorer', 'Explorer', '#/explorer', '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5-2z"/>'],
 ]);
 
@@ -29,6 +31,7 @@ const TITLES = {
   home: 'Truevalue — Accueil',
   espace: 'Profil — Observatoire',
   alertes: 'Alertes — Observatoire',
+  cotes: 'Cotes — Observatoire',
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
   configuration: 'Configuration — Observatoire',
@@ -86,7 +89,7 @@ function parseRoute() {
   // suivis, reglages) restent acceptées comme alias des trois ecrans.
   const aliases = {
     '': 'home', configuration: 'configuration', marge: 'marge', marche: 'marche', ligue: 'ligue',
-    match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
+    cotes: 'cotes', match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
     admin: 'admin',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
@@ -123,10 +126,15 @@ function parseRoute() {
     expSort: pick(query.sort, ['ic', 't', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
-    tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
+    tab: pick(query.tab, ['apercu', 'marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
     q: query.q != null ? String(query.q).slice(0, 100) : null,
   };
 }
+
+// Seuils et tris de départ par groupe de l'Explorer (parité avec views.js).
+// Un seuil explicite dans l'URL (`?min=`) reste toujours prioritaire.
+const EXPLORER_DEFAULT_MIN = { mk: '20', lg: '10', zone: '20', cfg: '100', 'cfg-lg': '5', 'mk-lg': '10' };
+const EXPLORER_SORT_WITH_MIN = { 'cfg-lg': 'n', 'mk-lg': 'n' };
 
 function applyRouteState() {
   const r = state.route || {};
@@ -144,9 +152,14 @@ function applyRouteState() {
   // respecté tel quel.
   const fineDefault = { 'cfg-lg': '5', 'mk-lg': '10' }[state.expGroup];
   const primaryGroup = ['cfg', 'mk', 'lg', 'zone'].includes(state.expGroup);
+  const groupDefault = EXPLORER_DEFAULT_MIN[state.expGroup];
   if (fineDefault) {
     if (!r.expMin) state.expMin = fineDefault;
     if (!r.expSort) state.expSort = 'n';
+  } else if (groupDefault && r.expGroup && !r.expMin) {
+    // Groupe choisi explicitement sans seuil : appliquer son seuil de départ.
+    state.expMin = groupDefault;
+    if (!r.expSort) state.expSort = 'ic';
   } else if (!primaryGroup && !r.expMin && state.expMin === '100') {
     // Croisements : les seuils restent plus bas pour laisser des lignes.
     state.expMin = '20';
@@ -154,7 +167,7 @@ function applyRouteState() {
     // « ≥5 » n'est proposé que pour les croisements fins : ne pas laisser
     // ce palier fuiter vers les autres groupes, qui afficheraient alors
     // un seuil sans option sélectionnée.
-    state.expMin = '20';
+    state.expMin = EXPLORER_DEFAULT_MIN[state.expGroup] || '20';
   }
   if (r.tab) state.detailTab = r.tab;
   if (r.q != null) {
@@ -467,6 +480,7 @@ function renderPage(preserveScroll = false) {
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
     const data = state.data;
+    if (name === 'cotes') ensureOdds();
     // Marges hors démarrage : uniquement les écrans qui les lisent.
     if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
     if (name === 'marge') ensureMarges();
@@ -488,6 +502,7 @@ function renderPage(preserveScroll = false) {
       case 'zone': html = renderZoneDetail(data, param); break;
       case 'match': html = param ? renderMatchDetail(data, param) : notFoundHtml('Ce match'); break;
       case 'explorer': html = renderExplorer(data); break;
+      case 'cotes': html = renderOdds(data); break;
       case 'espace': html = renderEspace(data); break;
       case 'alertes': html = renderAlerts(data); break;
       case 'introuvable': html = notFoundHtml('Cette page'); break;
@@ -557,7 +572,7 @@ function renderPage(preserveScroll = false) {
   }
   if (routeKey !== lastRouteKey) {
     lastRouteKey = routeKey;
-    state.detailTab = state.route.tab || 'marches';
+          state.detailTab = state.route.tab || (['marche', 'ligue', 'zone'].includes(name) ? 'apercu' : 'marches');
     state.detailWhen = 'past';
     state.detailLeague = 'all';
     state.matchMore = false;
@@ -629,6 +644,9 @@ async function loadProInfo() {
       if (prev !== undefined) {
         state.data = null;
         state.loadedAt = null;
+        state.odds = null;
+        state.oddsLoadedAt = null;
+        state.oddsError = false;
         ensureData(true);
       } else if (!state.proInfo.isPro || state.data) renderPage(true);
     }
@@ -645,6 +663,7 @@ async function ensureData(force = false) {
   setRefreshBusy(true);
   if (force) state.error = null;
   if (force) state.margesError = false;
+  if (force) { state.odds = null; state.oddsLoadedAt = null; state.oddsError = false; }
   try {
     state.data = await loadObservatoire(force);
     // loadedAt est posé par loadObservatoire uniquement lors d'un
@@ -659,6 +678,23 @@ async function ensureData(force = false) {
     renderPage(true);
   }
   return !state.error;
+}
+
+// Cotes et calibration : même chargement à la demande que les marges.
+// Une lecture périmée (TTL écoulé) est relue au retour sur l'écran ; un
+// échec n'est pas retenté en boucle (bouton « Réessayer »).
+async function ensureOdds() {
+  const stale = !state.odds || !state.oddsLoadedAt || Date.now() - state.oddsLoadedAt >= DATA_TTL_MS;
+  if (!stale || state.oddsLoading || state.oddsError) return;
+  state.oddsLoading = true;
+  try {
+    await loadOdds();
+  } catch {
+    state.oddsError = true;
+  } finally {
+    state.oddsLoading = false;
+  }
+  if (state.route.name === 'cotes') renderPage(true);
 }
 
 // Les marges (groupes de blocs) ne font pas partie du démarrage : elles
@@ -917,6 +953,12 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (action === 'lang') { setLang(value); return renderPage(true); }
+  if (action === 'odds-retry') {
+    state.oddsError = false;
+    state.oddsLoadedAt = null;
+    ensureOdds();
+    return;
+  }
   if (action === 'close-dialog') return closeDialog();
   if (action === 'glossary') {
     openDialog(glossaryHtml(), 'Comprendre les chiffres');
@@ -933,14 +975,14 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'exp-toggle') { state.expOpen = state.expOpen === false; saveExplorerPrefs(); return renderPage(true); }
   if (action === 'exp-reset') {
-    state.expGroup = 'cfg';
-    state.expMin = '100';
+    state.expGroup = 'mk';
+    state.expMin = EXPLORER_DEFAULT_MIN.mk;
     state.expSort = 'ic';
     state.expQuery = '';
     state.expUpcoming = false;
     state.expMore = false;
     state.expOpen = true;
-    syncHashQuery({ group: 'cfg', sort: 'ic', min: '100', q: null });
+    syncHashQuery({ group: state.expGroup, sort: state.expSort, min: state.expMin, q: null });
     saveExplorerPrefs();
     return renderPage(true);
   }
@@ -1124,11 +1166,12 @@ document.addEventListener('click', async (e) => {
     // Croisements fins : Config. × Ligue ≥5, Marché × Ligue ≥10, tri
     // volume par défaut (voir applyRouteState). Les autres groupes
     // gardent leurs réglages, sauf le palier ≥5 réservé à ces deux-ci.
-    const fineMin = { 'cfg-lg': '5', 'mk-lg': '10' }[value];
-    const primary = ['cfg', 'mk', 'lg', 'zone'].includes(value);
-    if (fineMin) { state.expMin = fineMin; state.expSort = 'n'; patch.min = fineMin; patch.sort = 'n'; }
-    else {
-      const defMin = primary ? '100' : '20';
+    const fineMin = EXPLORER_SORT_WITH_MIN[value] ? EXPLORER_DEFAULT_MIN[value] : null;
+    if (fineMin) {
+      state.expMin = fineMin; state.expSort = EXPLORER_SORT_WITH_MIN[value];
+      patch.min = fineMin; patch.sort = state.expSort;
+    } else {
+      const defMin = EXPLORER_DEFAULT_MIN[value] || '20';
       state.expMin = defMin; state.expSort = 'ic';
       patch.min = defMin; patch.sort = 'ic';
     }

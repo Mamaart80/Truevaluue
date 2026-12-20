@@ -44,9 +44,9 @@ export const state = {
   cfgSort: 't',
   cfgQuery: '',
   cfgSample: 'all',
-  expGroup: 'cfg', // cfg | mk | lg | mk-lg | cfg-mk | cfg-lg
+  expGroup: 'mk', // mk | lg | zone | cfg | mk-lg | cfg-mk | cfg-lg
   expSort: 'ic',
-  expMin: '100',
+  expMin: '20',
   expQuery: '',
   homeMore: false,
   expMore: false,
@@ -63,6 +63,11 @@ export const state = {
   // Marges (groupes de blocs) chargées à la demande, hors démarrage.
   margesLoading: false,
   margesError: false,
+  // Cotes et calibration : chargées uniquement à l'ouverture de #/cotes.
+  odds: null,
+  oddsLoading: false,
+  oddsError: false,
+  oddsLoadedAt: null,
   followPages: {},
   matchMissing: {},
   matchFailed: {},

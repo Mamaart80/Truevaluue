@@ -479,6 +479,15 @@ export function loadMarges() {
   return state._margesLoading;
 }
 
+// Cotes et calibration : chargées à la demande par l'écran Cotes.
+export async function loadOdds() {
+  const payload = await api.odds();
+  if (!payload || payload.ok === false) throw new Error(payload?.error || 'Cotes indisponibles.');
+  state.odds = payload;
+  state.oddsLoadedAt = Date.now();
+  return payload;
+}
+
 // Fraîcheur des données d'écran : au-delà de ce délai, un chargement
 // non forcé (navigation, retour au premier plan, intervalle) refetch
 // réellement au lieu de resservir le premier instantané de session.

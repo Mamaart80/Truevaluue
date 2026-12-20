@@ -140,6 +140,12 @@ test('worker : visiteur non-Pro = données retardées sur toutes les lectures, P
   assert.equal(movements.status, 200);
   assert.equal(movements.json.retard?.actif, true);
 
+  const odds = await call(app, '/api/observatoire/odds');
+  assert.equal(odds.status, 200);
+  assert.equal(odds.json.retard?.actif, true);
+  assert.equal(odds.json.n_observations, 1, 'cotes publiques : seule l’observation >48 h est comptée');
+  assert.ok(odds.json.cotes && odds.json.calibration);
+
   const compare = await call(app, '/api/observatoire/compare?codes=1%20%7C%20Oui%20%7C%201%20%7C%20G2');
   assert.equal(compare.status, 200);
   assert.equal(compare.json.retard?.actif, true);
@@ -160,6 +166,11 @@ test('worker : visiteur non-Pro = données retardées sur toutes les lectures, P
   const proMatches = await call(app, '/api/observatoire/matches?limit=50', proToken);
   assert.equal(proMatches.json.retard, undefined);
   assert.equal(proMatches.json.total, 3, 'Pro voit aussi les matchs récents et à venir');
+
+  const proOdds = await call(app, '/api/observatoire/odds', proToken);
+  assert.equal(proOdds.status, 200);
+  assert.equal(proOdds.json.retard, undefined);
+  assert.equal(proOdds.json.n_observations, 3, 'Pro voit toutes les observations dans les cotes');
 });
 
 test('worker : alertes Telegram réservées aux abonnés Pro', async () => {
