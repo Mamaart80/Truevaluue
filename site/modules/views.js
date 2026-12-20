@@ -136,7 +136,7 @@ function roiHtml(roi, staked = null) {
 function bestRoiHtml(best) {
   if (!best || best.roiPct == null) return roiHtml(null);
   if (best.pooled) return roiHtml(best.roiPct, best.staked);
-  const denom = best.staked != null ? ` <span class="muted">(${plur(best.staked, 'pari coté', 'paris cotés')} parmi 6 marchés testés)</span>` : '';
+  const denom = best.staked != null ? ` <span class="muted">(${plur(best.staked, 'pari coté', 'paris cotés')} parmi 7 marchés testés)</span>` : '';
   const thin = thinRoi(best.staked);
   const head = thin ? `<span class="muted">Meilleur marché :</span>` : `<span class="muted">Meilleur marché :</span>`;
   return `<span class="${thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'}">${head} ${esc(best.label)} ${fmtRoi(best.roiPct)}${denom}${thin ? ' <span class="muted">— non concluant</span>' : ''}</span>`;
@@ -148,7 +148,7 @@ function bestTile(best) {
     const thin = thinRoi(best.staked);
     return ['ROI du périmètre', `${fmtRoi(best.roiPct)}${thin ? `<small class="kpi-sub">${ROI_THIN_NOTE}</small>` : ''}`, thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'];
   }
-  const denom = best.staked != null ? ` (${plur(best.staked, 'pari coté', 'paris cotés')} parmi 6 marchés testés)` : '';
+  const denom = best.staked != null ? ` (${plur(best.staked, 'pari coté', 'paris cotés')} parmi 7 marchés testés)` : '';
   const thin = thinRoi(best.staked);
   return [`Meilleur marché : ${best.label}${denom}`, `${fmtRoi(best.roiPct)}${thin ? `<small class="kpi-sub">${ROI_THIN_NOTE}</small>` : ''}`, thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'];
 }
@@ -676,7 +676,7 @@ export function renderHome(data) {
   const configsCount = (data.configurations || []).filter((c) => c.taux != null).length;
   const kpiStripHtml = `<div class="kpi-strip">
     <section><span class="kpi-label">Cotes suivies</span><span class="kpi-value">${fmtInt(ov.observations)}</span><span class="muted">matchs avec cotes</span></section>
-    <section><span class="kpi-label">Marchés</span><span class="kpi-value">${fmtInt(marketsCount)}</span><span class="muted">sur 6 marchés observés</span></section>
+    <section><span class="kpi-label">Marchés</span><span class="kpi-value">${fmtInt(marketsCount)}</span><span class="muted">sur 7 marchés observés</span></section>
     <section><span class="kpi-label">Ligues</span><span class="kpi-value">${fmtInt(leaguesCount)}</span><span class="muted">avec matchs joués</span></section>
     <section><span class="kpi-label">Configurations</span><span class="kpi-value">${fmtInt(configsCount)}</span><span class="muted">${fmtInt(solidConfigs)} avec ≥100 joués</span></section>
   </div>`;
@@ -800,12 +800,12 @@ export function renderConfigurationDetail(data, code) {
       ['Confirmations du favori', fmtInt(c.favori_confirmations ?? c.ownStatsHits ?? '—')],
       ['Résultats vérifiés', fmtInt(c.resultats_verifies ?? '—')],
     ])}
-    <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
+    <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 7 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
     ${intensitesHtml(c)}
   </details>
   ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration')}
   ${body}
-  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 6 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
+  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 7 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -862,12 +862,12 @@ export function renderMarginalDetail(data, code) {
       ['Confirmations du favori', fmtInt(c.favori_confirmations ?? c.ownStatsHits ?? '—')],
       ['Résultats vérifiés', fmtInt(c.resultats_verifies ?? '—')],
     ])}
-    <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 6 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
+    <p class="note">Couverture (probabilités présentes) : ${c.six_marches ?? 0}/${c.n} matchs avec les 7 marchés · ${Object.entries(c.couverture_marches || {}).map(([k, v]) => `${marketLabel(k)} : ${v}`).join(' · ') || '—'}</p>
     ${intensitesHtml(c)}
   </details>
   ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration marginale')}
   ${body}
-  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 6 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
+  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 7 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -1145,7 +1145,7 @@ export function renderMarketDetail(data, key) {
   const pool = ranked.filter((x) => x.n >= 20);
   const shownRanked = pool.length ? pool : ranked;
   const maxMarketN = Math.max(0, ...(data.markets || []).map((x) => x.n || 0));
-  const htNote = key === 'half-time' && m.n < maxMarketN
+  const htNote = (key === 'half-time' || key === 'half-full-time') && m.n < maxMarketN
     ? `<p class="note">Scores de mi-temps manquants pour ${plur(maxMarketN - m.n, 'match', 'matchs')} : ce marché est évalué sur ${plur(m.n, 'match', 'matchs')} seulement.</p>`
     : '';
   const configsBody = `${!pool.length && ranked.length ? '<p class="note">Aucune configuration n’atteint 20 matchs évaluables sur ce marché : classement indicatif, à lire avec prudence.</p>' : ''}
@@ -1654,13 +1654,13 @@ export function renderExplorer(data) {
   <div id="exp-list">${explorerListHtml(data)}</div>
   ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule dès qu’il est calculable (au moins un pari coté) ; « ROI non calculable » seulement quand aucun pari n’est coté. Sous 50 paris cotés, le ROI reste indicatif et grisé.</p>' : ''}
   <p class="note">Touchez un groupe pour ouvrir sa fiche ; les lignes croisées proposent aussi la fiche de l’autre dimension.</p>
-  <p class="note">Taux de confirmation (1X2) : part des matchs où le favori Résultat (1X2) s’est imposé. IC95 : intervalle de confiance à 95 % ; la borne basse sert au tri « Fiabilité ». ROI affiché : meilleur des 6 marchés testés sur le périmètre (configuration, ligue ou zone) ; à défaut, ROI poolé de ce même périmètre. Sous 50 paris cotés, le ROI est indicatif et non concluant.</p>
+  <p class="note">Taux de confirmation (1X2) : part des matchs où le favori Résultat (1X2) s’est imposé. IC95 : intervalle de confiance à 95 % ; la borne basse sert au tri « Fiabilité ». ROI affiché : meilleur des 7 marchés testés sur le périmètre (configuration, ligue ou zone) ; à défaut, ROI poolé de ce même périmètre. Sous 50 paris cotés, le ROI est indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
 /* ---------- Cotes et calibration ---------- */
 
-const ODDS_MARKET_ORDER = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+const ODDS_MARKET_ORDER = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
 const fmtPct1 = (v) => (isNumSafe(v) ? `${fmt1(v)} %` : '—');
 const ppText = (v) => (isNumSafe(v) ? `${fmt1(v)} pt${Math.abs(+v) >= 2 ? 's' : ''}` : '—');
 
@@ -1738,7 +1738,7 @@ export function renderOdds(data) {
     : '<p class="empty">Aucune ligue n’atteint 20 matchs évaluables pour le moment.</p>';
   const m1 = byMarket['1x2'];
   const kpiStripHtml = `<div class="kpi-strip">
-    <section><span class="kpi-label">Marchés observés</span><span class="kpi-value">${fmtInt(marketKeys.length)}</span><span class="muted">sur 6</span></section>
+    <section><span class="kpi-label">Marchés observés</span><span class="kpi-value">${fmtInt(marketKeys.length)}</span><span class="muted">sur 7</span></section>
     <section><span class="kpi-label">Ligues ≥20 matchs</span><span class="kpi-value">${fmtInt(leagueRows.length)}</span><span class="muted">en 1X2</span></section>
     <section><span class="kpi-label">Mouvement moyen 1X2</span><span class="kpi-value">${ppText(m1?.mouvement_abs_moyen_pp)}</span><span class="muted">ouverture → dernier relevé</span></section>
     <section><span class="kpi-label">Marge moyenne 1X2</span><span class="kpi-value">${fmtPct1(m1?.marge_moyenne_pct)}</span><span class="muted">ce que garde le bookmaker</span></section>
@@ -1774,17 +1774,17 @@ export function renderOdds(data) {
 export function glossaryHtml() {
   const rows = [
     ['Configuration', 'Groupe de matchs partageant la même signature. C’est l’unité d’analyse de l’Observatoire.'],
-    ['Marché', 'L’un des six marchés observés : Résultat (1X2), BTTS, Mi-temps, et Plus/Moins de 1,5 / 2,5 / 3,5 buts.'],
+    ['Marché', 'L’un des sept marchés observés : Résultat (1X2), BTTS, Mi-temps, Plus/Moins de 1,5 / 2,5 / 3,5 buts, et Mi-temps / fin.'],
     ['Favori', 'Issue la plus probable d’un marché, d’après la probabilité consensuelle. Pour le Résultat (1X2), c’est ce favori qui est comparé au score final.'],
     ['Taux de confirmation', 'Part des matchs joués où le favori du marché Résultat (1X2) correspond au score final. Calculé uniquement sur les matchs évaluables (favori présent).'],
     ['IC95 / Fiabilité', 'Intervalle de confiance à 95 % du taux (méthode de Wilson). La borne basse sert au tri « Fiabilité » : un taux élevé sur peu de matchs a une borne basse faible et ne passe plus devant un taux solide sur beaucoup de matchs.'],
     ['Précision (Brier)', 'Qualité des probabilités annoncées : plus le nombre est bas, plus les probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.'],
     ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché dès qu’il est calculable, mais neutralisé et marqué non concluant sous 50 paris cotés. Ce n’est pas un gain garanti.'],
-    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi les 6 marchés testés. C’est un choix du meilleur résultat après coup : il reste indicatif et n’est pas mis en avant sous 50 paris cotés.'],
+    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi les 7 marchés testés. C’est un choix du meilleur résultat après coup : il reste indicatif et n’est pas mis en avant sous 50 paris cotés.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non), Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur ce match.'],
     ['Marge', 'Regroupement défini par 1 à 3 blocs connus de la signature, les autres restant libres (« * » : tous les matchs, quel que soit ce bloc). Plus large qu’une configuration, moins précis.'],
     ['Profil de buts (G1–G4)', 'Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts. G1 = moins de partout, G4 = plus de partout.'],
-    ['Couverture', 'Part des matchs d’une configuration pour lesquels les six marchés sont observés ; se lit aussi marché par marché.'],
+    ['Couverture', 'Part des matchs d’une configuration pour lesquels les sept marchés sont observés ; se lit aussi marché par marché.'],
     ['Relevé (snapshot)', 'État des cotes d’un match à un passage de collecte. L’historique des relevés permet de suivre l’évolution des probabilités entre l’ouverture et la clôture (onglet Mouvements).'],
     ['Convergences', 'Sur un match, nombre de marchés où tous les bookmakers désignent le même favori (lecture des marchés, fiche match).'],
     ['Cote d’ouverture', 'Première cote relevée pour un match. La « clôture » affichée est le dernier relevé collecté, pas une clôture réelle.'],

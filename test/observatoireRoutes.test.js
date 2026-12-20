@@ -1112,16 +1112,17 @@ test('Observatoire : les observations en conflit de score sont exclues des métr
   });
 });
 
-test('Observatoire : configurations expose la couverture des six marchés', async () => {
+test('Observatoire : configurations expose la couverture des sept marchés', async () => {
   await withApp(async (base) => {
     const r = await get(base, '/api/lab/v2/configurations?minN=1');
     assert.equal(r.status, 200);
     const cfg = r.body.configurations.find((c) => c.code === '1 | Oui | ? | G2');
     assert.ok(cfg, 'code présent');
-    assert.equal(cfg.six_marches, 1, 'une seule des deux observations a les six marchés');
+    assert.equal(cfg.six_marches, 1, 'une seule des deux observations a les sept marchés');
     assert.equal(cfg.couverture_marches['1x2'], 2);
     assert.equal(cfg.couverture_marches['half-time'], 1);
     assert.equal(cfg.couverture_marches['over-under-1-5'], 1);
+    assert.equal(cfg.couverture_marches['half-full-time'], 1);
   }, (sources) => {
     const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
     const full = observation(7, {
@@ -1132,6 +1133,8 @@ test('Observatoire : configurations expose la couverture des six marchés', asyn
         'over-under-1-5': [side('Over', 75, 1.3), side('Under', 25, 3.4)],
         'over-under-2-5': [side('Under', 55, 1.9), side('Over', 45, 1.95)],
         'over-under-3-5': [side('Under', 80, 1.25), side('Over', 20, 4.2)],
+        'half-full-time': ['1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2']
+          .map((label, i) => side(label, i === 0 ? 55 : 5.5, 1.7)),
       },
     });
     sources.labStore.observations = [observation(0), full];

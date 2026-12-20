@@ -142,7 +142,8 @@ reste gitignoré. Aucune clé n'est nécessaire sur Render.
 
 Les cinq paramètres du GraphQL sont obligatoires. `geoIpCode=FR` renvoie les
 huit opérateurs ANJ (Betclic.fr, Winamax, Unibet.fr, Pmu, Betsson.fr,
-Bet365.fr, bwin.fr, NetBet.fr). Un `_hash` retiré renvoie `404 Query not
+Bet365.fr, bwin.fr, NetBet.fr) ; un autre pays (`FLASHSCORE_GEO`) renvoie ses
+propres bookmakers, tous agrégés sans filtre. Un `_hash` retiré renvoie `404 Query not
 stored` : c'est le point de fragilité principal. Le client redécouvre
 automatiquement hash, `x-fsign` et URL des cotes depuis les bundles publics
 du site en cas de 404/401/échec réseau (un passage, cooldown 10 min,
@@ -159,8 +160,9 @@ feed ne figure pas dans les bundles et reste une valeur de configuration.
 | `over-under-1-5` | `OVER_UNDER` / `FULL_TIME`, ligne 1,5 |
 | `over-under-2-5` | `OVER_UNDER` / `FULL_TIME`, ligne 2,5 |
 | `over-under-3-5` | `OVER_UNDER` / `FULL_TIME`, ligne 3,5 |
+| `half-full-time` | `HALF_FULL_TIME` / `FULL_TIME`, 9 issues (issue MT / issue FT) |
 
-Un match n'est retenu que si **au moins trois des six marchés ci-dessus** sont
+Un match n'est retenu que si **au moins trois des sept marchés ci-dessus** sont
 présents après agrégation : les signatures partielles (blocs manquants notés
 `?`) sont stockées et visibles dès qu'un match est enregistré dans la
 configuration ; le catalogue complet des 72 signatures reste généré dans le
@@ -169,9 +171,10 @@ code, mais seules les catégories avec au moins un match sont affichées
 comptés dans `ignores` dans le rapport de collecte.
 
 Flashscore publie aussi double chance, draw no bet, handicaps asiatique et
-européen, score exact, pair/impair et mi-temps/fin de match. Ces marchés ne sont
-pas encore stockés : le moteur de signature n'en consomme aucun, les ajouter
-serait une extension du contrat, pas un simple changement de source.
+européen, score exact et pair/impair. Ces marchés ne sont pas encore stockés :
+le moteur de signature n'en consomme aucun, les ajouter serait une extension
+du contrat, pas un simple changement de source. `half-full-time` est entré
+comme 7e marché le 20/12/2026, sans changer le seuil de 3 marchés requis.
 
 ### De plusieurs bookmakers à une cote par issue
 
@@ -309,8 +312,8 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
   `staked`), sans limite d'échantillon depuis le 2026-12-13 — la taille
   de l'échantillon reste lisible via le nombre de matchs joués. Sous 50
   paris cotés, il est neutralisé et marqué « non concluant » ; « Meilleur
-  marché » reste le meilleur des 6 marchés testés, jamais un résultat
-  concluant à lui seul. Un match couvre jusqu'à six marchés, donc `staked`
+  marché » reste le meilleur des 7 marchés testés, jamais un résultat
+  concluant à lui seul. Un match couvre jusqu'à sept marchés, donc `staked`
   compte des paris, pas des matchs.
 -   Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
   « Moins de 2,5 buts »), y compris dans les meilleurs marchés par ligue et
@@ -326,7 +329,7 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
   mémoire et persistée à la fin. Un redémarrage du process pendant ce temps perd
   le travail en cours ; la date n'est pas marquée collectée et sera reprise.
 - Volume constaté le 29/11/2026 : 950 matchs, lot de 20 en ~40 s et 27 appels,
-  6 matchs retenus (les 6 marchés couvrent ~30 % du feed). En JSON compact,
+  6 matchs retenus (les 7 marchés couvrent ~30 % du feed). En JSON compact,
   comptez ~4 Ko par observation, soit ~130 Ko pour une trentaine de matchs
   retenus par jour : la valeur Cloudflare KV de 25 Mio laisse plusieurs mois,
   mais il faudra une vraie base (ou une purge) avant saturation.
@@ -339,5 +342,5 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
 
 `npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence
 des profils, Wilson/FDR/shrinkage, métriques, ROI), le client Flashscore
-(parseur de feed, score mi-temps, complétude des six marchés, agrégation,
+(parseur de feed, score mi-temps, complétude des sept marchés, agrégation,
 collecte sans plafond, 429/403, cote rejetée), les routes et la protection admin.

@@ -1281,7 +1281,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   /* ---- OBSERVATOIRE DES MARCHÉS (ex-Lab v2, source Flashscore unique) ---- */
-  const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+  const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
   const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
   // Zone géographique d'une ligue : préfixe avant « : » (« ENGLAND: … »),
   // sinon le nom complet (ligue sans préfixe = sa propre zone).
@@ -1302,6 +1302,14 @@ export function createApp(sourcesOrCfg = null) {
       const a = result.awayHt;
       if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
       return h > a ? '1' : h < a ? '2' : 'X';
+    }
+    if (market === 'half-full-time') {
+      const h = result.homeHt;
+      const a = result.awayHt;
+      if (!Number.isFinite(h) || !Number.isFinite(a)) return null;
+      const ht = h > a ? '1' : h < a ? '2' : 'X';
+      const ft = hs > as ? '1' : hs < as ? '2' : 'X';
+      return `${ht}/${ft}`;
     }
     const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
     if (line === undefined) return null;

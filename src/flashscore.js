@@ -5,7 +5,7 @@
 // lente. Les appels sont séquentiels, espacés d'un délai irrégulier autour de
 // `delayMs`, avec retry sur 429/5xx et un disjoncteur de 30 min sur 403 pour ne
 // jamais insister sur une IP déjà refusée. Tous les matchs du feed sont tentés,
-// par lots, et seuls ceux qui couvrent au moins trois des six marchés Lab
+// par lots, et seuls ceux qui couvrent au moins trois des sept marchés Lab
 // sont conservés (les signatures partielles portent alors des « ? »).
 
 const DEFAULT_FEED_HOST = 'https://local-global.flashscore.ninja/2/x/feed';
@@ -27,7 +27,13 @@ export const LAB_REQUIRED_MARKETS = Object.freeze([
   'over-under-1-5',
   'over-under-2-5',
   'over-under-3-5',
+  'half-full-time',
 ]);
+
+const HALF_FULL_LABELS = Object.freeze([
+  '1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2',
+]);
+const HALF_FULL_SET = new Set(HALF_FULL_LABELS);
 
 const MAX_WARNINGS = 50;
 
@@ -316,6 +322,22 @@ export function normalizeOddsPayload(payload = {}) {
     return { Oui: sideOf(yes), Non: sideOf(no) };
   };
 
+  // Mi-temps / fin de match : les 9 combinaisons (issue MT / issue FT) sont
+  // exigées pour qu'un bookmaker compte ; un book incomplet est écarté.
+  const halfFull = (entry) => {
+    const items = (entry.odds || []).filter((item) => item?.active !== false);
+    const out = {};
+    for (const item of items) {
+      const label = String(item?.winner || '').toUpperCase();
+      if (!HALF_FULL_SET.has(label) || out[label] !== undefined) continue;
+      const side = sideOf(item);
+      if (decimal(side.value) === null) continue;
+      out[label] = side;
+    }
+    if (!HALF_FULL_LABELS.every((label) => out[label] !== undefined)) return null;
+    return out;
+  };
+
   const totals = (line) => (entry) => {
     const items = (entry.odds || []).filter(
       (item) =>
@@ -335,6 +357,7 @@ export function normalizeOddsPayload(payload = {}) {
   put('1x2', aggregateSides(collect('HOME_DRAW_AWAY', 'FULL_TIME', hda), ['1', 'X', '2']));
   put('half-time', aggregateSides(collect('HOME_DRAW_AWAY', 'FIRST_HALF', hda), ['1', 'X', '2']));
   put('btts', aggregateSides(collect('BOTH_TEAMS_TO_SCORE', 'FULL_TIME', btts), ['Oui', 'Non']));
+  put('half-full-time', aggregateSides(collect('HALF_FULL_TIME', 'FULL_TIME', halfFull), HALF_FULL_LABELS));
   for (const line of [1.5, 2.5, 3.5]) {
     const key = `over-under-${String(line).replace('.', '-')}`;
     put(key, aggregateSides(collect('OVER_UNDER', 'FULL_TIME', totals(line)), ['Over', 'Under']));
@@ -351,7 +374,7 @@ export function countLabMarkets(markets = {}) {
   return LAB_REQUIRED_MARKETS.filter((key) => Array.isArray(markets[key]) && markets[key].length > 0).length;
 }
 
-/** Seuil d'acceptation d'un match dans l'Observatoire : au moins 3 des 6 marchés. */
+/** Seuil d'acceptation d'un match dans l'Observatoire : au moins 3 des 7 marchés. */
 export const LAB_MIN_MARKETS = 3;
 
 export function hasLabMarkets(markets = {}) {
@@ -689,7 +712,7 @@ export function createFlashscoreClient({
 
     // Aucun filtre de compétition ni plafond : tous les matchs à venir ou
     // terminés sont tentés, puis seuls ceux qui couvrent au moins trois
-    // des six marchés Lab sont conservés. Tri par coup d'envoi pour un
+    // des sept marchés Lab sont conservés. Tri par coup d'envoi pour un
     // curseur stable entre deux passages.
     const sorted = matches
       .filter((match) => match.status === '1' || match.status === '3')

@@ -166,6 +166,15 @@ export function outcomeForMarket(market, score, ht) {
     const [hh, ha] = htParts;
     return normDraw(hh > ha ? '1' : ha > hh ? '2' : 'N');
   }
+  if (market === 'half-full-time') {
+    if (!ht) return null;
+    const htParts = String(ht).split(/[-–]/).map((v) => Number(v));
+    if (htParts.length !== 2 || !htParts.every(Number.isFinite)) return null;
+    const [hh, ha] = htParts;
+    const htOut = hh > ha ? '1' : ha > hh ? '2' : 'X';
+    const ftOut = h > a ? '1' : a > h ? '2' : 'X';
+    return `${htOut}/${ftOut}`;
+  }
   if (market === '1x2') return normDraw(h > a ? '1' : a > h ? '2' : 'N');
   if (market === 'btts') return h > 0 && a > 0 ? 'Oui' : 'Non';
   const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
@@ -192,6 +201,7 @@ export const MARKET_LABELS = Object.freeze({
   'over-under-1-5': 'Buts 1,5',
   'over-under-2-5': 'Buts 2,5',
   'over-under-3-5': 'Buts 3,5',
+  'half-full-time': 'Mi-temps / fin',
 });
 export const marketLabel = (key) => MARKET_LABELS[String(key || '').toLowerCase()] || txt(key) || 'Marché';
 
@@ -680,6 +690,7 @@ const LABEL_TO_MARKET_KEY = Object.freeze({
   'Buts 1,5': 'over-under-1-5',
   'Buts 2,5': 'over-under-2-5',
   'Buts 3,5': 'over-under-3-5',
+  'Mi-temps / fin': 'half-full-time',
 });
 
 function migrateFollows(data) {

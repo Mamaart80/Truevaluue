@@ -360,12 +360,14 @@ const INTENSITY_LEVEL = { equilibre: 0, faible: 1, moderee: 2, forte: 3, extreme
 const MARKET_LABELS = Object.freeze({
   '1x2': 'Résultat', btts: 'BTTS', 'half-time': 'Mi-temps',
   'over-under-1-5': 'Buts 1,5', 'over-under-2-5': 'Buts 2,5', 'over-under-3-5': 'Buts 3,5',
+  'half-full-time': 'Mi-temps / fin',
 });
 const LOCALES = Object.freeze({ fr: 'fr-FR', en: 'en-GB', es: 'es-ES', ru: 'ru-RU' });
 
-const ALERT_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+const ALERT_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
 const ALERT_MARKET_SHORT = Object.freeze({
   '1x2': '1X2', btts: 'BTTS', 'half-time': 'MT', 'over-under-1-5': '+1,5', 'over-under-2-5': '+2,5', 'over-under-3-5': '+3,5',
+  'half-full-time': 'MT/FT',
 });
 
 const alertScore = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
@@ -380,6 +382,13 @@ function alertOutcomeLabel(marketKey, obs) {
     const hh = alertScore(r.homeHt); const ah = alertScore(r.awayHt);
     if (hh === null || ah === null) return null;
     return hh > ah ? '1' : hh < ah ? '2' : 'X';
+  }
+  if (marketKey === 'half-full-time') {
+    const hh = alertScore(r.homeHt); const ah = alertScore(r.awayHt);
+    if (hh === null || ah === null) return null;
+    const ht = hh > ah ? '1' : hh < ah ? '2' : 'X';
+    const ft = hs > as ? '1' : hs < as ? '2' : 'X';
+    return `${ht}/${ft}`;
   }
   const threshold = marketKey === 'over-under-1-5' ? 1.5 : marketKey === 'over-under-2-5' ? 2.5 : 3.5;
   return hs + as > threshold ? 'Over' : 'Under';
@@ -948,7 +957,7 @@ export class TelegramAlerts {
     }
     // Statistiques jointes : agrégats historiques (instantané fourni
     // par l'appelant, jamais inventés) + lecture du match lui-même
-    // (favoris des six marchés, concordance, intensité).
+    // (favoris des sept marchés, concordance, intensité).
     const fmtNum = (v, dec) => {
       try { return new Intl.NumberFormat(LOCALES[lang], { minimumFractionDigits: dec, maximumFractionDigits: dec }).format(v); }
       catch { return String(v); }

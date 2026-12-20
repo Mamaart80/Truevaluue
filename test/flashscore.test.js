@@ -42,6 +42,16 @@ function item(value, extra = {}) {
   };
 }
 
+const HALF_FULL = ['1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2'];
+function halfFullEntry(bookmakerId, values) {
+  return {
+    bookmakerId,
+    bettingType: 'HALF_FULL_TIME',
+    bettingScope: 'FULL_TIME',
+    odds: HALF_FULL.map((winner, i) => item(values[i], { winner })),
+  };
+}
+
 function payload() {
   const hda = (bookmakerId, scope, home, draw, away) => ({
     bookmakerId,
@@ -83,6 +93,8 @@ function payload() {
               item(2.0, { selection: 'UNDER', handicap: { value: String(line) } }),
             ]),
           },
+          halfFullEntry(141, [5, 7, 30, 14, 6, 13, 25, 6, 60]),
+          halfFullEntry(264, [6, 8, 28, 15, 5.5, 12, 24, 6.5, 55]),
         ],
       },
     },
@@ -148,26 +160,29 @@ test('Flashscore : un match est accepté dès trois marchés Lab (signature part
 
   const five = normalizeOddsPayload(payload()).markets;
   delete five['over-under-3-5'];
-  assert.equal(hasLabMarkets(five), true, '5 marchés : accepté (avant : rejeté)');
+  delete five['half-full-time'];
+  assert.equal(hasLabMarkets(five), true, '5 marchés sur 7 : accepté (avant : rejeté)');
 
   const three = normalizeOddsPayload(payload()).markets;
   delete three['over-under-3-5'];
   delete three['over-under-1-5'];
   delete three['half-time'];
-  assert.equal(hasLabMarkets(three), true, 'exactement 3 marchés : accepté');
+  delete three['half-full-time'];
+  assert.equal(hasLabMarkets(three), true, 'exactement 3 marchés sur 7 : accepté');
 
   const two = normalizeOddsPayload(payload()).markets;
   delete two['over-under-3-5'];
   delete two['over-under-1-5'];
   delete two['half-time'];
   delete two['btts'];
-  assert.equal(hasLabMarkets(two), false, '2 marchés : sous le seuil, écarté');
+  delete two['half-full-time'];
+  assert.equal(hasLabMarkets(two), false, '2 marchés sur 7 : sous le seuil, écarté');
   assert.equal(hasLabMarkets({}), false);
 });
 
 test('Flashscore : agrégation des bookmakers en une cote par issue', () => {
   const { markets, bookmakers, entries } = normalizeOddsPayload(payload());
-  assert.equal(entries, 6);
+  assert.equal(entries, 8);
   assert.deepEqual(bookmakers, ['Betclic.fr', 'Winamax']);
 
   const oneXtwo = markets['1x2'];
@@ -182,6 +197,9 @@ test('Flashscore : agrégation des bookmakers en une cote par issue', () => {
   assert.deepEqual(markets['over-under-2-5'].map((s) => s.label), ['Over', 'Under']);
   assert.equal(markets['over-under-1-5'].length, 2);
   assert.equal(markets['over-under-3-5'].length, 2);
+  assert.deepEqual(markets['half-full-time'].map((s) => s.label), HALF_FULL);
+  assert.equal(markets['half-full-time'][0].consensusOdds, 5.5, 'médiane des 2 bookmakers sur 1/1');
+  assert.deepEqual(markets['half-full-time'][0].oddsByBookmaker, { 'Betclic.fr': 5, Winamax: 6 });
 });
 
 test('Flashscore : domicile par vote majoritaire, un bookmaker inversé ne mélange pas les issues', () => {
@@ -319,6 +337,7 @@ test('Flashscore : collecte J-1 avec cotes, score final et mi-temps', async () =
   assert.equal(odds.markets['half-time'].length, 3);
   assert.equal(odds.markets.btts.length, 2);
   assert.equal(odds.markets['over-under-3-5'].length, 2);
+  assert.equal(odds.markets['half-full-time'].length, 9);
   assert.ok(report.oddsData.some((o) => o.fixtureId === 'evt2'), 'aucun plafond de matchs');
 });
 
@@ -532,7 +551,7 @@ test('Flashscore : une cote inactive retire le marché, le match reste accepté 
     return response(SUI);
   };
   const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
-  assert.equal(report.skipped, 0, '5 marchés restants >= seuil 3 : plus d’écartement');
+  assert.equal(report.skipped, 0, '6 marchés restants sur 7 >= seuil 3 : plus d’écartement');
   assert.equal(report.withOdds, 3);
   assert.equal(report.oddsData.length, 3);
   assert.equal(report.oddsData[0].markets['1x2'], undefined, 'le marché 1X2 retiré par les cotes inactives');
@@ -642,7 +661,7 @@ test('Flashscore : un match sans aucun marché est écarté sans appel mi-temps'
   assert.equal(report.withOdds, 0);
   assert.equal(report.calls, 4, 'feed + 3 cotes, aucun df_sui');
   assert.equal(calls.filter((url) => url.includes('df_sui')).length, 0);
-  assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/6, minimum 3\)/);
+  assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/7, minimum 3\)/);
 });
 
 test('découverte du hash : extraction directe et chaîne bundles complète', async () => {

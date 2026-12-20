@@ -109,6 +109,76 @@ Critères d'acceptation :
 - un nouveau marché n'entre que s'il est complet sur un échantillon suffisant ;
 - aucun changement de seuil ni de règle de collecte sans validation.
 
+### Étape 1 — Mesure effectuée le 20/12/2026
+
+Script de diagnostic en lecture seule : `scripts/flashscore-coverage.mjs`
+(délai 800 ms entre appels, disjoncteur après 3 refus consécutifs, aucun
+changement de la collecte).
+
+Commande : `node scripts/flashscore-coverage.mjs --date 2026-12-20 --limit 80 --geo FR`.
+
+- Feed : 717 matchs, 80 événements sondés (un par compétition en priorité),
+  80 réponses valides, 0 échec, 1,35 Mo pour le feed et 2,5 Mo pour les cotes
+  (32 Ko par réponse en moyenne).
+- 15 événements sur 80 (19 %) ont au moins une cote. Les 15 couvrent des
+  compétitions variées (CAF, A-League, Azerbaïdjan, Belgique, Bosnie, Croatie,
+  Chypre, Premier League, Coupe de France, D1 féminine, Bundesliga, 2.
+  Bundesliga, Grèce, Hongrie, Israël). Les autres événements (52 à venir, 11
+  terminés, 2 en direct) n'ont aucune cote pour la géo FR.
+- Sur ces 15 événements avec cotes :
+
+| Type | Présent (FT ou autre) | Cotes actives | Cote d'ouverture |
+|---|---|---|---|
+| `HOME_DRAW_AWAY` (existant) | 15/15 | 94 % | 100 % |
+| `BOTH_TEAMS_TO_SCORE` (existant) | 15/15 | 86 % | 100 % |
+| `OVER_UNDER` (existant) | 15/15 | 95 % | 100 % |
+| `HALF_FULL_TIME` | 15/15 (FT seul) | 94 % | 100 % |
+| `CORRECT_SCORE` | 15/15 | 95 % | 100 % |
+| `EUROPEAN_HANDICAP` | 15/15 | 89 % | 100 % |
+| `ASIAN_HANDICAP` | 15/15 | 91 % | 100 % |
+| `DRAW_NO_BET` | 15/15 | 87 % | 100 % |
+| `DOUBLE_CHANCE` | 15/15 | 94 % | 100 % |
+| `ODD_OR_EVEN` | 8/15 | 0 % (suspendu) | 100 % |
+
+- `ODD_OR_EVEN` est écarté : présent sur 8 matchs sur 15 seulement et aucune
+  cote active.
+- Les marchés candidats sont fournis par le même appel que les six marchés
+  actuels : les ajouter ne crée aucune requête ni volume réseau
+  supplémentaire, seulement du traitement et du stockage.
+- Volume par livre : `HALF_FULL_TIME` ≈ 3,5 lignes et 31,8 cotes par match
+  (≈ 9 issues par bookmaker, complet) ; `DRAW_NO_BET` ≈ 19,9 cotes ;
+  `DOUBLE_CHANCE` ≈ 33,4 cotes ; `CORRECT_SCORE` ≈ 110 cotes et
+  `EUROPEAN_HANDICAP` ≈ 119 cotes par match, donc les plus coûteux à
+  normaliser et stocker.
+
+Conclusion : `HALF_FULL_TIME`, `DRAW_NO_BET` et `DOUBLE_CHANCE` sont complets
+sur cet échantillon avec ouverture et cotes actives. Proposition d'ordre :
+`HALF_FULL_TIME` d'abord (marché indépendant du 1X2, 9 issues, volume
+faible), puis `DRAW_NO_BET` et `DOUBLE_CHANCE`. `CORRECT_SCORE` et les
+handicaps européens sont réservés après validation du coût de stockage.
+Aucun seuil ni règle de collecte n'est modifié à cette étape.
+
+### Étape 2 — `half-full-time` ajouté le 20/12/2026
+
+Accord utilisateur : ajouter `HALF_FULL_TIME` comme 7e marché observé en
+conservant le minimum de 3 marchés requis (3/7 au lieu de 3/6). Les
+bookmakers dépendent de `FLASHSCORE_GEO` (FR par défaut) : tous ceux renvoyés
+pour le pays choisi sont agrégés, sans filtre français.
+
+- Clé Observatoire : `half-full-time`, libellé « Mi-temps / fin ».
+- 9 issues `issue MT / issue FT` (`1/1`, `1/X`, …, `2/2`) ; un bookmaker ne
+  compte que s'il fournit les 9 issues actives.
+- Normalisation (`src/flashscore.js`), moteur (`src/odds.js`,
+  `worker/collect.js`, `server.js`, `worker/index.js`), alertes Telegram
+  (`src/telegramAlerts.js`) et UI (`site/modules/core.js`, `views.js`) mis à
+  jour. Les libellés « 6 marchés » deviennent « 7 marchés ».
+- Coût : même appel GraphQL qu'avant, aucune requête ni volume réseau
+  supplémentaire ; seul le stockage des 9 issues par match augmente.
+- Disjoncteur anti-blocage inchangé (retry 429/5xx, coupure 30 min sur 403,
+  tests Flashscore existants verts).
+- Prochaine cible possible : `DRAW_NO_BET` puis `DOUBLE_CHANCE`, après
+  observation en production de la taille réelle du stockage.
+
 ## Ordre de travail
 
 1. A puis B sur `fix/observatoire-finitions` (ce lot).

@@ -69,7 +69,7 @@ import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { delayedMeta, isPubliclyVisible, publicCutoff } from '../src/publicDelay.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
 
-const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
 // Budget d'envois d'alertes par tick cron : chaque envoi durable coûte
 // 1 subrequest Telegram + 1 flush store-meta (les retries internes sont
 // desactives sur ce chemin) ; avec l'hydratation (<=3), la collecte

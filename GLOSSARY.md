@@ -34,8 +34,8 @@ Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts.
 G1 = moins de partout, G4 = plus de partout.
 
 **Marché**
-L'un des six marchés observés : Résultat (1X2), BTTS, Mi-temps, et
-Plus/Moins de 1,5 / 2,5 / 3,5 buts.
+L'un des sept marchés observés : Résultat (1X2), BTTS, Mi-temps, Plus/Moins
+de 1,5 / 2,5 / 3,5 buts, et Mi-temps / fin.
 
 **Favori**
 Issue la plus probable d'un marché, d'après la probabilité consensuelle.
@@ -63,7 +63,7 @@ gain garanti.
 Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
 ligue, zone), parmi ceux dont le ROI est calculable. C'est lui qui est mis
 en avant à la place du ROI global tous marchés confondus, avec la mention
-« parmi 6 marchés testés » ; sous 50 paris cotés, il reste neutralisé et
+« parmi 7 marchés testés » ; sous 50 paris cotés, il reste neutralisé et
 non concluant.
 
 **ROI du marché (tous matchs)**
@@ -92,7 +92,7 @@ les classements sont des tendances à confirmer, pas des recommandations.
 seuil exploitable. Un signal à confirmer, pas une recommandation.
 
 **Couverture**
-Part des matchs d'une configuration pour lesquels les six marchés sont
+Part des matchs d'une configuration pour lesquels les sept marchés sont
 observés (signature complète) ; se lit aussi marché par marché.
 
 **Snapshot**

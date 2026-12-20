@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { summarizeOdds } from '../src/odds.js';
+import { outcomeFor, summarizeOdds } from '../src/odds.js';
 
 const side = (label, probPct, odds, extra = {}) => ({
   label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book', rawPct: 100 / odds, ...extra,
@@ -75,6 +75,19 @@ test('odds : calibration par marché et écart moyen', () => {
   assert.equal(c.buckets[0].ecartPct, 40);
   assert.equal(c.ecart_moyen_pct, 40);
   assert.equal(out.calibration.par_ligue[0].ligue, 'Ligue A');
+});
+
+test('odds : mi-temps / fin, issue et calibration du 7e marché', () => {
+  assert.equal(outcomeFor('half-full-time', { homeScore: 2, awayScore: 1, homeHt: 1, awayHt: 0 }), '1/1');
+  assert.equal(outcomeFor('half-full-time', { homeScore: 2, awayScore: 1, homeHt: 1, awayHt: 1 }), 'X/1');
+  assert.equal(outcomeFor('half-full-time', { homeScore: 0, awayScore: 1, homeHt: 0, awayHt: 1 }), '2/2');
+  assert.equal(outcomeFor('half-full-time', { homeScore: 2, awayScore: 1, homeHt: null, awayHt: null }), null, 'mi-temps inconnue : pas de résultat inventé');
+  const sides = ['1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2']
+    .map((label, i) => side(label, i === 0 ? 55 : 5.6, i === 0 ? 1.8 : 12));
+  const out = summarizeOdds([obs({ markets: { 'half-full-time': sides } })], { minLeagueN: 1 });
+  assert.equal(out.cotes.par_marche['half-full-time'].n, 1);
+  assert.equal(out.calibration.par_marche['half-full-time'].hits, 1);
+  assert.equal(out.calibration.par_marche['half-full-time'].taux, 100);
 });
 
 test('odds : déduplication inter-jours (fixtureId|date), copie avec score prioritaire', () => {

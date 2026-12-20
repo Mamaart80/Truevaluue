@@ -110,7 +110,7 @@ commandes texte (chat privé, dédup `update_id`). La création de suivis
 reste dans la Mini App (bouton web_app quand `PUBLIC_BASE_URL` est connu).
 Un lien profond `https://t.me/truvaluebot?start=alertes` lie le chat et active les alertes en un seul message (même effet que `/alertes`), et le menu du bot propose un bouton direct de retour dans la Mini App quand `PUBLIC_BASE_URL` est connu. `/api/auth/status` expose un résumé agrégé public `usage: { telegram_opens, alerts_sent }` (compteurs déjà décrits dans la politique de confidentialité), utilisé comme preuve d'usage réelle uniquement au-delà de seuils fixés ; aucun identifiant n'est exposé. Les messages d'alerte joignent un bloc Statistiques — configuration du
 match (taux 1X2, Brier, meilleur marché ROI ≥10 paris cotés), ligue, marché
-suivi, favoris des six marchés, concordance et intensité — alimenté par un
+suivi, favoris des sept marchés, concordance et intensité — alimenté par un
 instantané d'agrégats persisté (`alert_stats_snapshot`, rafraîchi au plus
 toutes les 30 min depuis les observations jouées) ; sans instantané, seuls
 les éléments du match lui-même sont affichés, rien n'est inventé. `PAYMENTS_ENABLED=0` reste la valeur par défaut ; les paiements
