@@ -2,7 +2,7 @@
 // Aucune valeur absente n'est inventée : elle reste null et s'affiche « — ».
 
 import { api, getToken } from './api.js';
-import { state, saveFollows, followKey } from './state.js';
+import { state, saveFollows, followKey, isDelayedAccess } from './state.js';
 import { locale, t } from './i18n.js';
 
 export const esc = (value) =>
@@ -36,12 +36,27 @@ export function favoriteLabel(key, fav) {
 export const fmtBrier = (v) => (isNum(v) ? new Intl.NumberFormat(locale(), { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(+v) : '—');
 export const fmtRoi = (v) => (isNum(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)}\u00a0%` : '—');
 
+// Borne basse de confiance (Wilson, 95 %) quand l'intervalle n'est pas servi :
+// sert au classement par fiabilité plutôt que par taux brut.
+export function wilsonLow(taux, n, z = 1.96) {
+  if (!isNum(taux) || !isNum(n) || +n <= 0) return null;
+  const p = Math.min(1, Math.max(0, +taux / 100));
+  const N = +n;
+  const denom = 1 + (z * z) / N;
+  const center = p + (z * z) / (2 * N);
+  const margin = z * Math.sqrt((p * (1 - p)) / N + (z * z) / (4 * N * N));
+  return Math.round(((center - margin) / denom) * 1000) / 10;
+}
+
 // Plus de limite de paris cotés pour l'affichage (décision produit du
 // 2026-12-13) : un ROI est montré dès qu'il est calculable (au moins un
 // pari coté et un roiPct fini), partout de la même façon. La taille de
 // l'échantillon reste lisible via le nombre de matchs joués et les
 // badges d'échantillon — un ROI à 1 pari est spectaculaire mais fragile.
 export const MIN_ROI_STAKED = 0;
+// En dessous de ce nombre de paris cotés, un ROI n'est qu'indicatif : il
+// reste affiché mais neutralisé (jamais coloré comme un résultat solide).
+export const ROI_SOLID_STAKED = 50;
 export function roiFrom(o, min = MIN_ROI_STAKED, signals = null) {
   if (!o) return null;
   if (!isNum(o.staked) || +o.staked <= 0) return null;
@@ -531,9 +546,10 @@ export async function loadObservatoire(force = false) {
       parts: decodeSignature(c.code),
       n: num(c.n) ?? own.length,
       taux,
-      // Le Brier n'est calculable que sur les matchs de la page ; à défaut,
-      // celui servi par le serveur pour le marché 1X2 de la configuration.
-      brier: s.brier ?? num(c.marches?.['1x2']?.brier),
+      // Brier du marché Résultat (1X2) servi par le serveur (historique
+      // complet), pour rester identique à la carte du marché 1X2. Repli
+      // local seulement si le serveur ne le fournit pas.
+      brier: num(c.marches?.['1x2']?.brier) ?? s.brier,
       roi: roiFrom(c.roi_indicatif),
       bestRoi: bestMarketRoi(c.marches),
       joues,
@@ -552,7 +568,9 @@ export async function loadObservatoire(force = false) {
       name,
       taux: num(m.taux),
       brier: num(m.brier),
+      ic95: Array.isArray(m.ic95) ? m.ic95 : null,
       roi: roiFrom(m.roi_indicatif),
+      roiStaked: num(m.roi_indicatif?.staked),
       bestRoi: bestMarketRoiFromCells(cells, (cell) => zoneOfLeagueName(cell.league) === name),
       recent: m.recent || null,
       n: num(m.n) ?? 0,
@@ -569,7 +587,9 @@ export async function loadObservatoire(force = false) {
         n: num(m.n) ?? 0,
         taux: num(m.taux),
         brier: num(m.brier),
+        ic95: Array.isArray(m.ic95) ? m.ic95 : null,
         roi: roiFrom(m.roi_indicatif),
+        roiStaked: num(m.roi_indicatif?.staked),
         recent: m.recent || null,
         favorite: txt(m.favorite) || null,
       }))
@@ -592,12 +612,13 @@ export async function loadObservatoire(force = false) {
       ...leagueStyle(name),
       // Vérité serveur (compte 1X2 complet) plutôt que la fenêtre locale de 500.
       stats: compte
-        ? { evaluable: compte.evaluable, hits: compte.hits, taux: compte.taux, brier: compte.brier, played: local.played }
+        ? { evaluable: compte.evaluable, hits: compte.hits, taux: compte.taux, brier: compte.brier, ic95: compte.ic95 || null, played: local.played }
         : local,
       upcoming: own.filter((m) => m.up).length,
       roi: roiFrom(perLeague[name]?.roi_indicatif),
+      roiStaked: num(perLeague[name]?.roi_indicatif?.staked),
       bestRoi: bestMarketRoiFromCells(cells, (cell) => cell.league === name),
-      recent: perLeague[name]?.recent || null,
+      recent: compte?.recent || perLeague[name]?.recent || null,
       matches: own,
     };
   });
@@ -704,6 +725,8 @@ export function importServerFollows(list) {
 
 export function syncFollows() {
   if (!getToken()) return Promise.resolve(null);
+  // Vue publique retardée : les alertes et suivis serveur sont réservés Pro.
+  if (isDelayedAccess()) return Promise.resolve(null);
   followsSyncChain = followsSyncChain.then(async () => {
     try {
       if (!state.follows.length && !serverFollowsChecked) {
@@ -868,7 +891,7 @@ export function buildExplorerRows(data, group = 'cfg') {
     return data.markets.map((m) => ({
         label: m.label,
         detail: `${m.favorite ? `Favori le plus fréquent : ${favoriteLabel(m.key, m.favorite)} · ` : ''}${m.n} matchs évaluables`,
-        taux: m.taux, brier: m.brier, roi: m.roi ?? null, n: m.n, mk: m.key, lg: null, cfg: null,
+        taux: m.taux, brier: m.brier, ic95: m.ic95 ?? null, roi: m.roi ?? null, roiStaked: m.roiStaked ?? null, n: m.n, mk: m.key, favorite: m.favorite ?? null, lg: null, cfg: null,
       }));
   }
   if (group === 'lg') {
@@ -877,7 +900,7 @@ export function buildExplorerRows(data, group = 'cfg') {
       return {
         label: l.name,
         detail: `${l.stats.evaluable} joués évaluables · ${l.upcoming} à venir`,
-        taux: l.stats.taux, brier: l.stats.brier, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, n: l.stats.evaluable, mk: null, lg: l.name, cfg: null,
+        taux: l.stats.taux, brier: l.stats.brier, ic95: l.stats.ic95 ?? null, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, roiStaked: best?.staked ?? null, n: l.stats.evaluable, mk: null, lg: l.name, cfg: null,
       };
     });
   }
@@ -885,8 +908,8 @@ export function buildExplorerRows(data, group = 'cfg') {
     return (data.cells || []).map((cell) => ({
       label: `${goalMarketLabel(cell.market, txt(cell.favorite) || null)} · ${cell.league}`,
       detail: `${cell.n} matchs évaluables`,
-      taux: num(cell.taux), brier: num(cell.brier), roi: roiFrom(cell.roi_indicatif), n: num(cell.n) ?? 0,
-      mk: cell.market, lg: cell.league, cfg: null,
+      taux: num(cell.taux), brier: num(cell.brier), ic95: cell.ic95 ?? null, roi: roiFrom(cell.roi_indicatif), roiStaked: num(cell.roi_indicatif?.staked), n: num(cell.n) ?? 0,
+      mk: cell.market, favorite: txt(cell.favorite) || null, lg: cell.league, cfg: null,
     }));
   }
   if (group === 'cfg-mk') {
@@ -896,8 +919,8 @@ export function buildExplorerRows(data, group = 'cfg') {
         rows.push({
           label: `${c.label} · ${goalMarketLabel(key, txt(m.favorite) || null)}`,
           detail: c.code,
-          taux: num(m.taux), brier: num(m.brier), roi: roiFrom(m.roi_indicatif), n: num(m.n) ?? 0,
-          mk: key, lg: null, cfg: c.code,
+          taux: num(m.taux), brier: num(m.brier), ic95: m.ic95 ?? null, roi: roiFrom(m.roi_indicatif), roiStaked: num(m.roi_indicatif?.staked), n: num(m.n) ?? 0,
+          mk: key, favorite: txt(m.favorite) || null, lg: null, cfg: c.code,
         });
       }
     }
@@ -913,7 +936,7 @@ export function buildExplorerRows(data, group = 'cfg') {
         rows.push({
           label: `${c.label} · ${name}`,
           detail: c.code,
-          taux: num(r.taux) ?? s.taux, brier: num(r.brier) ?? s.brier, roi: bestLg?.roiPct ?? null, roiLabel: bestLg && !bestLg.pooled ? bestLg.label : null, n: num(r.evaluable) ?? s.evaluable,
+          taux: num(r.taux) ?? s.taux, brier: num(r.brier) ?? s.brier, ic95: r.ic95 ?? null, roi: bestLg?.roiPct ?? null, roiLabel: bestLg && !bestLg.pooled ? bestLg.label : null, roiStaked: bestLg?.staked ?? null, n: num(r.evaluable) ?? s.evaluable,
           mk: null, lg: name, cfg: c.code,
         });
       }
@@ -926,8 +949,9 @@ export function buildExplorerRows(data, group = 'cfg') {
     for (const cell of data.cells || []) {
       const zone = zoneOf(cell.league);
       const key = `${zone}||${cell.market}`;
-      const cur = agg.get(key) || { zone, market: cell.market, n: 0, hits: 0, brierSum: 0, staked: 0, profit: 0 };
+      const cur = agg.get(key) || { zone, market: cell.market, n: 0, hits: 0, brierSum: 0, staked: 0, profit: 0, favCounts: new Map() };
       cur.n += num(cell.n) ?? 0;
+      if (cell.favorite) cur.favCounts.set(cell.favorite, (cur.favCounts.get(cell.favorite) || 0) + (num(cell.n) ?? 0));
       cur.hits += num(cell.hits) ?? 0;
       if (Number.isFinite(cell.brier)) cur.brierSum += cell.brier * (num(cell.n) ?? 0);
       const s = num(cell.roi_indicatif?.staked);
@@ -935,13 +959,17 @@ export function buildExplorerRows(data, group = 'cfg') {
       if (s != null && p != null && s > 0) { cur.staked += s; cur.profit += p; }
       agg.set(key, cur);
     }
-    return [...agg.values()].map((a) => ({
-      label: `${a.zone} · ${marketLabel(a.market)}`,
-      detail: `${a.n} évaluations (tous marchés)`,
-      taux: a.n ? Math.round((a.hits / a.n) * 1000) / 10 : null,
-      brier: a.n ? Math.round((a.brierSum / a.n) * 1000) / 1000 : null,
-      roi: pooledRoi([{ staked: a.staked, profitUnits: a.profit }])?.roiPct ?? null, n: a.n, mk: a.market, lg: null, cfg: null, zone: a.zone, zoneMk: true,
-    }));
+    return [...agg.values()].map((a) => {
+      let favorite = null; let bestCount = 0;
+      for (const [label, count] of a.favCounts) if (count > bestCount) { favorite = label; bestCount = count; }
+      return {
+        label: `${a.zone} · ${goalMarketLabel(a.market, favorite)}`,
+        detail: `${a.n} évaluations (tous marchés)`,
+        taux: a.n ? Math.round((a.hits / a.n) * 1000) / 10 : null,
+        brier: a.n ? Math.round((a.brierSum / a.n) * 1000) / 1000 : null,
+        roi: pooledRoi([{ staked: a.staked, profitUnits: a.profit }])?.roiPct ?? null, roiStaked: a.staked || null, n: a.n, mk: a.market, favorite, lg: null, cfg: null, zone: a.zone, zoneMk: true,
+      };
+    });
   }
   if (group === 'zone') {
     return (data.zones || []).map((z) => {
@@ -949,7 +977,7 @@ export function buildExplorerRows(data, group = 'cfg') {
       return {
         label: z.name,
         detail: `${z.n} évaluations (tous marchés)`,
-        taux: z.taux, brier: z.brier, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, n: z.n, mk: null, lg: null, cfg: null, zone: z.name,
+        taux: z.taux, brier: z.brier, ic95: z.ic95 ?? null, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, roiStaked: best?.staked ?? null, n: z.n, mk: null, lg: null, cfg: null, zone: z.name,
       };
     });
   }
@@ -960,7 +988,7 @@ export function buildExplorerRows(data, group = 'cfg') {
       .map((m) => {
         const best = bestMarketRoi(m.marches);
         return {
-          label: m.label, detail: m.code, taux: m.taux, brier: m.brier, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, n: m.joues, recent: m.recent || null,
+          label: m.label, detail: m.code, taux: m.taux, brier: m.brier, ic95: m.ic95 ?? null, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, roiStaked: best?.staked ?? null, n: m.joues, recent: m.recent || null,
           mk: null, lg: null, cfg: m.code,
         };
       });
@@ -972,7 +1000,7 @@ export function buildExplorerRows(data, group = 'cfg') {
     return {
       label: c.label,
       detail: `${c.code} · ${c.n} matchs observés`,
-      taux: c.taux, brier: c.brier, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, n: c.joues, mk: null, lg: null, cfg: c.code,
+      taux: c.taux, brier: c.brier, ic95: c.ic95 ?? null, roi: best?.roiPct ?? null, roiLabel: best?.label ?? null, roiStaked: best?.staked ?? null, n: c.joues, mk: null, lg: null, cfg: c.code,
       recent: c.recent || null,
     };
   });

@@ -2,14 +2,14 @@
 // Configurations, Marchés, Ligues, Matchs, Suivis et Réglages.
 // Chaque détail est une page (#/...), accessible par le bouton retour.
 
-import { state, isFollowing } from './state.js';
+import { state, isFollowing, isDelayedAccess } from './state.js';
 import { t } from './i18n.js';
 import {
   esc, fmtPct, fmt1, fmtInt, fmtBrier, fmtRoi, roiFrom, precisionLabel, precisionColor,
   precisionBar, signatureLabel, marketLabel, goalMarketLabel, plur, favoriteLabel,
-  evaluableStats, dayLabel, timeLabel, followMatches, followBestRoi, bestMarketRoi, configLeagueRoi, pooledRoi, followTitle, leagueStyle,
-  buildExplorerRows, decodeSignature, zoneOfLeagueName,
-  marginalByCode, marginalBlocks, crossRow, crossPageKey,
+  evaluableStats, dayLabel, timeLabel, fmtDate, followMatches, followBestRoi, bestMarketRoi, configLeagueRoi, pooledRoi, followTitle, leagueStyle,
+  buildExplorerRows, decodeSignature, zoneOfLeagueName, wilsonLow,
+  marginalByCode, marginalBlocks, crossRow, crossPageKey, ROI_SOLID_STAKED,
 } from './core.js';
 
 const FOOT = 'Outil d’analyse statistique · Réservé aux 18+ · Aucun gain garanti · Informations indicatives, pas un conseil en paris.';
@@ -51,10 +51,10 @@ const backLink = (fallback) => {
 // Les dates du payload sont des jours sans heure : ne jamais afficher 00:00.
 const hasClock = (m) => { const d = new Date(m?.at); return Boolean(m?.at) && (d.getUTCHours() !== 0 || d.getUTCMinutes() !== 0); };
 
-function pageHead(title, sub = '', backHref = null) {
+function pageHead(title, sub = '', backHref = null, plain = false) {
   const words = String(title).trim().split(/\s+/);
   const last = words.pop();
-  const heading = words.length ? `${esc(words.join(' '))} <em>${esc(last)}</em>` : esc(title);
+  const heading = plain ? esc(title) : words.length ? `${esc(words.join(' '))} <em>${esc(last)}</em>` : esc(title);
   return `<div class="page-head">
     ${backHref ? backLink(backHref) : ''}
     <h1 tabindex="-1">${heading}</h1>
@@ -65,8 +65,17 @@ function pageHead(title, sub = '', backHref = null) {
 const meter = (br) =>
   `<span class="meter" aria-hidden="true"><i style="transform:scaleX(${precisionBar(br) / 100});background:${precisionColor(br)}"></i></span>`;
 
-const tauxClass = (t) => (!isNumSafe(t) ? '' : t >= 60 ? 'good' : t >= 52 ? '' : 'bad');
+// Vert réservé aux échantillons exploitables (≥100 joués) ; un petit
+// échantillon reste neutre ou ambre, jamais récompensé comme un résultat solide.
+const tauxClass = (t, n) => {
+  if (!isNumSafe(t)) return '';
+  if (isNumSafe(n) && +n < 100) return +n < 20 ? 'muted' : 'warn';
+  return +t >= 60 ? 'good' : +t >= 52 ? '' : 'bad';
+};
 const isNumSafe = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(+v);
+const icText = (ic) => (Array.isArray(ic) && isNumSafe(ic[0]) && isNumSafe(ic[1])
+  ? `IC95 ${fmtPct(ic[0])}–${fmtPct(ic[1])}` : '');
+const withIc = (ic) => (icText(ic) ? `<small class="kpi-sub">${icText(ic)}</small>` : '');
 
 const normalizeQuery = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
@@ -112,8 +121,13 @@ function proofLineHtml(joues) {
   return `<p class="note">Preuve : échantillon exploitable (${plur(n, 'joué', 'joués')}) — toujours sans garantie de gain.${link}</p>`;
 }
 
-function roiHtml(roi) {
-  if (roi == null) return '<span class="muted">ROI —</span>';
+// Un ROI sous 20 paris cotés reste visible mais neutralisé : il n'est pas
+// comparable à un ROI adossé à un échantillon solide.
+const ROI_THIN_NOTE = `moins de ${ROI_SOLID_STAKED} paris — non concluant`;
+const thinRoi = (staked) => isNumSafe(staked) && +staked > 0 && +staked < ROI_SOLID_STAKED;
+function roiHtml(roi, staked = null) {
+  if (roi == null) return '<span class="muted">ROI non calculable</span>';
+  if (thinRoi(staked)) return `<span class="muted">ROI ${fmtRoi(roi)} · ${plur(staked, 'pari', 'paris')} — non concluant</span>`;
   return `<span class="${roi >= 0 ? 'good' : 'bad'}">ROI ${fmtRoi(roi)}</span>`;
 }
 
@@ -121,16 +135,22 @@ function roiHtml(roi) {
 // le ROI global tous marchés confondus.
 function bestRoiHtml(best) {
   if (!best || best.roiPct == null) return roiHtml(null);
-  if (best.pooled) return roiHtml(best.roiPct);
-  const denom = best.staked != null ? ` <span class="muted">(${plur(best.staked, 'pari coté', 'paris cotés')}, max de 6)</span>` : '';
-  return `<span class="${best.roiPct >= 0 ? 'good' : 'bad'}"><span class="muted">Meilleur marché :</span> ${esc(best.label)} ${fmtRoi(best.roiPct)}${denom}</span>`;
+  if (best.pooled) return roiHtml(best.roiPct, best.staked);
+  const denom = best.staked != null ? ` <span class="muted">(${plur(best.staked, 'pari coté', 'paris cotés')} parmi 6 marchés testés)</span>` : '';
+  const thin = thinRoi(best.staked);
+  const head = thin ? `<span class="muted">Meilleur marché :</span>` : `<span class="muted">Meilleur marché :</span>`;
+  return `<span class="${thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'}">${head} ${esc(best.label)} ${fmtRoi(best.roiPct)}${denom}${thin ? ' <span class="muted">— non concluant</span>' : ''}</span>`;
 }
 
 function bestTile(best) {
-  if (!best) return ['Meilleur marché', '—', ''];
-  if (best.pooled) return ['ROI du périmètre', fmtRoi(best.roiPct), best.roiPct >= 0 ? 'good' : 'bad'];
-  const denom = best.staked != null ? ` (${plur(best.staked, 'pari coté', 'paris cotés')}, max de 6)` : '';
-  return [`Meilleur marché : ${best.label}${denom}`, fmtRoi(best.roiPct), best.roiPct >= 0 ? 'good' : 'bad'];
+  if (!best) return ['Meilleur marché', 'Non disponible', 'muted'];
+  if (best.pooled) {
+    const thin = thinRoi(best.staked);
+    return ['ROI du périmètre', `${fmtRoi(best.roiPct)}${thin ? `<small class="kpi-sub">${ROI_THIN_NOTE}</small>` : ''}`, thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'];
+  }
+  const denom = best.staked != null ? ` (${plur(best.staked, 'pari coté', 'paris cotés')} parmi 6 marchés testés)` : '';
+  const thin = thinRoi(best.staked);
+  return [`Meilleur marché : ${best.label}${denom}`, `${fmtRoi(best.roiPct)}${thin ? `<small class="kpi-sub">${ROI_THIN_NOTE}</small>` : ''}`, thin ? 'muted' : best.roiPct >= 0 ? 'good' : 'bad'];
 }
 
 function scopeAttrs({ cfg = null, mk = null, lg = null, zone = null }) {
@@ -242,7 +262,7 @@ export function matchRow(m, marketKey = null) {
   const favProb = m.marketKey ? (m.marketFavProb ?? m.favProb) : m.favProb;
   const marketRes = m.marketKey ? m.marketRes : m.res;
   const right = m.up
-    ? `<span class="mrow-metric"><span class="muted">${isMarketRow ? 'Favori du marché' : 'Favori'}</span><b>${esc(favLabel || '—')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>`
+    ? `<span class="mrow-metric"><span class="muted">${isMarketRow ? 'Favori du marché' : 'Favori'}</span><b>${esc(favLabel || 'Non disponible')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>`
     : `<span class="mrow-metric"><b class="score">${esc(m.score || '—')}</b>${
         marketRes === 'c' ? '<span class="badge good">Confirmé</span>'
         : marketRes === 'i' ? '<span class="badge bad">Infirmé</span>'
@@ -253,7 +273,7 @@ export function matchRow(m, marketKey = null) {
     <span class="mrow-main">
       <b>${esc(m.home)} – ${esc(m.away)}</b>
       <span class="muted"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}${m.ht ? ` · Mi-temps ${esc(m.ht)}` : ''}</span>
-      <span class="muted">${m.signature ? esc(m.signature) : 'Signature —'} · ${plur(m.marketsCount ?? '—', 'marché', 'marchés')}</span>
+      <span class="muted">${m.signature ? esc(m.signature) : 'Signature non disponible'} · ${plur(m.marketsCount ?? 'Non disponible', 'marché', 'marchés')}</span>
     </span>${right}
   </a>`;
 }
@@ -271,7 +291,7 @@ function matchGroups(list, emptyHtml, marketKey = null) {
     else groups.push({ day: m.day, at: m.at, rows: [m] });
   }
   return groups
-    .map((g) => `<section class="day-group"><h2 class="day-title"><span>${esc(dayLabel(g.at) || g.day)}</span><span class="muted">${g.rows.length}</span></h2><div class="card-list">${g.rows.map((m) => matchRow(m, marketKey)).join('')}</div></section>`)
+    .map((g) => `<section class="day-group"><h2 class="day-title"><span>${esc(dayLabel(g.at) || g.day)}</span><span class="muted">${plur(g.rows.length, 'match', 'matchs')}</span></h2><div class="card-list">${g.rows.map((m) => matchRow(m, marketKey)).join('')}</div></section>`)
     .join('');
 }
 
@@ -305,21 +325,25 @@ function dataFreshness(data) {
   const blocked = Boolean(st.blocked);
   const active = st.active !== false;
   const lastStatus = Number.isFinite(st.lastStatus) ? st.lastStatus : null;
-  const periode = data?.overview?.periode || {};
-  const latest = periode.max || null;
-  // Sans statut source ni date d'observation, on ne peut pas affirmer que
-  // les données sont à jour : l'incident « fraîcheur inconnue » le dit.
-  // Au-delà de 2 jours, « à jour » serait une fausse assurance : on date.
-  const unknown = !data?.overview || !latest;
-  const ageDays = latest ? Math.max(0, Math.floor((Date.now() - Date.parse(`${latest}T12:00:00`)) / 86400000)) : null;
+  // Fraîcheur = dernière collecte ; période des stats = matchs joués.
+  // Les dates futures (matchs à venir) ne doivent jamais dater la collecte.
+  const periode = data?.overview?.periode_jouee || data?.overview?.periode || {};
+  const visibleLatest = periode.max || null;
+  const collected = data?.overview?.derniere_collecte || null;
+  const latest = collected || visibleLatest;
+  const dayOf = (v) => (v ? String(v).slice(0, 10) : null);
+  const latestDay = dayOf(latest);
+  const unknown = !data?.overview || !latestDay;
+  const ageDays = latestDay ? Math.max(0, Math.floor((Date.now() - Date.parse(`${latestDay}T12:00:00`)) / 86400000)) : null;
   const stale = ageDays != null && ageDays > 2;
   const incident = blocked || !active || (lastStatus !== null && lastStatus >= 400) || unknown || stale;
   const label = blocked || !active ? 'Données temporairement indisponibles'
     : unknown ? 'Fraîcheur inconnue'
+    : isDelayedAccess() ? 'Données retardées de 48 h'
     : stale ? `Données anciennes (il y a ${ageDays} j)`
     : incident ? 'Données temporairement en retard'
     : 'Données à jour';
-  return { incident, label, latest: latest ? isoDayLabel(latest) : '—' };
+  return { incident, label, latest: latest ? isoDayLabel(latest) : '—', visibleLatest: visibleLatest ? isoDayLabel(visibleLatest) : '—' };
 }
 
 function fmtQ(q) {
@@ -333,7 +357,7 @@ function renderMotifsSection(data) {
   const motifsUnavailable = !data.patterns;
   return `<section class="section thread-item">
     <div class="sec-head"><h2>Motifs statistiquement solides</h2><span>FDR · ≥100 joués</span></div>
-    <p class="section-sub">Configurations dont le taux de confirmation s’écarte du reste des matchs au-delà du hasard (comparaisons multiples corrigées — FDR : écart au-delà du hasard probable, pas du bruit). Minimum 100 matchs évaluables par configuration${data.patterns?.referenceTauxPct != null ? ` · taux de référence ${fmtPct(data.patterns.referenceTauxPct)}` : ''}. ${glossaryLink('Comprendre les motifs', 'motif')}</p>
+    <p class="section-sub">Configurations dont le taux de confirmation s’écarte du reste des matchs au-delà du hasard (comparaisons multiples corrigées — FDR : écart au-delà du hasard probable, pas du bruit). <b>q</b> = probabilité que l’écart soit un simple hasard après cette correction ; plus q est petit, plus le motif est solide. Minimum 100 matchs évaluables par configuration${data.patterns?.referenceTauxPct != null ? ` · taux de référence ${fmtPct(data.patterns.referenceTauxPct)}` : ''}. ${glossaryLink('Comprendre les motifs', 'motif')}</p>
     ${motifs.length
       ? `<div class="card-list">${motifs.slice(0, 5).map((m) => {
           const c = data.configurations.find((x) => x.code === m.code);
@@ -350,7 +374,9 @@ function renderMotifsSection(data) {
 
 function ledVars(r) {
   const t = r.taux;
-  if (!isNumSafe(t)) return ['var(--muted)', t == null ? '—' : ''];
+  if (!isNumSafe(t)) return ['var(--muted)', r.taux == null ? 'neg' : ''];
+  // Petit échantillon : jamais en vert, même avec un taux spectaculaire.
+  if (isNumSafe(r.n) && r.n < 100) return r.n < 20 ? ['var(--muted)', 'neg'] : ['var(--warn-solid)', ''];
   if (t >= 60) return ['var(--volt)', ''];
   if (t < 52) return t < 45 ? ['var(--bad)', 'neg'] : ['var(--warn-solid)', ''];
   return ['var(--warn-solid)', ''];
@@ -377,20 +403,42 @@ function signatureBlocksHtml(code) {
 }
 
 function signatureLegendHtml() {
-  return `<p class="note">Signature : Résultat (1/X/2) · BTTS (Oui/Non) · Mi-temps (1/X/2) · Buts (G1–G4). ${glossaryLink('Comprendre', 'signature')}</p>`;
+  return `<details class="sig-legend"><summary>Légende de la signature</summary><p class="note">Signature : Résultat (1/X/2) · BTTS (Oui/Non) · Mi-temps (1/X/2) · Buts (G1–G4). ${glossaryLink('Comprendre', 'signature')}</p></details>`;
 }
 
 function isoDayLabel(iso) {
   const ms = Date.parse(iso || '');
-  return Number.isFinite(ms) ? dayLabel(ms) : String(iso || '—').slice(0, 10);
+  return Number.isFinite(ms) ? dayLabel(ms) : String(iso || 'Non disponible').slice(0, 10);
+}
+function isoDateLabel(iso) {
+  const ms = Date.parse(`${String(iso || '').slice(0, 10)}T12:00:00`);
+  return Number.isFinite(ms) ? fmtDate(ms, { day: 'numeric', month: 'long', year: 'numeric' }) : String(iso || 'Non disponible');
 }
 
 const proInfo = () => state.proInfo || null;
-const isProUser = () => { const i = proInfo(); return !i || i.paymentsEnabled === false || i.isPro; };
+const isProUser = () => !isDelayedAccess() && (() => { const i = proInfo(); return !i || i.paymentsEnabled === false || i.isPro; })();
+// Bandeau affiché sur toutes les pages pour un visiteur non abonné quand
+// les paiements sont actifs : données retardées de 48 h, temps réel et
+// alertes réservés aux abonnés Pro.
+export function publicDelayBannerHtml() {
+  if (!isDelayedAccess()) return '';
+  return `<div class="pro-lock public-delay-banner" role="note"><div><h2 class="pro-title">Données retardées de 48 h</h2><p>Les visiteurs voient les matchs terminés depuis au moins 48 h. Les données en temps réel, les prochains matchs, les suivis et les alertes Telegram sont réservés aux abonnés Pro.</p></div>${proCtaHtml()}</div>`;
+}
 const PRO_PRICE = () => proInfo()?.priceStars || 2000;
+// Lien profond vers la Mini App Telegram (bouton principal du bot) : le
+// paiement Stars/crypto exige une session Telegram vérifiée.
+export const TELEGRAM_APP_URL = 'https://t.me/truvaluebot?startapp=pro';
+// Lien profond du bot : envoie /start alertes, lie le chat et active les alertes.
+export const TELEGRAM_BOT_ALERTS_URL = 'https://t.me/truvaluebot?start=alertes';
+function telegramProCtaHtml() {
+  return `<div class="pro-cta-web"><a class="btn btn-primary" href="${TELEGRAM_APP_URL}" target="_blank" rel="noopener">Ouvrir Truevalue dans Telegram</a><p class="muted">Le paiement et l’activation Pro se font dans la Mini App Telegram.</p></div>`;
+}
 function proCtaHtml() {
   const i = proInfo();
-  if (i?.paymentsEnabled) return `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(PRO_PRICE())} Stars / 30 j`}</button>${cryptoButtonHtml(selectedCryptoPlan())}`;
+  if (i?.paymentsEnabled) {
+    if (!i.authenticated) return telegramProCtaHtml();
+    return `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(PRO_PRICE())} Stars / 30 j`}</button>${cryptoButtonHtml(selectedCryptoPlan())}`;
+  }
   return `<a class="btn btn-primary" href="#/espace">Voir l'abonnement Pro dans Profil</a>`;
 }
 function proBlockHtml(note = 'Prochains matchs complets, alertes sur vos suivis et lecture sans verrou.') {
@@ -410,7 +458,7 @@ function proPlans() {
   return [
     { id: 'weekly', days: 7, priceStars: 500 },
     { id: 'monthly', days: 30, priceStars: PRO_PRICE() },
-    { id: 'annual', days: 365, priceStars: 20000 },
+    { id: 'annual', days: 365, priceStars: 15000 },
   ];
 }
 function selectedProPlan() {
@@ -422,7 +470,7 @@ function fmtUsd(v) {
   return Number.isFinite(n) ? `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $` : '';
 }
 // Formules crypto servies par /api/auth/status (crypto_plans, prix USD) ;
-// replis alignés sur les défauts serveur (équivalent Stars 500/2000/20000).
+// replis alignés sur les défauts serveur (équivalent Stars 500/2000/15000).
 function cryptoPlans() {
   const fromApi = Array.isArray(proInfo()?.cryptoPlans) ? proInfo().cryptoPlans : [];
   const clean = fromApi
@@ -432,7 +480,7 @@ function cryptoPlans() {
   return [
     { id: 'weekly', days: 7, priceUsd: 6.5 },
     { id: 'monthly', days: 30, priceUsd: 26 },
-    { id: 'annual', days: 365, priceUsd: 260 },
+    { id: 'annual', days: 365, priceUsd: 190 },
   ];
 }
 function selectedCryptoPlan() {
@@ -461,13 +509,32 @@ function cryptoButtonHtml(selPlan) {
   const cp = cryptoPlans().find((p) => p.id === selPlan?.id) || selectedCryptoPlan();
   return `<button type="button" class="btn" data-action="pro-subscribe-crypto" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Payer en crypto — ${fmtUsd(cp.priceUsd)} / ${cp.days} jours`}</button>`;
 }
-// Bloc Pro de l'espace Profil : statut, échéance/grâce (rappel in-app)
-// et renouvellement Stars ou crypto.
+function proBenefitsHtml() {
+  return `<ul class="pro-benefits">
+    <li>Temps réel : tous les matchs du jour et à venir</li>
+    <li>Alertes Telegram sur vos suivis, avant le coup d’envoi</li>
+    <li>Suivis illimités : configurations, marchés, ligues et zones</li>
+    <li>Historique complet et fiches détaillées</li>
+  </ul>`;
+}
+function proAnnualNoteHtml() {
+  const plans = proPlans();
+  const annual = plans.find((p) => p.id === 'annual');
+  const monthly = plans.find((p) => p.id === 'monthly');
+  if (!annual || !monthly || annual.priceStars >= monthly.priceStars * 12) return '';
+  return `<p class="note">${esc(t('Formule annuelle : {price} Stars pour {days} jours (au lieu de {full} au tarif mensuel).', {
+    price: fmtInt(annual.priceStars), days: annual.days, full: fmtInt(monthly.priceStars * 12),
+  }))}</p>`;
+}
+// Bloc Pro de l'espace Profil : statut, échéance/grâce (rappel in-app),
+// formules et renouvellement Stars ou crypto.
 function proSpaceHtml() {
   const i = proInfo();
   if (!i?.paymentsEnabled) return '';
+  const plans = proPlans();
   const sel = selectedProPlan();
-  const subscribe = `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Pro — ${fmtInt(sel.priceStars)} Stars / ${sel.days} jours`}</button>`;
+  const planButtons = plans.map((p) => `<button type="button" class="btn pro-plan-btn" data-action="pro-plan" data-value="${esc(p.id)}" aria-pressed="${p.id === sel.id}"><b>${esc(t(PRO_PLAN_LABELS[p.id] || p.id))} · ${fmtInt(p.priceStars)} Stars</b><small>${esc(t('{days} jours', { days: p.days }))}</small></button>`).join('');
+  const subscribe = `<button type="button" class="btn btn-primary" data-action="pro-subscribe" ${state.proBusy ? 'disabled aria-busy="true"' : ''}>${state.proBusy ? 'Ouverture du paiement…' : `Passer Pro — ${fmtInt(sel.priceStars)} Stars / ${sel.days} jours`}</button>`;
   const exp = Date.parse(i.expiresAt || '');
   const grace = Date.parse(i.graceUntil || '') || (Number.isFinite(exp) ? exp + 3 * 86_400_000 : NaN);
   const now = Date.now();
@@ -480,7 +547,10 @@ function proSpaceHtml() {
   } else {
     status = i.isPro ? '<p class="note"><b>Pro actif.</b></p>' : '<p class="note">Aucun abonnement Pro actif.</p>';
   }
-  return `<section class="sx"><h2>Truevalue Pro</h2>${status}<div class="pro-lock-cta">${subscribe}${cryptoButtonHtml(sel)}</div>${promoBlockHtml()}${affiliateBlockHtml()}</section>`;
+  const cta = i?.authenticated ? `${subscribe}${cryptoButtonHtml(sel)}` : telegramProCtaHtml();
+  const extras = i?.authenticated ? `${promoBlockHtml()}${affiliateBlockHtml()}` : '';
+  const plansBlock = i?.authenticated ? `<div class="pro-plans" role="group" aria-label="Choisir la formule">${planButtons}</div>` : '';
+  return `<section class="sx"><h2>Truevalue Pro</h2>${status}${proBenefitsHtml()}${plansBlock}<div class="pro-lock-cta">${cta}</div>${proAnnualNoteHtml()}${extras}</section>`;
 }
 const PRO_PLAN_LABELS = { weekly: 'Hebdomadaire', monthly: 'Mensuel', annual: 'Annuel' };
 
@@ -501,31 +571,43 @@ export function proLockScreenHtml() {
     ${promoBlockHtml()}
     ${i?.authenticated ? '' : '<p class="note">Ouvrez Truevalue depuis Telegram pour souscrire : la session Telegram est requise pour le paiement Stars ou crypto.</p>'}
     <h2>Ce que l’abonnement débloque</h2>
-    <ul>
-      <li>Accès complet à l’Observatoire (Découvrir, Explorer, fiches)</li>
-      <li>Prochains matchs des meilleures configurations, sans limite</li>
-      <li>Détail des comptages : marchés, ligues, matchs</li>
-      <li>Alertes Telegram sur vos suivis</li>
-    </ul>
-    ${i?.nowPaymentsEnabled ? '<p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto via NOWPayments : prix fixé en dollars, montant crypto calculé au moment du paiement sur la page NOWPayments ; l’accès s’active quand le paiement est terminé.</p>' : '<p class="note">Formule annuelle : 20 000 Stars pour 365 jours, soit 2 mois offerts par rapport au mensuel. Stars = Telegram Stars (XTR). Crypto : pas encore disponible, aucun réseau ni prix arrêté.</p>'}
+    ${proBenefitsHtml()}
+    ${proAnnualNoteHtml()}
     <p class="note"><b>18+</b> · Outil d’analyse statistique uniquement · <b>Aucun gain garanti</b>.</p>
   </section>`;
 }
 function topScopes(data) {
-  const cfgs = [...(data.configurations || [])].filter((c) => c.taux != null && c.joues >= 20).sort((a,b)=>(b.taux-a.taux)||(b.joues-a.joues)).slice(0,3);
-  const mks = [...(data.markets || [])].filter((m)=>m.taux!=null).sort((a,b)=>(b.taux-a.taux)||(b.n-a.n)).slice(0,2);
-  const lgs = [...(data.leagues || [])].filter((l)=>l.stats?.evaluable>=20 && l.stats.taux!=null).sort((a,b)=>(b.stats.taux-a.stats.taux)||(b.stats.evaluable-a.stats.evaluable)).slice(0,3);
+  const sortCfg = (a, b) => (b.taux - a.taux) || (b.joues - a.joues);
+  const allCfgs = [...(data.configurations || [])].filter((c) => c.taux != null && c.joues >= 20).sort(sortCfg);
+  const bigCfgs = allCfgs.filter((c) => c.joues >= 100);
+  const cfgs = (bigCfgs.length ? bigCfgs : allCfgs).slice(0, 3);
+  const allLgs = [...(data.leagues || [])].filter((l) => l.stats?.evaluable >= 20 && l.stats.taux != null)
+    .sort((a, b) => (b.stats.taux - a.stats.taux) || (b.stats.evaluable - a.stats.evaluable));
+  const bigLgs = allLgs.filter((l) => l.stats.evaluable >= 100);
+  const lgs = (bigLgs.length ? bigLgs : allLgs).slice(0, 3);
+  const allMks = [...(data.markets || [])].filter((m) => m.taux != null && m.n >= 20)
+    .sort((a, b) => (b.taux - a.taux) || (b.n - a.n));
+  const bigMks = allMks.filter((m) => m.n >= 100);
+  const mks = (bigMks.length ? bigMks : allMks).slice(0, 2);
   return { cfgs, mks, lgs };
 }
 function bestResultsHtml(data) {
-  const { cfgs, mks, lgs } = topScopes(data);
+  // La configuration vit dans le bloc héros ci-dessous : on ne la répète pas
+  // ici. Cette grille ne montre que le meilleur marché et la meilleure ligue.
+  const { mks, lgs } = topScopes(data);
   const cards = [];
-  if (cfgs[0]) { const c=cfgs[0]; cards.push(`<a class="best-card" href="${configHref(c.code)}"><span class="best-k">Meilleure configuration</span><b>${fmtPct(c.taux)}</b><span>${esc(c.code)} · ${plur(c.joues,'joué','joués')}</span><span class="best-go">Voir la fiche →</span></a>`); }
-  if (mks[0]) { const m=mks[0]; cards.push(`<a class="best-card" href="${marketHref(m.key)}"><span class="best-k">Meilleur marché</span><b>${fmtPct(m.taux)}</b><span>${esc(m.label)} · ${plur(m.n,'match évaluable','matchs évaluables')}</span><span class="best-go">Voir la fiche →</span></a>`); }
-  if (lgs[0]) { const l=lgs[0]; cards.push(`<a class="best-card" href="${leagueHref(l.name)}"><span class="best-k">Meilleure ligue</span><b>${fmtPct(l.stats.taux)}</b><span>${esc(l.name)} · ${plur(l.stats.evaluable,'joué','joués')} · ${l.upcoming} à venir</span><span class="best-go">Voir la fiche →</span></a>`); }
-  if (cfgs[1]) { const c=cfgs[1]; cards.push(`<a class="best-card muted-card" href="${configHref(c.code)}"><span class="best-k">Configuration à suivre</span><b>${fmtPct(c.taux)}</b><span>${esc(c.code)} · ${plur(c.joues,'joué','joués')}</span><span class="best-go">Voir la fiche →</span></a>`); }
+  if (mks[0]) {
+    const m = mks[0];
+    cards.push(`<a class="best-card" href="${marketHref(m.key)}"><span class="best-k">Meilleur marché</span><b class="${tauxClass(m.taux, m.n)}">${fmtPct(m.taux)}</b><span>${esc(m.label)} · ${plur(m.n,'match évaluable','matchs évaluables')}${icText(m.ic95) ? ` · ${icText(m.ic95)}` : ''}</span><span class="best-go">Voir la fiche →</span></a>`);
+  }
+  if (lgs[0]) {
+    const l = lgs[0];
+    const tier = sampleTier(l.stats.evaluable);
+    const lab = tier && l.stats.evaluable < 100 ? ` · ${tier.label}` : '';
+    cards.push(`<a class="best-card" href="${leagueHref(l.name)}"><span class="best-k">Meilleure ligue</span><b class="${tauxClass(l.stats.taux, l.stats.evaluable)}">${fmtPct(l.stats.taux)}</b><span>${esc(l.name)} · ${plur(l.stats.evaluable,'joué','joués')}${icText(l.stats.ic95) ? ` · ${icText(l.stats.ic95)}` : ''}${lab} · ${l.upcoming} à venir</span><span class="best-go">Voir la fiche →</span></a>`);
+  }
   if (!cards.length) return '';
-  return `<div class="sec-head"><h2>Meilleurs résultats</h2><span>Échantillons ≥20 joués d’abord — touchez une carte pour la fiche complète</span></div><div class="best-grid">${cards.join('')}</div>`;
+  return `<div class="sec-head"><h2>Meilleurs marchés et ligues</h2><span>Échantillons ≥100 joués d’abord, sinon ≥20 — touchez une carte pour la fiche complète</span></div><div class="best-grid">${cards.join('')}</div>`;
 }
 function upcomingForTop(data) {
   const { cfgs, mks, lgs } = topScopes(data);
@@ -537,6 +619,12 @@ function upcomingForTop(data) {
   return filtered.slice(0,6);
 }
 function upcomingHtml(data, heading = 'Prochains matchs des meilleurs résultats') {
+  if (isDelayedAccess()) {
+    const hidden = Number(data.overview?.retard?.observations_masquees) || 0;
+    return `<div class="sec-head"><h2>${esc(heading)}</h2><span>Réservé aux abonnés Pro</span></div>
+    <div class="pro-lock"><div><h2 class="pro-title">Matchs récents et à venir réservés aux abonnés Pro</h2>
+    <p>${hidden > 0 ? `${fmtInt(hidden)} observations plus récentes sont masquées. ` : ''}Les visiteurs voient les matchs terminés depuis au moins 48 h. Les données en temps réel, les prochains matchs, les suivis et les alertes Telegram sont réservés aux abonnés Pro.</p></div>${proCtaHtml()}</div>`;
+  }
   const list = upcomingForTop(data);
   if (!list.length) return `<div class="sec-head"><h2>${esc(heading)}</h2><span>Aucun match à venir sur ces périmètres pour le moment</span></div>`;
   const locked = !isProUser();
@@ -572,16 +660,25 @@ export function renderHome(data) {
     ? `<p class="alert alert-warn" role="alert">Chargement incomplet : ${data.loadIssues.map((k) => issueLabels[k] || k).join(', ')} n’a pas pu être chargé. Les autres données restent affichées.</p>`
     : '';
   const motifsCount = (data.patterns?.motifs || []).filter((m) => m.significant).length;
+  const usage = state.proInfo?.usage;
+  const proofHtml = usage && (Number(usage.telegram_opens) >= 20 || Number(usage.alerts_sent) >= 10)
+    ? `<p class="note home-proof">${esc(t('{opens} ouvertures depuis Telegram · {alerts} alertes envoyées', { opens: fmtInt(usage.telegram_opens || 0), alerts: fmtInt(usage.alerts_sent || 0) }))}</p>`
+    : '';
+  const solidConfigs = data.configurations.filter((c) => c.taux != null && c.joues >= 100).length;
   const kpiStripHtml = `<div class="kpi-strip">
     <section><span class="kpi-label">Matchs observés</span><span class="kpi-value">${fmtInt(ov.observations)}</span><span class="muted">source unique</span></section>
     <section><span class="kpi-label">Joués évaluables</span><span class="kpi-value">${fmtInt(data.totalEvaluable?.evaluable ?? 0)}</span><span class="muted">favori présent</span></section>
-    <section><span class="kpi-label">Meilleure configuration</span><span class="kpi-value">${best ? fmtPct(best.taux) : '—'}</span>${best ? sampleBadgeRow(best.joues) : '<span class="muted">≥100 requis pour le héros</span>'}</section>
+    <section><span class="kpi-label">Configurations ≥100 joués</span><span class="kpi-value">${fmtInt(solidConfigs)}</span><span class="muted">échantillon exploitable</span></section>
     <section><span class="kpi-label">Motifs significatifs</span><span class="kpi-value">${fmtInt(motifsCount)}</span><span class="muted">seuil FDR · ≥100 joués</span></section>
   </div>`;
+  const delayed = isDelayedAccess();
+  const hiddenObs = Number(data.overview?.retard?.observations_masquees) || 0;
   return `  <span class="kick">Accueil · Résultats vérifiés</span>
-  ${pageHead('Accueil', 'Ce qui a fonctionné, ce qui n’a pas fonctionné — sur des résultats réels et vérifiés. Aucun gain garanti.')}
-  <div class="intro"><p>Des résultats réels, vérifiés match par match. Aucun gain garanti : seuls les échantillons solides comptent, les petits taux sans matchs joués ne signifient rien.</p><p>Suivez les configurations, marchés et ligues qui tiennent dans la durée — puis recevez leurs prochains matchs en alertes Telegram.</p></div>
-  ${fresh.incident ? `<p class="alert alert-warn"><b>${esc(fresh.label)}.</b>${fresh.latest !== '—' ? ` Dernière observation ${esc(fresh.latest)}.` : ''} Certains chiffres ci-dessous peuvent être incomplets : si le doute persiste, réessayez ou revenez plus tard.</p>` : `<p class="note">Données à jour · dernière observation ${esc(fresh.latest)}</p>`}
+  ${pageHead('Ce qui a vraiment tenu', 'Résultats réels et vérifiés, avec le nombre de matchs derrière chaque chiffre. Outil d’analyse statistique, 18+, aucun gain garanti.', null, true)}
+  ${delayed
+    ? `<p class="note"><b>Données retardées de 48 h</b> · dernière observation visible ${esc(fresh.visibleLatest)}${hiddenObs > 0 ? ` · ${fmtInt(hiddenObs)} observations plus récentes réservées aux abonnés Pro` : ''}</p>`
+    : fresh.incident ? `<p class="alert alert-warn"><b>${esc(fresh.label)}.</b>${fresh.latest !== '—' ? ` Dernière collecte ${esc(fresh.latest)}.` : ''} Certains chiffres ci-dessous peuvent être incomplets : si le doute persiste, réessayez ou revenez plus tard.</p>` : `<p class="note">Données à jour · dernière collecte ${esc(fresh.latest)}</p>`}
+  ${periodNote(data)}
   ${issuesHtml}
   ${alertsHint}
   ${kpiStripHtml}
@@ -601,9 +698,13 @@ export function renderHome(data) {
       </div>
     </div>` : ''}
   ${upcomingHtml(data)}
-  <section class="band"><div><h2>Suivez ce qui tient la route</h2><p>Les configurations à gros échantillons d’abord. Ouvrez une fiche pour décider, puis suivez-la pour recevoir ses prochains matchs. Pour croiser configurations, marchés et ligues, passez par Explorer.</p></div><a class="btn" href="#/explorer">Ouvrir Explorer →</a></section>
   ${renderMotifsSection(data)}
   </div>
+  <section class="home-hero home-hero-compact">
+    <p class="home-promise">Suivez les configurations, marchés et ligues qui tiennent dans la durée — puis recevez leurs prochains matchs en alertes Telegram.</p>
+    <div class="home-hero-cta"><a class="btn btn-primary" href="#/explorer">Voir les résultats vérifiés →</a></div>
+    ${proofHtml}
+  </section>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -616,21 +717,41 @@ function statTiles(items, gridClass = 'kpis-3') {
   return `<div class="kpis ${gridClass}">${items.map(([label, value, cls]) => `<div class="kpi"><span class="kpi-label">${esc(label)}</span><b class="${cls || ''}">${value}</b></div>`).join('')}</div>`;
 }
 
+// Période des matchs joués couverts par les statistiques.
+function periodNote(data) {
+  const p = data?.overview?.periode_jouee || data?.overview?.periode;
+  if (!p?.min || !p?.max) return '';
+  return `<p class="note period-note">Période des matchs joués : du ${esc(isoDateLabel(p.min))} au ${esc(isoDateLabel(p.max))}.</p>`;
+}
+
 function trendNoteHtml({ recent, tauxGlobal, unit = 'matchs', fullPeriod = false } = {}) {
   if (!recent?.fin) return '';
   if (!recent.n) {
-    return `<p class="note"><b>Tendance récente (30 j)</b> : aucun ${unit} sur la fenêtre (depuis le ${esc(recent.depuis || '—')}).</p>`;
+    return `<p class="note"><b>Tendance récente (30 j)</b> : aucun ${unit} sur la fenêtre (depuis le ${esc(isoDateLabel(recent.depuis || '—'))}).</p>`;
   }
-  if (fullPeriod) {
-    return `<p class="note"><b>Depuis le ${esc(recent.depuis || '—')}</b> (toute la période observée) : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit}.</p>`;
-  }
+  if (fullPeriod) return '';
   const delta = recent.taux != null && tauxGlobal != null ? Math.round((recent.taux - tauxGlobal) * 10) / 10 : null;
   const arrow = delta == null ? '' : delta >= 2 ? 'en progrès' : delta <= -2 ? 'en retrait' : 'stable';
-  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit} (depuis le ${esc(recent.depuis)}) contre ${fmtPct(tauxGlobal)} sur toute la période${arrow ? ` — ${arrow}` : ''}.</p>`;
+  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(recent.taux)} sur ${recent.n} ${unit} (depuis le ${esc(isoDateLabel(recent.depuis))}) contre ${fmtPct(tauxGlobal)} sur toute la période${arrow ? ` — ${arrow}` : ''}.</p>`;
 }
 // La fenêtre « récente » couvre tout l’historique quand le jeu de données
-// est plus jeune qu’elle : ne pas la présenter comme une tendance.
-const recentIsFullPeriod = (data, recent) => Boolean(recent?.depuis && data?.overview?.periode?.min && recent.depuis <= data.overview.periode.min);
+// est plus jeune qu’elle (ou quand elle contient déjà tout l’échantillon) :
+// ne pas la présenter comme une tendance.
+const recentCount = (recent) => {
+  if (!recent) return null;
+  if (isNumSafe(recent.evaluable)) return +recent.evaluable;
+  if (isNumSafe(recent.n)) return +recent.n;
+  return null;
+};
+const recentCoversAll = (recent, total) => {
+  const n = recentCount(recent);
+  return n != null && isNumSafe(total) && n >= +total;
+};
+const recentIsFullPeriod = (data, recent, total = null) => {
+  if (recentCoversAll(recent, total)) return true;
+  const datasetMin = data?.overview?.periode_jouee?.min || data?.overview?.periode?.min;
+  return Boolean(recent?.depuis && datasetMin && recent.depuis <= datasetMin);
+};
 
 function intensitesHtml(c) {
   const labels = { equilibre: 'Équilibre', faible: 'Faible', moderee: 'Modérée', forte: 'Forte', extreme: 'Extrême' };
@@ -655,13 +776,12 @@ export function renderConfigurationDetail(data, code) {
 
   // Échelle unique d'échantillon (cf. GLOSSARY.md), via sampleBadge.
   const sampleWarn = sampleBadge(c.joues);
-  const datasetMin = data.overview?.periode?.min || null;
-  const recentFull = Boolean(c.recent?.depuis && datasetMin && c.recent.depuis <= datasetMin);
+  const recentFull = recentIsFullPeriod(data, c.recent, c.joues);
   return `${backLink('#/')}
   <div class="detail-head">
     <div>
       <p class="eyebrow">Configuration</p>
-      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}<span>${esc(c.code)}</span></h1>
+      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}</h1>
       <p class="page-sub">${esc(c.label)}</p>
       <p>${sampleWarn}
       ${c.complete ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}</p>
@@ -670,12 +790,13 @@ export function renderConfigurationDetail(data, code) {
     ${followHeadButtons({ cfg: c.code })}
   </div>
   ${statTiles([
-    ['Taux de confirmation Résultat (1X2)', fmtPct(c.taux), tauxClass(c.taux)],
+    ['Taux de confirmation (1X2)', `${fmtPct(c.taux)}${withIc(c.ic95)}`, tauxClass(c.taux, c.joues)],
     ['Matchs joués évaluables', fmtInt(c.joues)],
     bestTile(c.bestRoi ?? bestMarketRoi(c.marches)),
-    ['Précision (Brier ' + fmtBrier(c.brier) + ')', precisionLabel(c.brier)],
+    ['Précision (1X2) (Brier ' + fmtBrier(c.brier) + ')', precisionLabel(c.brier)],
   ], 'kpis-4')}
   ${proofLineHtml(c.joues)}
+  ${periodNote(data)}
   ${recentPanelHtml(c, recentFull)}
   <details class="comptages">
     <summary>Détail des comptages</summary>
@@ -688,7 +809,7 @@ export function renderConfigurationDetail(data, code) {
   </details>
   ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration')}
   ${body}
-  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur.</p>
+  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 6 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -717,13 +838,12 @@ export function renderMarginalDetail(data, code) {
   else if (tab === 'matchs') body = configMatchesHtml(data, c);
   else if (tab === 'mouvements') body = configMovementsHtml(data, c);
   else body = configMarketsHtml(c);
-  const datasetMin = data.overview?.periode?.min || null;
-  const recentFull = Boolean(c.recent?.depuis && datasetMin && c.recent.depuis <= datasetMin);
+  const recentFull = recentIsFullPeriod(data, c.recent, c.joues);
   return `${backLink(back)}
   <div class="detail-head">
     <div>
       <p class="eyebrow">Configuration marginale</p>
-      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}<span>${esc(c.code)}</span></h1>
+      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(c.code)}</h1>
       <p class="page-sub">${esc(c.label)}</p>
       <p>${sampleBadge(c.joues)}
       <span class="badge muted">${plur(blocks.known, 'bloc connu', 'blocs connus')} · ${plur(blocks.libres, 'bloc libre', 'blocs libres')}</span></p>
@@ -732,12 +852,13 @@ export function renderMarginalDetail(data, code) {
     ${followHeadButtons({ cfg: c.code })}
   </div>
   ${statTiles([
-    ['Taux de confirmation Résultat (1X2)', fmtPct(c.taux), tauxClass(c.taux)],
+    ['Taux de confirmation (1X2)', `${fmtPct(c.taux)}${withIc(c.ic95)}`, tauxClass(c.taux, c.joues)],
     ['Matchs joués évaluables', fmtInt(c.joues)],
     bestTile(c.bestRoi ?? bestMarketRoi(c.marches)),
-    ['Précision (Brier ' + fmtBrier(c.brier) + ')', precisionLabel(c.brier)],
+    ['Précision (1X2) (Brier ' + fmtBrier(c.brier) + ')', precisionLabel(c.brier)],
   ], 'kpis-4')}
   ${proofLineHtml(c.joues)}
+  ${periodNote(data)}
   ${recentPanelHtml(c, recentFull)}
   <details class="comptages">
     <summary>Détail des comptages</summary>
@@ -750,7 +871,7 @@ export function renderMarginalDetail(data, code) {
   </details>
   ${detailSelectorHtml([['marches', 'Marchés'], ['ligues', 'Ligues'], ['matchs', 'Matchs'], ['mouvements', 'Mouvements']], tab, 'Détail de la configuration marginale')}
   ${body}
-  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur.</p>
+  <p class="note">ROI simulé : mise fixe de 1 unité sur des résultats passés. Indicateur passé, pas une promesse de gain futur. « Meilleur marché » = meilleur des 6 marchés testés sur ce périmètre ; sous 50 paris cotés, le ROI reste indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -773,7 +894,7 @@ function crossRelatedRows(data, type, a, b) {
   if (type === 'config-ligue') {
     const c = data.configurations.find((x) => x.code === a);
     const mkRows = Object.entries(c?.par_ligue_marche?.[b] || {}).slice(0, 6).map(([mk, m]) => linkRow(
-      marketHref(mk), marketLabel(mk),
+      marketHref(mk), goalMarketLabel(mk, m.favorite || null),
       `${plur(m.n, 'match évaluable', 'matchs évaluables')} dans cette ligue`,
       m.taux, m.roi_indicatif ? { pooled: true, roiPct: roiFrom(m.roi_indicatif) } : null,
     ));
@@ -789,12 +910,12 @@ function crossRelatedRows(data, type, a, b) {
       .sort((x, y) => y.m.n - x.m.n).slice(0, 5)
       .map(({ lg, m }) => linkRow(
         configLigueHref(a, lg), lg,
-        `${marketLabel(b)} dans cette ligue · ${plur(m.n, 'match évaluable', 'matchs évaluables')}`,
+        `${goalMarketLabel(b, m.favorite || null)} dans cette ligue · ${plur(m.n, 'match évaluable', 'matchs évaluables')}`,
         m.taux, m.roi_indicatif ? { pooled: true, roiPct: roiFrom(m.roi_indicatif) } : null,
       ));
     const otherMk = buildExplorerRows(data, 'cfg-mk')
       .filter((r) => r.cfg === a && r.mk !== b).sort(byVolume).slice(0, 5)
-      .map((r) => linkRow(configMarcheHref(a, r.mk), marketLabel(r.mk), plur(r.n, 'match évaluable', 'matchs évaluables'), r.taux, rowBest(r)));
+      .map((r) => linkRow(configMarcheHref(a, r.mk), goalMarketLabel(r.mk, r.favorite || null), plur(r.n, 'match évaluable', 'matchs évaluables'), r.taux, rowBest(r)));
     return section('Par ligue, pour ce marché', lgRows) + section('Autres marchés de cette configuration', otherMk);
   }
   if (type === 'marche-ligue') {
@@ -816,7 +937,7 @@ function crossRelatedRows(data, type, a, b) {
     .sort((x, y) => y.n - x.n).slice(0, 5)
     .map((cell) => linkRow(
       marcheLigueHref(b, cell.league), cell.league,
-      `${plur(cell.n, 'match évaluable', 'matchs évaluables')} pour ${marketLabel(b)}`,
+      `${plur(cell.n, 'match évaluable', 'matchs évaluables')} pour ${goalMarketLabel(b, cell.favorite || null)}`,
       cell.taux, cell.roi_indicatif ? { pooled: true, roiPct: roiFrom(cell.roi_indicatif) } : null,
     ));
   const otherMk = buildExplorerRows(data, 'zone-mk')
@@ -836,30 +957,31 @@ export function renderCrossDetail(data, type, a, b) {
   let parents = [];
   let scope = {};
   let mkKey = null;
-  let tauxLabel = 'Taux de confirmation Résultat (1X2)';
+  let tauxLabel = 'Taux de confirmation (1X2)';
+  const rowMkLabel = (key) => goalMarketLabel(key, row.favorite || null);
   if (type === 'config-ligue') {
     title = `${cfgOf(a)?.label || signatureLabel(a)} · ${b}`;
     parents = [[configHref(a), 'Configuration'], [leagueHref(b), 'Ligue']];
     scope = { cfg: a, lg: b };
   } else if (type === 'config-marche') {
-    title = `${cfgOf(a)?.label || signatureLabel(a)} · ${marketLabel(b)}`;
+    title = `${cfgOf(a)?.label || signatureLabel(a)} · ${rowMkLabel(b)}`;
     parents = [[configHref(a), 'Configuration'], [marketHref(b), 'Marché']];
     scope = { cfg: a, mk: b };
     mkKey = b;
-    tauxLabel = `Taux du marché ${marketLabel(b)}`;
+    tauxLabel = `Taux du marché ${rowMkLabel(b)}`;
   } else if (type === 'marche-ligue') {
-    title = `${marketLabel(a)} · ${b}`;
+    title = `${rowMkLabel(a)} · ${b}`;
     parents = [[marketHref(a), 'Marché'], [leagueHref(b), 'Ligue']];
     if (zoneOfLeague(b) !== b) parents.push([zoneHref(zoneOfLeague(b)), 'Zone']);
     scope = { mk: a, lg: b };
     mkKey = a;
-    tauxLabel = `Taux du marché ${marketLabel(a)}`;
+    tauxLabel = `Taux du marché ${rowMkLabel(a)}`;
   } else {
-    title = `${a} · ${marketLabel(b)}`;
+    title = `${a} · ${rowMkLabel(b)}`;
     parents = [[zoneHref(a), 'Zone'], [marketHref(b), 'Marché']];
     scope = { zone: a, mk: b };
     mkKey = b;
-    tauxLabel = `Taux du marché ${marketLabel(b)}`;
+    tauxLabel = `Taux du marché ${rowMkLabel(b)}`;
   }
   const roiBest = row.roiLabel ? { label: row.roiLabel, roiPct: row.roi } : row.roi != null ? { pooled: true, roiPct: row.roi } : null;
   const [roiTileLabel, roiTileValue, roiTileCls] = bestTile(roiBest);
@@ -880,11 +1002,12 @@ export function renderCrossDetail(data, type, a, b) {
     ${followHeadButtons(scope)}
   </div>
   ${statTiles([
-    [tauxLabel, fmtPct(row.taux), tauxClass(row.taux)],
+    [tauxLabel, `${fmtPct(row.taux)}${withIc(row.ic95)}`, tauxClass(row.taux, row.n)],
     [isZone ? 'Évaluations (tous marchés)' : 'Matchs joués évaluables', fmtInt(row.n)],
     [roiTileLabel, roiTileValue, roiTileCls],
     ['Précision (Brier ' + fmtBrier(row.brier) + ')', precisionLabel(row.brier)],
   ], 'kpis-4')}
+  ${periodNote(data)}
   ${roiBest ? '' : '<p class="note">ROI indisponible : aucun pari coté dans ce périmètre, le ROI n’est pas calculable.</p>'}
   ${isZone ? '' : proofLineHtml(row.n)}
   ${crossRelatedRows(data, type, a, b)}
@@ -900,14 +1023,12 @@ function recentPanelHtml(c, fullPeriod = false) {
   const r = c.recent;
   if (!r?.fin) return '';
   if (!r.evaluable) {
-    return `<p class="note"><b>Tendance récente (30 j)</b> : aucun match joué évaluable depuis le ${esc(isoDayLabel(r.depuis))}.</p>`;
+    return `<p class="note"><b>Tendance récente (30 j)</b> : aucun match joué évaluable depuis le ${esc(isoDateLabel(r.depuis))}.</p>`;
   }
-  if (fullPeriod) {
-    return `<p class="note"><b>Depuis le ${esc(isoDayLabel(r.depuis))}</b> (toute la période observée) : taux ${fmtPct(r.taux)} sur ${plur(r.evaluable, 'match joué', 'matchs joués')}.</p>`;
-  }
+  if (fullPeriod) return '';
   const delta = r.taux != null && c.taux != null ? Math.round((r.taux - c.taux) * 10) / 10 : null;
   const arrow = delta == null ? '' : delta >= 2 ? 'en progrès' : delta <= -2 ? 'en retrait' : 'stable';
-  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(r.taux)} sur ${plur(r.evaluable, 'match joué', 'matchs joués')} (depuis le ${esc(isoDayLabel(r.depuis))}) contre ${fmtPct(c.taux)} sur toute la période${arrow ? ` — ${arrow}` : ''}.</p>`;
+  return `<p class="note"><b>Tendance récente (30 j)</b> : taux ${fmtPct(r.taux)} sur ${plur(r.evaluable, 'match joué', 'matchs joués')} (depuis le ${esc(isoDateLabel(r.depuis))}) contre ${fmtPct(c.taux)} sur toute la période${arrow ? ` — ${arrow}` : ''}. ${icText(r.ic95)}</p>`;
 }
 
 function configMarketsHtml(c) {
@@ -916,8 +1037,8 @@ function configMarketsHtml(c) {
   return `<div class="card-list">${entries.map(([key, m]) => {
     const label = goalMarketLabel(key, m.favorite || null);
     return `<a class="grow-row" href="${marketHref(key)}">
-      <span class="grow"><b>${esc(label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(key, m.favorite) || '—')}</span>${meter(m.brier)}<span class="muted">Précision ${precisionLabel(m.brier)} (Brier ${fmtBrier(m.brier)})</span></span>
-      <span class="mrow-metric"><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b>${roiHtml(roiFrom(m.roi_indicatif))}</span>
+      <span class="grow"><b>${esc(label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(key, m.favorite) || 'Non disponible')}${icText(m.ic95) ? ` · ${icText(m.ic95)}` : ''}</span>${meter(m.brier)}<span class="muted">Précision ${precisionLabel(m.brier)} (Brier ${fmtBrier(m.brier)})</span></span>
+      <span class="mrow-metric"><b class="${tauxClass(m.taux, m.n)}">${fmtPct(m.taux)}</b>${roiHtml(roiFrom(m.roi_indicatif), m.roi_indicatif?.staked)}</span>
     </a>`;
   }).join('')}</div>`;
 }
@@ -940,7 +1061,7 @@ function configLeaguesHtml(data, c) {
     return `<a class="grow-row" href="${leagueHref(x.name)}">
       <span class="dot-avatar" style="background:${st.color};color:${st.ink || '#fff'}">${esc(st.short)}</span>
       <span class="grow"><b>${esc(x.name)}</b><span class="muted">${plur(x.n, 'match dans la configuration', 'matchs dans la configuration')}</span></span>
-      <span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span>
+      <span class="mrow-metric"><b class="${tauxClass(x.taux, x.n)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span>
     </a>`;
   }).join('')}</div>`;
 }
@@ -998,8 +1119,8 @@ function configMatchesHtml(data, c) {
 export function marketRow(m) {
   return `<a class="grow-row" href="${marketHref(m.key)}">
     <span class="dot-avatar avatar-taux" style="background:${m.taux != null && m.taux >= 60 ? 'var(--good-bg)' : 'var(--chip-bg)'}">${esc(m.short[0] || 'M')}</span>
-    <span class="grow"><b>${esc(m.label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Précision ${precisionLabel(m.brier)}</span>${meter(m.brier)}</span>
-    <span class="mrow-metric"><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b>${roiHtml(m.roi)}</span>
+    <span class="grow"><b>${esc(m.label)}</b><span class="muted">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Précision ${precisionLabel(m.brier)}${icText(m.ic95) ? ` · ${icText(m.ic95)}` : ''}</span>${meter(m.brier)}</span>
+    <span class="mrow-metric"><b class="${tauxClass(m.taux, m.n)}">${fmtPct(m.taux)}</b>${roiHtml(m.roi, m.roiStaked)}</span>
   </a>`;
 }
 
@@ -1011,10 +1132,18 @@ export function renderMarketDetail(data, key) {
   const ranked = data.configurations
     .map((c) => {
       const f = c.marches?.[key];
-      return f ? { code: c.code, label: c.label, n: f.n, taux: f.taux, brier: f.brier, roi: roiFrom(f.roi_indicatif) } : null;
+      if (!f) return null;
+      const ic95 = Array.isArray(f.ic95) ? f.ic95 : null;
+      return { code: c.code, label: c.label, n: f.n, taux: f.taux, brier: f.brier, ic95, roi: roiFrom(f.roi_indicatif), staked: f.roi_indicatif?.staked };
     })
     .filter(Boolean)
-    .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
+    // Classement par borne basse de confiance : un 98 % sur 43 matchs ne
+    // passe plus devant un 92 % sur 300 matchs.
+    .sort((a, b) => {
+      const sa = a.ic95?.[0] ?? wilsonLow(a.taux, a.n) ?? -1;
+      const sb = b.ic95?.[0] ?? wilsonLow(b.taux, b.n) ?? -1;
+      return sb - sa || (b.n ?? 0) - (a.n ?? 0);
+    });
   // Classement prioritaire aux échantillons solides (>=20, cf. glossaire) :
   // sans seuil, la tête serait du bruit a 2 matchs et 100 %.
   const pool = ranked.filter((x) => x.n >= 20);
@@ -1024,13 +1153,18 @@ export function renderMarketDetail(data, key) {
     ? `<p class="note">Scores de mi-temps manquants pour ${plur(maxMarketN - m.n, 'match', 'matchs')} : ce marché est évalué sur ${plur(m.n, 'match', 'matchs')} seulement.</p>`
     : '';
   const configsBody = `${!pool.length && ranked.length ? '<p class="note">Aucune configuration n’atteint 20 matchs évaluables sur ce marché : classement indicatif, à lire avec prudence.</p>' : ''}
-  ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}`;
+  ${shownRanked.length ? `<div class="card-list">${shownRanked.map((x) => `<a class="grow-row" href="${configHref(x.code)}"><span class="grow"><b>${esc(x.label)}</b><span class="muted mono">${esc(x.code)}</span><span class="muted">${plur(x.n, 'match évaluable', 'matchs évaluables')}${x.ic95 ? ` · ${icText(x.ic95)}` : ''}${sampleBadgeRow(x.n) ? ` · ${sampleBadgeRow(x.n)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux, x.n)}">${fmtPct(x.taux)}</b>${roiHtml(x.roi, x.staked)}</span></a>`).join('')}</div>` : '<p class="empty">Aucune configuration pour ce marché.</p>'}`;
   const matchesBody = detailMatchesSectionHtml(page, 'Aucun match associé à ce marché pour le moment.', key);
   return `${backLink('#/explorer')}
-  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || '—')}</p></div>${followHeadButtons({ mk: m.key })}</div>
+  <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(m.label || marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || 'Non disponible')}</p></div>${followHeadButtons({ mk: m.key })}</div>
   ${htNote}
-  ${statTiles([['Taux', fmtPct(m.taux), tauxClass(m.taux)], ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)], ['ROI du marché (tous matchs)', fmtRoi(m.roi), m.roi >= 0 ? 'good' : 'bad']])}
-  ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'matchs', fullPeriod: recentIsFullPeriod(data, m.recent) })}
+  ${statTiles([
+    ['Taux du marché', `${fmtPct(m.taux)}${withIc(m.ic95)}`, tauxClass(m.taux, m.n)],
+    ['Précision (Brier ' + fmtBrier(m.brier) + ')', precisionLabel(m.brier)],
+    ['ROI du marché (tous matchs)', `${fmtRoi(m.roi)}${thinRoi(m.roiStaked) ? `<small class="kpi-sub">${ROI_THIN_NOTE}</small>` : ''}`, thinRoi(m.roiStaked) ? 'muted' : m.roi >= 0 ? 'good' : 'bad'],
+  ])}
+  ${periodNote(data)}
+  ${trendNoteHtml({ recent: m.recent, tauxGlobal: m.taux, unit: 'matchs', fullPeriod: recentIsFullPeriod(data, m.recent, m.n) })}
   ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail du marché')}
   ${tab === 'matchs' ? matchesBody : `<section class="section"><h2>Configurations classées sur ce marché</h2>${configsBody}</section>`}
   <p class="foot">${FOOT}</p>`;
@@ -1038,19 +1172,30 @@ export function renderMarketDetail(data, key) {
 
 /* ---------- Ligues ---------- */
 
+// Liste des configurations d'une ligue/zone : seules celles à ≥20 joués
+// sont classées. Sans échantillon qualifié, les petites observations sont
+// repliées et non classées (jamais de #1 à 1–5 matchs en tête).
+function scopeConfigsHtml(data, pool, all, { titleQualified, titleSmall, emptyLabel }) {
+  const qualified = pool.length > 0;
+  const row = (x, i, ranked) => `<a class="grow-row" href="${configHref(x.code)}">${ranked ? `<span class="rank">#${i + 1}</span>` : ''}<span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${x.ic95 ? ` · ${icText(x.ic95)}` : ''}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux, x.evaluable)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span></a>`;
+  if (qualified) {
+    return `<section class="section"><h2>${esc(titleQualified)}</h2><div class="card-list">${pool.slice(0, 5).map((x, i) => row(x, i, true)).join('')}</div></section>`;
+  }
+  const small = [...all].sort((a, b) => (b.evaluable ?? 0) - (a.evaluable ?? 0)).slice(0, 5);
+  return `<section class="section"><h2>${esc(titleSmall)}</h2>
+    <p class="note">Aucune configuration n’atteint 20 matchs joués évaluables ici : pas de classement fiable pour le moment.</p>
+    ${small.length ? `<details class="small-sample"><summary>Voir les configurations observées (moins de 20 joués, non classées)</summary><div class="card-list">${small.map((x, i) => row(x, i, false)).join('')}</div></details>` : `<p class="empty">${esc(emptyLabel)}</p>`}
+  </section>`;
+}
+
 export function renderZoneDetail(data, name) {
   const z = (data.zones || []).find((x) => x.name === name);
   if (!z) return notFoundHtml('Cette zone');
   const tab = state.detailTab === 'matchs' ? 'matchs' : 'configurations';
   const page = state.detailPage?.key === `zone:${name}|all|all` ? state.detailPage : null;
   const counts = page?.counts || null;
-  const stats = counts
-    ? {
-        evaluable: counts.evaluable,
-        taux: counts.evaluable ? Math.round((counts.hits / counts.evaluable) * 1000) / 10 : null,
-        brier: counts.brier,
-      }
-    : { evaluable: null, taux: z.taux, brier: z.brier };
+  // Mêmes chiffres que la note de tendance : source performance unique.
+  const stats = { evaluable: counts ? counts.evaluable : null, taux: z.taux, brier: z.brier, ic95: z.ic95 };
   const bestAll = data.configurations
     .map((c) => {
       // par_ligue_marche est indexé par ligue, jamais par zone : meilleur
@@ -1080,20 +1225,25 @@ export function renderZoneDetail(data, name) {
       return { code: c.code, label: c.label, evaluable, taux: Math.round((hits / evaluable) * 1000) / 10, bestRoi };
     })
     .filter(Boolean)
-    .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
+    .sort((a, b) => (wilsonLow(b.taux, b.evaluable) ?? -1) - (wilsonLow(a.taux, a.evaluable) ?? -1) || (b.evaluable ?? 0) - (a.evaluable ?? 0));
   const bestPool = bestAll.filter((x) => x.evaluable >= 20);
-  const bestQualified = bestPool.length > 0;
-  const best = (bestQualified ? bestPool : bestAll).slice(0, 5);
   const sub = counts
     ? `${counts.evaluable} joués évaluables · ${counts.up} à venir`
     : 'Chargement des compteurs…';
-  const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette zone (échantillons ≥20)' : 'Configurations observées dans cette zone'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette zone.</p>'}
-  </section>`;
+  const configsBody = scopeConfigsHtml(data, bestPool, bestAll, {
+    titleQualified: 'Meilleures configurations dans cette zone (échantillons ≥20)',
+    titleSmall: 'Configurations observées dans cette zone',
+    emptyLabel: 'Pas encore de match joué dans cette zone.',
+  });
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Zone</p><h1 tabindex="-1">${esc(z.name)}</h1><p class="page-sub">${sub}</p></div>${followHeadButtons({ zone: z.name })}</div>
-  ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(z.bestRoi)])}
-  ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, z.recent) })}
+  ${statTiles([
+    ['Taux de confirmation (tous marchés)', `${fmtPct(stats.taux)}${withIc(z.ic95)}`, tauxClass(stats.taux, stats.evaluable)],
+    ['Précision (Brier, tous marchés)', precisionLabel(stats.brier)],
+    bestTile(z.bestRoi),
+  ])}
+  ${periodNote(data)}
+  ${trendNoteHtml({ recent: z.recent, tauxGlobal: stats.taux, unit: 'évaluations (tous marchés)', fullPeriod: recentIsFullPeriod(data, z.recent, z.n) })}
   ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la zone')}
   ${tab === 'matchs' ? detailMatchesSectionHtml(page, 'Aucun match dans cette zone.') : configsBody}
   <p class="foot">${FOOT}</p>`;
@@ -1105,37 +1255,38 @@ export function renderLeagueDetail(data, name) {
   const tab = state.detailTab === 'matchs' ? 'matchs' : 'configurations';
   const page = state.detailPage?.key === `league:${name}|all|all` ? state.detailPage : null;
   const counts = page?.counts || null;
-  const stats = counts
-    ? {
-        evaluable: counts.evaluable,
-        taux: counts.evaluable ? Math.round((counts.hits / counts.evaluable) * 1000) / 10 : null,
-        brier: counts.brier,
-      }
-    : l.stats;
+  // Le bandeau et la note de tendance lisent le même compte 1X2 (performance),
+  // jamais un mélange entre compteur de page et compte serveur.
+  const stats = l.stats;
   const upcomingCount = counts ? counts.up : l.upcoming;
   const bestAll = data.configurations
     .map((c) => {
       const bestRoi = configLeagueRoi(c, name);
       const r = c.roi_par_ligue?.[name];
       if (r && Number.isFinite(r.taux)) {
-        return { code: c.code, label: c.label, evaluable: r.evaluable ?? 0, taux: r.taux, bestRoi };
+        return { code: c.code, label: c.label, evaluable: r.evaluable ?? 0, taux: r.taux, ic95: r.ic95 ?? null, bestRoi };
       }
       const local = evaluableStats(c.own.filter((m) => m.league === name));
-      return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux, bestRoi } : null;
+      return local.evaluable ? { code: c.code, label: c.label, evaluable: local.evaluable, taux: local.taux, ic95: null, bestRoi } : null;
     })
     .filter(Boolean)
-    .sort((a, b) => (b.taux ?? -1) - (a.taux ?? -1));
+    .sort((a, b) => (wilsonLow(b.taux, b.evaluable) ?? -1) - (wilsonLow(a.taux, a.evaluable) ?? -1) || (b.evaluable ?? 0) - (a.evaluable ?? 0));
   const bestPool = bestAll.filter((x) => x.evaluable >= 20);
-  const bestQualified = bestPool.length > 0;
-  const best = (bestQualified ? bestPool : bestAll).slice(0, 5);
   const fallbackPage = page || { matchs: [...l.matches].sort((a, b) => b.at - a.at).slice(0, 20), total: l.matches.length };
-  const configsBody = `<section class="section"><h2>${bestQualified ? 'Meilleures configurations dans cette ligue (échantillons ≥20)' : 'Configurations observées dans cette ligue'}</h2>
-  ${best.length ? `<div class="card-list">${best.map((x, i) => `<a class="grow-row" href="${configHref(x.code)}"><span class="rank">#${i + 1}</span><span class="grow"><b>${esc(x.label)}</b><span class="muted">${plur(x.evaluable, 'joué', 'joués')}${sampleBadgeRow(x.evaluable) ? ` · ${sampleBadgeRow(x.evaluable)}` : ''}</span></span><span class="mrow-metric"><b class="${tauxClass(x.taux)}">${fmtPct(x.taux)}</b>${bestRoiHtml(x.bestRoi)}</span></a>`).join('')}</div>` : '<p class="empty">Pas encore de match joué dans cette ligue.</p>'}
-  </section>`;
+  const configsBody = scopeConfigsHtml(data, bestPool, bestAll, {
+    titleQualified: 'Meilleures configurations dans cette ligue (échantillons ≥20)',
+    titleSmall: 'Configurations observées dans cette ligue',
+    emptyLabel: 'Pas encore de match joué dans cette ligue.',
+  });
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followHeadButtons({ lg: l.name })}</div>
-  ${statTiles([['Taux Résultat (1X2)', fmtPct(stats.taux), tauxClass(stats.taux)], ['Précision (Brier ' + fmtBrier(stats.brier) + ')', precisionLabel(stats.brier)], bestTile(l.bestRoi)])}
-  ${trendNoteHtml({ recent: l.recent, tauxGlobal: stats.taux, unit: 'évaluations', fullPeriod: recentIsFullPeriod(data, l.recent) })}
+  ${statTiles([
+    ['Taux de confirmation (1X2)', `${fmtPct(stats.taux)}${withIc(stats.ic95)}`, tauxClass(stats.taux, stats.evaluable)],
+    ['Précision (Brier, 1X2)', precisionLabel(stats.brier)],
+    bestTile(l.bestRoi),
+  ])}
+  ${periodNote(data)}
+  ${trendNoteHtml({ recent: l.stats.recent || l.recent, tauxGlobal: stats.taux, unit: 'matchs (1X2)', fullPeriod: recentIsFullPeriod(data, l.stats.recent || l.recent, stats.evaluable) })}
   ${detailSelectorHtml([['configurations', 'Configurations'], ['matchs', 'Matchs']], tab, 'Détail de la ligue')}
   ${tab === 'matchs' ? detailMatchesSectionHtml(fallbackPage, 'Aucun match dans cette ligue.') : configsBody}
   <p class="foot">${FOOT}</p>`;
@@ -1149,7 +1300,7 @@ function matchMovementsHtml(id) {
   const items = mv?.items || [];
   if (mv?.error && !items.length) return detailErrorHtml('movements-retry');
   if (!items.length) return '<p class="empty">Aucun mouvement mesurable pour ce match (un seul relevé de cotes).</p>';
-  return `<div class="card-list">${items.map((it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(marketLabel(it.market))} · ${esc(favoriteLabel(it.market, it.side) || it.side)}</b><span class="muted">${esc(isoDayLabel(it.date))}</span></span><span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span></div>`).join('')}</div>`;
+  return `<div class="card-list">${items.map((it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(marketLabel(it.market))} · ${esc(favoriteLabel(it.market, it.side) || it.side)}</b><span class="muted">${esc(isoDayLabel(it.date))}</span></span><span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pts)</span></span></div>`).join('')}</div>`;
 }
 
 export function renderMatchDetail(data, id) {
@@ -1165,15 +1316,15 @@ export function renderMatchDetail(data, id) {
   <div class="panel verdict-band">
     <div class="verdict-main">
       ${m.up
-        ? `<span class="muted">Favori Résultat (1X2)</span><b>${esc(m.favLabel || '—')}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}</b>`
-        : `<span class="muted">Score final</span><b>${esc(m.score || '—')}</b>`}
+        ? `<span class="muted">Favori Résultat (1X2)</span><b>${m.favLabel ? `${esc(m.favLabel)}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}` : 'Non disponible'}</b>`
+        : `<span class="muted">Score final</span><b>${esc(m.score || 'Non disponible')}</b>`}
     </div>
     <div class="verdict-side">
       <p class="verdict-badges">${m.up ? '<span class="badge">À venir</span>' : m.res === 'c' ? '<span class="badge good">Favori confirmé</span>' : m.res === 'i' ? '<span class="badge bad">Favori infirmé</span>' : '<span class="badge muted">Non évaluable</span>'}
       ${m.complet ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}
       ${m.verified === true ? '<span class="badge good">Score vérifié</span>' : m.verified === false ? '<span class="badge warn">Score contesté</span>' : ''}</p>
       ${cfg
-        ? `<p class="verdict-proof">Configuration de ce match : <a href="${configHref(cfg.code)}"><b class="mono">${esc(cfg.code)}</b></a> · taux Résultat (1X2) ${fmtPct(cfg.taux)} · ${plur(cfg.joues, 'joué', 'joués')} ${sampleBadgeRow(cfg.joues)}</p>
+        ? `<p class="verdict-proof">Configuration de ce match : <a href="${configHref(cfg.code)}"><b class="mono">${esc(cfg.code)}</b></a> · taux de confirmation (1X2) ${fmtPct(cfg.taux)} · ${plur(cfg.joues, 'joué', 'joués')} ${sampleBadgeRow(cfg.joues)}</p>
            ${proofLineHtml(cfg.joues)}
            ${followButton({ cfg: cfg.code })}`
         : m.league
@@ -1184,19 +1335,18 @@ export function renderMatchDetail(data, id) {
   <section class="panel">
     <h2>Résultat</h2>
     <dl class="facts">
-      <div><dt>Score</dt><dd>${esc(m.score || '—')}</dd></div>
-      <div><dt>Mi-temps</dt><dd>${esc(m.ht || '—')}</dd></div>
-      <div><dt>Favori Résultat (1X2)</dt><dd>${esc(m.favLabel || '—')}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}</dd></div>
-      <div><dt>Marchés couverts</dt><dd>${m.marketsCount ?? '—'} / 6</dd></div>
+      <div><dt>Mi-temps</dt><dd>${m.ht ? esc(m.ht) : 'Non disponible'}</dd></div>
+      <div><dt>Marchés couverts</dt><dd>${m.marketsCount != null ? `${m.marketsCount} / 6` : 'Non disponible'}</dd></div>
     </dl>
+    ${!m.up && m.res ? `<p class="note">${m.res === 'c' ? 'Favori confirmé : le favori Résultat (1X2) correspond au score final.' : 'Favori infirmé : le favori Résultat (1X2) ne correspond pas au score final.'} ${glossaryLink('Comprendre', 'confirme-infirme')}</p>` : ''}
   </section>
   <section class="panel">
     <h2>Signature de ce match</h2>
-    <p>${m.signature ? signatureBlocksHtml(m.signature) : '—'} <b class="mono">${esc(m.signature || '—')}</b></p>
+    <p>${m.signature ? signatureBlocksHtml(m.signature) : 'Non disponible'}</p>
     ${signatureLegendHtml()}
     <div class="inline-links">
       <a href="${leagueHref(m.league)}"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}</a>
-      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la configuration (taux ${fmtPct(cfg.taux)}, ${plur(cfg.joues, 'joué', 'joués')})</a>` : ''}
+      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la fiche de la configuration</a>` : ''}
     </div>
   </section>
   ${m.concordance ? `<section class="panel">
@@ -1207,10 +1357,11 @@ export function renderMatchDetail(data, id) {
       <div><dt>Contradictions</dt><dd>${plur(m.concordance.contradictions, 'marché', 'marchés')}</dd></div>
       <div><dt>Profil de buts</dt><dd>${m.coherent ? 'Cohérent' : 'Incohérent'}</dd></div>
     </dl>
-    <p class="note">Convergences : marchés où tous les bookmakers désignent la même issue favorite — un signal d'accord, pas une preuve en soi.</p>
+    <p class="note">Convergences : marchés où tous les bookmakers désignent la même issue favorite — un signal d'accord, pas une preuve en soi. Profil de buts : direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts ; « cohérent » signifie que ces trois lignes vont dans le même sens.</p>
   </section>` : ''}
   <section class="panel">
-    <h2>Mouvements de cotes</h2>
+    <h2>Mouvements de probabilité</h2>
+    <p class="note">Évolution des probabilités implicites (%) entre l'ouverture et le dernier relevé. Les écarts sont en points de pourcentage.</p>
     ${matchMovementsHtml(id)}
   </section>
   <p class="foot">${FOOT}</p>`;
@@ -1225,15 +1376,19 @@ export function renderFollows(data, embedded = false) {
     // Recommandations de démarrage sur preuve suffisante (≥20 joués
     // évaluables, cf. glossaire) : jamais un artefact de petit échantillon
     // ni la première ligue par ordre alphabétique.
-    const cfgPool = data.configurations.filter((c) => c.taux != null && c.joues >= 20)
-      .sort((a, b) => b.taux - a.taux || b.joues - a.joues);
-    const best = cfgPool[0];
-    const mkPool = data.markets.filter((m) => m.taux != null && m.n >= 20)
-      .sort((a, b) => b.taux - a.taux || b.n - a.n);
-    const topMarket = mkPool[0];
-    const lgPool = data.leagues.filter((l) => l.stats?.taux != null && l.stats.evaluable >= 20)
-      .sort((a, b) => b.stats.taux - a.stats.taux || b.stats.evaluable - a.stats.evaluable);
-    const topLeague = lgPool[0];
+    const byConfidence = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.n ?? 0) - (a.n ?? 0);
+    const cfg20 = data.configurations.filter((c) => c.taux != null && c.joues >= 20)
+      .map((c) => ({ ...c, score: c.ic95?.[0] ?? wilsonLow(c.taux, c.joues) ?? -1, n: c.joues }));
+    const cfgSolid = cfg20.filter((c) => c.joues >= 100);
+    const best = [...(cfgSolid.length ? cfgSolid : cfg20)].sort(byConfidence)[0];
+    const mk20 = data.markets.filter((m) => m.taux != null && m.n >= 20)
+      .map((m) => ({ ...m, score: m.ic95?.[0] ?? wilsonLow(m.taux, m.n) ?? -1, n: m.n }));
+    const mkSolid = mk20.filter((m) => m.n >= 100);
+    const topMarket = [...(mkSolid.length ? mkSolid : mk20)].sort(byConfidence)[0];
+    const lg20 = data.leagues.filter((l) => l.stats?.taux != null && l.stats.evaluable >= 20)
+      .map((l) => ({ ...l, score: l.stats.ic95?.[0] ?? wilsonLow(l.stats.taux, l.stats.evaluable) ?? -1, n: l.stats.evaluable }));
+    const lgSolid = lg20.filter((l) => l.stats.evaluable >= 100);
+    const topLeague = [...(lgSolid.length ? lgSolid : lg20)].sort(byConfidence)[0];
     body = `<section class="sx">
       <h2>Commencer à suivre</h2><div>
       <p class="muted">Suivez une configuration, un marché ou une ligue pour voir ses prochains matchs ici.</p>
@@ -1264,7 +1419,7 @@ export function renderFollows(data, embedded = false) {
       const onAlertsPage = state.route?.name === 'alertes';
       return `<div class="grow-row follow-row">
         <a class="grow" href="${href}"><b>${esc(followTitle(f))}</b>
-        <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux Résultat (1X2) ${fmtPct(s.taux)}${onAlertsPage ? ` · ${esc(alertState)}` : ''} · ${bestRoiHtml(followBestRoi(f))}</span></a>
+        <span class="muted">${plur(s.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcoming} à venir · Taux de confirmation (1X2) ${fmtPct(s.taux)}${onAlertsPage ? ` · ${esc(alertState)}` : ''} · ${bestRoiHtml(followBestRoi(f))}</span></a>
         <span class="follow-actions">
           ${onAlertsPage ? `<button type="button" class="btn btn-small" data-action="follow-edit" data-k="${esc(f.k)}">Modifier</button>` : ''}
           <button type="button" class="btn btn-small btn-danger" data-action="follow-remove" data-k="${esc(f.k)}" aria-label="${esc(t('Retirer ce suivi'))}">Retirer</button>
@@ -1336,19 +1491,25 @@ export function explorerListHtml(data) {
   if (q) {
     rows = rows.filter((r) => normalizeQuery(`${r.label || ''} ${r.detail || ''} ${r.cfg || ''} ${r.lg || ''} ${r.zone || ''} ${r.mk || ''}`).includes(q));
   }
+  // Fiabilité = borne basse de l'intervalle de confiance Wilson (ou IC95
+  // servi). Un 98 % sur 43 matchs a une borne basse plus faible qu'un 90 %
+  // sur 300 matchs : le tri ne récompense plus le hasard des petits effectifs.
+  const confidenceOf = (r) => r.ic95?.[0] ?? wilsonLow(r.taux, r.n) ?? -1;
   const by = {
+    ic: (a, b) => confidenceOf(b) - confidenceOf(a) || (b.n ?? 0) - (a.n ?? 0),
     t: (a, b) => (b.taux ?? -1) - (a.taux ?? -1) || b.n - a.n,
     br: (a, b) => (a.brier ?? 9) - (b.brier ?? 9) || b.n - a.n,
     roi: (a, b) => (b.roi ?? -999) - (a.roi ?? -999) || b.n - a.n,
     n: (a, b) => b.n - a.n || (b.taux ?? -1) - (a.taux ?? -1),
   };
-  rows = [...rows].sort(by[state.expSort] || by.t);
+  const sortKey = by[state.expSort] ? state.expSort : 'ic';
+  rows = [...rows].sort(by[sortKey]);
   const shownRows = state.expMore ? rows : rows.slice(0, 30);
   if (!rows.length) return `<div class="empty"><p>Aucun résultat pour cette sélection.</p>${state.expGroup === 'cfg-lg' && String(state.expMin) !== '0' ? `<p>Config. × Ligue n’a encore aucune ligne à ≥${esc(String(state.expMin))} joués : le croisement existe en plus petits échantillons.</p><p><button type="button" class="btn btn-primary" data-action="exp-min" data-value="0">Afficher tous les échantillons</button></p>` : ''}<p><button type="button" class="btn" data-action="exp-reset">Réinitialiser les filtres</button>${state.expOpen === false ? ' <button type="button" class="btn" data-action="exp-toggle">Ouvrir les filtres</button>' : ''}</p></div>`;
-  return `<p class="result-count" aria-live="polite">${rows.length} groupe${rows.length > 1 ? 's' : ''} · ${String(state.expMin) !== '0' ? `≥${state.expMin} joués · ` : ''}triés par ${{ t: 'taux', br: 'précision', roi: 'ROI', n: 'volume' }[state.expSort] || 'taux'}</p>
+  return `<p class="result-count" aria-live="polite">${rows.length} groupe${rows.length > 1 ? 's' : ''} · ${String(state.expMin) !== '0' ? `≥${state.expMin} joués · ` : ''}triés par ${{ ic: 'fiabilité (IC95 bas)', t: 'taux brut', br: 'précision', roi: 'ROI', n: 'volume' }[sortKey] || 'fiabilité (IC95 bas)'}</p>
   <div class="led">${shownRows.map((r, idx) => {
     const context = r.cfg
-      ? (r.mk && r.lg ? `${esc(marketLabel(r.mk))} · ${esc(r.lg)}` : r.mk ? esc(marketLabel(r.mk)) : r.lg ? esc(r.lg) : '')
+      ? (r.mk && r.lg ? `${esc(goalMarketLabel(r.mk, r.favorite || null))} · ${esc(r.lg)}` : r.mk ? esc(goalMarketLabel(r.mk, r.favorite || null)) : r.lg ? esc(r.lg) : '')
       : esc(r.detail);
     // n compte des matchs évaluables, sauf les lignes zone/zone-marché
     // dont n agrege les evaluations de tous les marchés.
@@ -1359,7 +1520,7 @@ export function explorerListHtml(data) {
     // (libellé dans la ligne) ; celui des autres regroupements est le
     // taux de confirmation Résultat (1X2), à nommer comme tel.
     const tauxIsResult = ['cfg', 'cfg3', 'cfg2', 'cfg1', 'lg', 'cfg-lg', 'zone'].includes(state.expGroup);
-    const tauxLabelNote = tauxIsResult ? 'Taux 1X2 · ' : '';
+    const tauxLabelNote = tauxIsResult ? 'Taux de confirmation (1X2) · ' : '';
     // Zone : n compte des évaluations tous marchés, pas des matchs —
     // seul le palier « petit » s'applique, pas les seuils en matchs.
     const badgeHtml = (state.expGroup === 'zone' || state.expGroup === 'zone-mk')
@@ -1372,16 +1533,16 @@ export function explorerListHtml(data) {
       : r.cfg && r.lg ? { href: leagueHref(r.lg), label: 'Ligue' }
       : r.mk && r.lg ? { href: leagueHref(r.lg), label: 'Ligue' }
       : null;
-    const led = ledRow({ cfg: r.cfg, taux: r.taux, label: r.label || '', nLabel, context: `${tauxLabelNote}${context}${r.recent?.evaluable ? ` · récent 30 j : ${fmtPct(r.recent.taux)} (${r.recent.evaluable})` : ''}${r.roiLabel ? ` · ${bestRoiHtml({ label: r.roiLabel, roiPct: r.roi })}` : ''} · Précision ${precisionLabel(r.brier)} (Brier ${fmtBrier(r.brier)}) ${badgeHtml}`, roiHtml: r.roiLabel ? '' : roiHtml(r.roi) }, idx, explorerHref(r));
-    // Suivi de la ligne : un seul bouton « Suivre » qui ouvre la carte
-    // pré-remplie avec le périmètre de la ligne, combiné inclus.
-    // Hors lien principal, pas d'imbrication.
-    const scope = { cfg: r.cfg || null, mk: r.mk || null, lg: r.lg || null, zone: r.zone || null };
-    const on = isFollowing(scope.cfg, scope.mk, scope.lg, scope.zone);
-    const rowFollow = `<button type="button" class="btn btn-small row-secondary fb ${on ? 'btn-on' : ''}" data-action="follow-edit" ${scopeAttrs(scope)} aria-pressed="${on}">${on ? '✓ Suivi' : 'Suivre'}</button>`;
-    if (!secondary) return led.replace('</a></div>', `</a>${rowFollow}</div>`);
-    // ledRow émet <div class="r"><a class="rm">…</a></div> : insérer le lien secondaire après le </a> principal, sans imbrication.
-    return led.replace('</a></div>', `</a>${rowFollow}<a class="btn btn-small row-secondary fb" href="${secondary.href}">${secondary.label} →</a></div>`);
+    const ic = icText(r.ic95) || (wilsonLow(r.taux, r.n) != null ? `IC95 bas ${fmtPct(wilsonLow(r.taux, r.n))}` : '');
+    const headContext = [tauxLabelNote.replace(/\s*·\s*$/, ''), context].filter(Boolean).join(' · ');
+    const showRecent = r.recent?.evaluable && !recentIsFullPeriod(data, r.recent, r.n);
+    const contextFull = `${headContext}${ic ? ` · ${ic}` : ''}${showRecent ? ` · récent 30 j : ${fmtPct(r.recent.taux)} (${r.recent.evaluable})` : ''}${r.roiLabel ? ` · ${bestRoiHtml({ label: r.roiLabel, roiPct: r.roi, staked: r.roiStaked })}` : ''} · Précision ${precisionLabel(r.brier)} (Brier ${fmtBrier(r.brier)}) ${badgeHtml}`;
+    const led = ledRow({ cfg: r.cfg, taux: r.taux, n: r.n, label: r.label || '', nLabel, context: contextFull, roiHtml: r.roiLabel ? '' : roiHtml(r.roi, r.roiStaked) }, idx, explorerHref(r));
+    // Pas de bouton « Suivre » sur chaque ligne (15 boutons identiques) :
+    // l'action est dans la fiche dédiée. Seul le lien secondaire du
+    // croisement reste disponible ici.
+    if (!secondary) return led;
+    return led.replace('</a></div>', `</a><a class="btn btn-small row-secondary fb" href="${secondary.href}">${secondary.label} →</a></div>`);
   }).join('')}</div>${!state.expMore && rows.length > 30 ? `<button type="button" class="btn btn-block" data-action="exp-more">Afficher plus (${rows.length - 30} autres)</button>` : ''}`;
 }
 
@@ -1396,8 +1557,8 @@ function explorerControlsHtml(data, resultCount = null) {
     try { counts[v] = buildExplorerRows(data, v).length; } catch { counts[v] = 0; }
   }
   const groupOf = () => (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
-  const sortLabels = { t: 'Taux', br: 'Précision', roi: 'ROI', n: 'Volume' };
-  const isDefault = (state.expGroup === 'cfg' && state.expSort === 't' && String(state.expMin) === '20' && !state.expQuery)
+  const sortLabels = { ic: 'Fiabilité (IC95 bas)', t: 'Taux brut', br: 'Précision', roi: 'ROI', n: 'Volume' };
+  const isDefault = (state.expGroup === 'cfg' && state.expSort === 'ic' && String(state.expMin) === '100' && !state.expQuery)
     || (state.expGroup === 'cfg-lg' && state.expSort === 'n' && String(state.expMin) === '5' && !state.expQuery)
     || (state.expGroup === 'mk-lg' && state.expSort === 'n' && String(state.expMin) === '10' && !state.expQuery);
   // Les croisements fins (Config. × Ligue, Marché × Ligue) ont leurs
@@ -1407,7 +1568,7 @@ function explorerControlsHtml(data, resultCount = null) {
     ? [['0', 'Tous'], ['5', '≥ 5 joués'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués']]
     : [['0', 'Tous'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués'], ['100', '≥ 100 joués']];
   const summaryParts = [groupOf()];
-  if (state.expSort !== 't') summaryParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
+  if (state.expSort !== 'ic') summaryParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
   summaryParts.push(state.expMin === '0' ? 'tous échantillons' : `≥${state.expMin} joués`);
   if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
   const panelOpen = state.expOpen !== false;
@@ -1427,17 +1588,14 @@ function explorerControlsHtml(data, resultCount = null) {
       <div class="exp-grid" role="group" aria-label="${esc(t('Regrouper par'))}">
         ${PRIMARY_GROUPS.map(grpCell).join('')}
       </div>
-      <details class="exp-advanced" open>
-        <summary>Combinaisons avancées ${ADVANCED_GROUPS.some(([v]) => v === state.expGroup) ? `· ${esc(groupOf())}` : ''}</summary>
-        <div class="exp-grid" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
-          ${ADVANCED_GROUPS.map(grpCell).join('')}
-        </div>
-      </details>
+      <div class="exp-grid exp-advanced" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
+        ${ADVANCED_GROUPS.map(grpCell).join('')}
+      </div>
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>02</span> Trier par</h2>
       <div class="exp-grid exp-grid-4" role="group" aria-label="${esc(t('Trier par'))}">
-        ${fcell('exp-sort', 't', 'Taux', state.expSort)}${fcell('exp-sort', 'br', 'Précision', state.expSort)}${fcell('exp-sort', 'roi', 'ROI', state.expSort)}${fcell('exp-sort', 'n', 'Volume', state.expSort)}
+        ${fcell('exp-sort', 'ic', 'Fiabilité IC95', state.expSort)}${fcell('exp-sort', 't', 'Taux brut', state.expSort)}${fcell('exp-sort', 'br', 'Précision', state.expSort)}${fcell('exp-sort', 'roi', 'ROI', state.expSort)}${fcell('exp-sort', 'n', 'Volume', state.expSort)}
       </div>
     </section>
     <section class="exp-sec">
@@ -1449,7 +1607,7 @@ function explorerControlsHtml(data, resultCount = null) {
         ? 'Config. × Ligue est un croisement fin : ≥5 joués et tri par volume par défaut. « Tous » montre aussi les cellules à 1–2 matchs, peu conclusives.'
         : state.expGroup === 'mk-lg'
           ? 'Marché × Ligue démarre à ≥10 joués, trié par volume : les grandes cellules d’abord. « Tous » reste disponible et montre aussi les petites cellules, dont le ROI — calculable dès le premier pari coté — reste fragile.'
-          : 'Les petits échantillons donnent des taux instables. ≥20 joués est le réglage par défaut.'}</p>
+          : 'Les petits échantillons donnent des taux instables. ≥100 joués est le réglage par défaut : sous ce seuil, les taux restent affichés mais ne sont plus mis en avant en vert.'}</p>
     </section>
     </div>
   </div>`;
@@ -1457,15 +1615,16 @@ function explorerControlsHtml(data, resultCount = null) {
 
 export function renderExplorer(data) {
   return `<span class="kick">Explorer · Registre complet</span>
-  ${pageHead('Explorer', 'Croisez les dimensions comme vous voulez : configuration, marché, ligue et leurs combinaisons. Chaque ligne montre toujours son échantillon, son taux, sa précision et son ROI simulé — un taux sans matchs joués ne signifie rien.')}
+  ${pageHead('Explorer', 'Croisez les dimensions comme vous voulez : configuration, marché, ligue et leurs combinaisons. Chaque ligne montre toujours son échantillon, son taux, son intervalle de confiance et son ROI simulé — un taux sans matchs joués ne signifie rien.')}
+  ${periodNote(data)}
   <p class="note">Ici, on explore tout le registre. Pour les meilleurs résultats et les prochains matchs en avant, voyez l’Accueil.</p>
   ${explorerControlsHtml(data)}
   ${['cfg', 'cfg3', 'cfg2', 'cfg1', 'cfg-mk', 'cfg-lg'].includes(state.expGroup) ? signatureLegendHtml() : ''}
   <p id="exp-count-live" class="visually-hidden" aria-live="polite"></p>
   <div id="exp-list">${explorerListHtml(data)}</div>
-  ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule dès qu’il est calculable (au moins un pari coté) ; « ROI — » seulement quand aucun pari n’est coté dans la cellule. Petit échantillon = ROI très instable, à lire avec le nombre de joués.</p>' : ''}
+  ${state.expGroup === 'mk-lg' ? '<p class="note">Marché × Ligue : ROI simulé par cellule dès qu’il est calculable (au moins un pari coté) ; « ROI non calculable » seulement quand aucun pari n’est coté. Sous 50 paris cotés, le ROI reste indicatif et grisé.</p>' : ''}
   <p class="note">Touchez un groupe pour ouvrir sa fiche ; les lignes croisées proposent aussi la fiche de l’autre dimension.</p>
-  <p class="note">Taux 1X2 : part des matchs où le favori Résultat (1X2) s’est imposé. ROI affiché : meilleur marché du périmètre de la ligne (configuration, ligue ou zone) dès qu’il est calculable ; à défaut, ROI poolé de ce même périmètre. Pour les lignes marché, ROI du marché concerné. Sur petit échantillon, le ROI est très instable : lisez-le avec le nombre de joués.</p>
+  <p class="note">Taux de confirmation (1X2) : part des matchs où le favori Résultat (1X2) s’est imposé. IC95 : intervalle de confiance à 95 % ; la borne basse sert au tri « Fiabilité ». ROI affiché : meilleur des 6 marchés testés sur le périmètre (configuration, ligue ou zone) ; à défaut, ROI poolé de ce même périmètre. Sous 50 paris cotés, le ROI est indicatif et non concluant.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -1477,9 +1636,10 @@ export function glossaryHtml() {
     ['Marché', 'L’un des six marchés observés : Résultat (1X2), BTTS, Mi-temps, et Plus/Moins de 1,5 / 2,5 / 3,5 buts.'],
     ['Favori', 'Issue la plus probable d’un marché, d’après la probabilité consensuelle. Pour le Résultat (1X2), c’est ce favori qui est comparé au score final.'],
     ['Taux de confirmation', 'Part des matchs joués où le favori du marché Résultat (1X2) correspond au score final. Calculé uniquement sur les matchs évaluables (favori présent).'],
+    ['IC95 / Fiabilité', 'Intervalle de confiance à 95 % du taux (méthode de Wilson). La borne basse sert au tri « Fiabilité » : un taux élevé sur peu de matchs a une borne basse faible et ne passe plus devant un taux solide sur beaucoup de matchs.'],
     ['Précision (Brier)', 'Qualité des probabilités annoncées : plus le nombre est bas, plus les probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.'],
-    ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché dès qu’il est calculable (au moins un pari coté), même sur petit échantillon : à lire avec le nombre de matchs joués. Ce n’est pas un gain garanti.'],
-    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi ceux dont le ROI est calculable. C’est lui qui est mis en avant à la place du ROI global tous marchés.'],
+    ['ROI simulé', 'Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de clôture à défaut de cote enregistrée. Affiché dès qu’il est calculable, mais neutralisé et marqué non concluant sous 50 paris cotés. Ce n’est pas un gain garanti.'],
+    ['Meilleur marché', 'Marché au ROI simulé le plus élevé du périmètre affiché (configuration, ligue, zone), parmi les 6 marchés testés. C’est un choix du meilleur résultat après coup : il reste indicatif et n’est pas mis en avant sous 50 paris cotés.'],
     ['Signature', 'Combinaison des favoris de 4 blocs : Résultat (1/X/2), BTTS (Oui/Non), Mi-temps (1/X/2) et profil de buts (G1 à G4). « ? » = bloc non observé sur ce match.'],
     ['Marge', 'Regroupement défini par 1 à 3 blocs connus de la signature, les autres restant libres (« * » : tous les matchs, quel que soit ce bloc). Plus large qu’une configuration, moins précis.'],
     ['Profil de buts (G1–G4)', 'Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts. G1 = moins de partout, G4 = plus de partout.'],
@@ -1588,6 +1748,11 @@ export function renderAdminPage() {
 }
 
 export function renderAlerts(data) {
+  if (isDelayedAccess()) {
+    return `${pageHead('Alertes', 'Les alertes Telegram sont réservées aux abonnés Pro.')}
+  ${proBlockHtml('Alertes Telegram, suivis et temps réel des matchs.')}
+  <p class="foot">${FOOT}</p>`;
+  }
   const a = state.alertsInfo;
   return `${pageHead('Alertes', 'Recevez les nouveautés de vos suivis sur Telegram.')}
   <section class="sx">
@@ -1596,20 +1761,17 @@ export function renderAlerts(data) {
       ? (state.alertsError
         ? `<p class="muted">Le statut des alertes n’a pas pu être chargé (réseau ou serveur). Vos suivis locaux ne sont pas affectés.</p><button type="button" class="btn" data-action="alerts-reload">Réessayer</button>`
         : state._alertsTried
-          ? `<p class="muted">Les alertes s’activent dans la Mini App Telegram — ce navigateur ne peut pas lier le chat.</p><div class="alert-steps"><ol><li aria-current="step">Ouvrir le bot <a class="btn btn-small" href="https://t.me/truvaluebot" target="_blank" rel="noopener">Ouvrir le bot Telegram</a> et lui envoyer <code>/alertes</code></li><li>Ouvrir Truevalue depuis Telegram</li><li>Activer les alertes dans cette page, côté Mini App</li></ol></div>`
+          ? `<p class="muted">Les alertes s’activent dans la Mini App Telegram — ce navigateur ne peut pas lier le chat.</p><div class="alert-steps"><ol><li aria-current="step">Ouvrir le bot <a class="btn btn-small" href="${TELEGRAM_BOT_ALERTS_URL}" target="_blank" rel="noopener">Ouvrir le bot Telegram</a> — le lien envoie /alertes et lie votre chat</li><li>Ouvrir Truevalue depuis Telegram</li><li>Revenir ici : le statut se met à jour tout seul</li></ol></div>`
           : `<p class="muted">Statut des alertes non chargé.</p><button type="button" class="btn" data-action="alerts-reload">Charger le statut</button>`)
       : `<p>${a.actif ? '<span class="badge good">Activées</span>' : '<span class="badge muted">Désactivées</span>'}</p>
       ${a.chat_id_connu === false
         ? `<div class="alert-steps"><p><b>Pour recevoir les alertes de vos suivis :</b></p><ol>
-          <li aria-current="step">${a.bot_url
-            ? `Ouvrir le bot <a class="btn btn-small" href="${esc(a.bot_url)}" target="_blank" rel="noopener">Ouvrir @${esc(String(a.bot_url).split('/').pop())}</a>, puis lui envoyer`
-            : 'Ouvrir le bot Telegram et lui envoyer'} <code>/alertes</code></li>
-          <li>Revenir ici et cliquer « Actualiser le statut »</li>
-          <li>Activer les alertes avec le bouton ci-dessous</li>
+          <li aria-current="step">Ouvrir le bot <a class="btn btn-small" href="${TELEGRAM_BOT_ALERTS_URL}" target="_blank" rel="noopener">Lier mon chat Telegram</a> — le lien envoie /alertes automatiquement</li>
+          <li>Revenir ici : le statut se met à jour tout seul</li>
         </ol></div>`
         : ''}
       ${a.chat_id_connu === false && !a.actif
-        ? '<button type="button" class="btn" disabled>Activer les alertes</button><p class="muted">Activation possible une fois le chat lié : envoyez /alertes au bot (étape 1), puis actualisez le statut.</p>'
+        ? '<button type="button" class="btn" disabled>Activer les alertes</button><p class="muted">L’activation se fait via le bouton du bot ci-dessus ; le statut se met à jour au retour.</p>'
         : `<button type="button" class="btn ${a.actif ? '' : 'btn-primary'}" data-action="alerts-toggle">${a.actif ? 'Désactiver les alertes' : 'Activer les alertes'}</button>`}
       <button type="button" class="btn" data-action="alerts-reload">Actualiser le statut</button>
       ${a.actif && a.chat_id_connu !== false ? '<button type="button" class="btn" data-action="alerts-test">Envoyer un message test</button>' : ''}
@@ -1657,6 +1819,13 @@ export function renderSettings(embedded = false) {
 }
 
 export function renderEspace(data) {
+  if (isDelayedAccess()) {
+    return `<span class="kick">Profil · Vos suivis</span>
+  ${pageHead('Profil', 'Vos suivis, votre langue et l’administration — tout au même endroit.')}
+  ${proSpaceHtml()}
+  ${proBlockHtml('Les suivis, les alertes Telegram et le temps réel des matchs sont réservés aux abonnés Pro.')}
+  ${renderSettings(true)}`;
+  }
   return `<span class="kick">Profil · Vos suivis</span>
   ${pageHead('Profil', 'Vos suivis, votre langue et l’administration — tout au même endroit.')}
   ${proSpaceHtml()}

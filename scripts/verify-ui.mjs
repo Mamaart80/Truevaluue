@@ -130,7 +130,7 @@ try {
   await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
   check('Explorer Config. × Ligue : « Tous » reste disponible', ci(await text(), 'tous échantillons') && ci(await text(), 'groupe'));
   await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
-  check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥20 joués') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 0);
+  check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥100 joués') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 0);
   await page.locator('[data-action="exp-group"][data-value="mk-lg"]').click(); await page.waitForTimeout(600);
   check('Explorer Marché × Ligue : défaut ≥10 joués, tri volume, paliers dédiés', ci(await text(), '≥10 joués') && ci(await text(), 'tri volume') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 1 && (await page.locator('[data-action="exp-min"][data-value="100"]:visible').count()) === 0);
   await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
@@ -140,7 +140,8 @@ try {
   await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
   check('Explorer : marges non téléchargées avant un groupe par bloc', !apiRequests.some((u) => u.includes('parts=marges')));
   await page.locator('[data-action="exp-group"][data-value="cfg3"]').click(); await page.waitForTimeout(1500);
-  check('Explorer Par bloc : marges chargées à la demande puis lignes affichées', apiRequests.some((u) => u.includes('parts=marges') && u.includes('view=app')) && !ci(await text(), 'Chargement des combinaisons') && ci(await text(), 'groupe'));
+  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  check('Explorer Par bloc : marges chargées à la demande puis lignes affichées', apiRequests.some((u) => u.includes('parts=marges') && u.includes('view=app')) && !ci(await text(), 'Chargement des combinaisons') && ci(await text(), 'groupe') && (await page.locator('#exp-list .led .r a.rm').count()) >= 1);
   await page.locator('#exp-list .led .r a.rm').first().click(); await page.waitForTimeout(1500);
   const margeHash = await page.evaluate(() => window.location.hash);
   const margeTxt = await text();
@@ -158,7 +159,7 @@ try {
   await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);
   check('Filtre : tri ROI appliqué et résumé visible', ci(await text(), 'tri ROI') && (await page.locator('.exp-reset').count()) === 1);
   await page.locator('.exp-reset').click(); await page.waitForTimeout(400);
-  check('Filtre : réinitialiser revient au défaut', ci(await text(), '≥20 joués'));
+  check('Filtre : réinitialiser revient au défaut', ci(await text(), '≥100 joués'));
   check('Explorer : registre complet sans vitrine Pro', ci(expText, 'tout le registre') && !ci(expText, 'Truevalue Pro') && (await page.locator('[data-action="exp-shortcut"]').count()) === 0);
   await page.screenshot({ path: path.join(shots, 'truevalue-explorer.png'), fullPage: true });
   // Onglet actif sur une fiche : il doit suivre la section d'origine.
@@ -307,10 +308,10 @@ try {
     });
     await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(3500);
-    check('Verrouillage transitoire : écran Pro après la 1re lecture non authentifiée', ci(await text(), 'Accès réservé aux abonnés'));
+    check('Accès différé transitoire : bandeau 48 h après la 1re lecture non authentifiée', ci(await text(), 'Données retardées de 48 h'));
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(1800);
-    check('Récupération : la navigation suivante relit le statut et déverrouille', !ci(await text(), 'Accès réservé aux abonnés') && ci(await text(), 'Profil'));
+    check('Récupération : la navigation suivante relit le statut et retire le retard', !ci(await text(), 'Données retardées de 48 h') && ci(await text(), 'Profil'));
     await page.unroute('**/api/auth/status');
     await page.evaluate(() => { window.location.hash = '#/espace'; });
     await page.waitForTimeout(500);

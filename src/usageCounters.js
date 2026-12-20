@@ -64,6 +64,17 @@ export function serializeUsageCounters(counters) {
   return JSON.stringify(parseUsageCounters(JSON.stringify(counters || {})));
 }
 
+// Résumé public (aucun identifiant, uniquement des totaux agrégés) pour
+// afficher une preuve d'usage réelle : ouvertures Telegram et alertes
+// envoyées. Jamais de chiffre inventé : zéro reste zéro.
+export function publicUsageSummary(raw) {
+  const total = parseUsageCounters(raw).total;
+  return {
+    telegram_opens: Number(total.auth_ok) || 0,
+    alerts_sent: Number(total.alert_sent) || 0,
+  };
+}
+
 // Lecture-modification-écriture sur un magasin settings (CalibrationStore
 // côté Express, MiniSettings côté Worker — même interface get/setSetting).
 // Best-effort : un compteur ne doit jamais casser le handler métier.

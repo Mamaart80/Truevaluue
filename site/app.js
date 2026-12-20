@@ -2,7 +2,7 @@
 // Navigation par ancres (#/...) : chaque écran est une URL partageable,
 // le bouton retour du navigateur fonctionne.
 
-import { state, saveFollows, savePrefs, applyTheme } from './modules/state.js';
+import { state, saveFollows, savePrefs, applyTheme, isDelayedAccess } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
   loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, marketLabel, followTitle,
@@ -13,7 +13,7 @@ import { currentLang, locale, setLang, translateHtml, translateText, t } from '.
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail,
-  proLockScreenHtml, renderAdminPage,
+  publicDelayBannerHtml, renderAdminPage, TELEGRAM_APP_URL, TELEGRAM_BOT_ALERTS_URL,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
@@ -120,7 +120,7 @@ function parseRoute() {
     // Panneau admin : jamais lié depuis l'interface publique. Il existe
     // uniquement sur la page dédiée non publiée #/admin — toujours
     // protégé par le code administrateur côté serveur.
-    expSort: pick(query.sort, ['t', 'br', 'roi', 'n']),
+    expSort: pick(query.sort, ['ic', 't', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
     tab: pick(query.tab, ['marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
@@ -143,9 +143,13 @@ function applyRouteState() {
   // volume au palier du groupe ; un `?min=` / `?sort=` explicite reste
   // respecté tel quel.
   const fineDefault = { 'cfg-lg': '5', 'mk-lg': '10' }[state.expGroup];
+  const primaryGroup = ['cfg', 'mk', 'lg', 'zone'].includes(state.expGroup);
   if (fineDefault) {
     if (!r.expMin) state.expMin = fineDefault;
     if (!r.expSort) state.expSort = 'n';
+  } else if (!primaryGroup && !r.expMin && state.expMin === '100') {
+    // Croisements : les seuils restent plus bas pour laisser des lignes.
+    state.expMin = '20';
   } else if (state.expMin === '5') {
     // « ≥5 » n'est proposé que pour les croisements fins : ne pas laisser
     // ce palier fuiter vers les autres groupes, qui afficheraient alors
@@ -209,14 +213,14 @@ function chromeDate() {
 function chromeTicker(data) {
   const a = document.getElementById('tick-a'); const b = document.getElementById('tick-b');
   if (!a || !b) return;
-  const cfg = [...(data?.configurations || [])].filter((c) => c.taux != null && (c.joues || 0) >= 20).sort((x, y) => y.taux - x.taux)[0];
+  // Bandeau neutre : plus de classement de configuration (qui mettait en
+  // avant un petit échantillon) ni de mention légale noyée dans les chiffres.
   const motifs = (data?.patterns?.motifs || []).filter((m) => m.significant).length;
-  const obs = data?.overview?.observations;
-  const parts = ['Truevalue — Accueil', '18+ · Aucun gain garanti'];
-  if (obs != null) parts.push(`${obs} matchs observés`);
-  if (cfg) parts.push(`Meilleure configuration ${cfg.code} · ${cfg.taux}% (${cfg.joues} joués)`);
+  // Bandeau neutre : les compteurs restent dans les KPI de l'accueil, pas
+  // répétés ici (et sans écart de formatage).
+  const parts = ['Résultats vérifiés, échantillons affichés'];
   if (motifs) parts.push(`${motifs} motif${motifs > 1 ? 's' : ''} significatif${motifs > 1 ? 's' : ''}`);
-  parts.push('Résultats vérifiés, échantillons affichés');
+  parts.push('18+ · Aucun gain garanti');
   const txt = translateText(parts.join('  ✦  ') + '  ✦  ');
   if (a.textContent !== txt) { a.textContent = txt; b.textContent = txt; }
 }
@@ -425,7 +429,7 @@ async function ensureMatchDetail(id) {
 }
 
 async function ensureFollowPages() {
-  if (!state.data || state._followPagesLoading) return;
+  if (!state.data || state._followPagesLoading || isDelayedAccess()) return;
   const missing = state.follows.filter((f) => !state.followPages?.[f.k] && !state.followPagesFailed?.[f.k]);
   if (!missing.length) return;
   state._followPagesLoading = true;
@@ -453,15 +457,12 @@ function renderPage(preserveScroll = false) {
   const scrollY = preserveScroll ? window.scrollY : 0;
   const { name, param } = state.route;
   let html;
-  // Verrouillage app entière : paiements actifs et visiteur non-Pro
-  // (l'admin n'est jamais verrouillé). proInfo null = statut pas encore
-  // chargé : on laisse le chargement normal décider, pas de faux lock.
-  const appLocked = Boolean(state.proInfo?.paymentsEnabled && !state.proInfo.isPro && !state.proInfo.isAdmin);
   // Page admin dédiée (#/admin, jamais liée dans l'interface) : rendue
-  // avant le verrouillage Pro et avant le chargement des données —
-  // l'administrateur doit pouvoir se connecter même sans abonnement.
+  // avant le chargement des données — l'administrateur doit pouvoir se
+  // connecter même sans abonnement. Les visiteurs non-Pro voient
+  // l'Observatoire retardé de 48 h (bandeau ajouté plus bas), jamais un
+  // écran de verrouillage total.
   if (name === 'admin') html = renderAdminPage();
-  else if (appLocked) html = proLockScreenHtml();
   else if (!state.data && !state.error) html = loadingHtml();
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
@@ -493,6 +494,7 @@ function renderPage(preserveScroll = false) {
       default: html = renderHome(data);
     }
   }
+  if (name !== 'admin' && html && isDelayedAccess()) html = publicDelayBannerHtml() + html;
   document.documentElement.lang = currentLang();
   // Restauration du focus clavier après re-render en place (preserveScroll) :
   // capturer le contrôle activé avant remplacement du DOM, le refocaliser
@@ -561,7 +563,9 @@ function renderPage(preserveScroll = false) {
     state.matchMore = false;
   }
   syncTelegramBackButton();
-  if ((name === 'espace' || name === 'home' || name === 'alertes') && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
+  // Attendre le statut d'accès : pour un visiteur non-Pro (paiements actifs),
+  // /api/v2/alertes est verrouillé (403) — inutile de le tenter.
+  if ((name === 'espace' || name === 'home' || name === 'alertes') && state.proInfo && !isDelayedAccess() && !state.alertsInfo && !state._alertsLoading && !state._alertsTried) loadAlerts();
   // Statut absent : lecture initiale. Statut non-Pro connu : relecture à
   // chaque navigation, pour récupérer après une auth Telegram réussie ou
   // un échec transitoire (429, lenteur) sans fermer/rouvrir l'app.
@@ -602,7 +606,7 @@ async function loadProInfo() {
       plans: plans.length ? plans : [
         { id: 'weekly', days: 7, priceStars: 500 },
         { id: 'monthly', days: 30, priceStars: monthlyFallback },
-        { id: 'annual', days: 365, priceStars: 20000 },
+        { id: 'annual', days: 365, priceStars: 15000 },
       ],
       expiresAt: info?.subscription_expires_at || null,
       graceUntil: info?.subscription_grace_until || null,
@@ -612,14 +616,21 @@ async function loadProInfo() {
         ? info.crypto_plans.filter((p) => p && p.id && Number(p.priceUsd) > 0 && Number(p.days) >= 1)
             .map((p) => ({ id: String(p.id), days: Number(p.days), priceUsd: Number(p.priceUsd) }))
         : [],
+      usage: info?.usage && typeof info.usage === 'object'
+        ? { telegram_opens: Number(info.usage.telegram_opens) || 0, alerts_sent: Number(info.usage.alerts_sent) || 0 }
+        : null,
       authenticated: Boolean(info?.authenticated),
     };
     if (state.proInfo.authenticated) loadAffiliateInfo();
     if (state.proInfo.isPro !== prev) {
-      // Statut Pro changé (paiement, expiration, preview admin) : si les
-      // données manquent (l'écran verrouillé venait d'un 403), les recharger.
-      if (!state.proInfo.isPro || state.data) renderPage(true);
-      else ensureData(true);
+      // Statut Pro changé (paiement, expiration, preview admin) : le droit
+      // d'accès aux données change (temps réel ↔ retard 48 h), on vide le
+      // cache client et on recharge selon le nouveau statut.
+      if (prev !== undefined) {
+        state.data = null;
+        state.loadedAt = null;
+        ensureData(true);
+      } else if (!state.proInfo.isPro || state.data) renderPage(true);
     }
   } catch {
     if (epoch === state._proEpoch) state.proInfo = null;
@@ -923,13 +934,13 @@ document.addEventListener('click', async (e) => {
   if (action === 'exp-toggle') { state.expOpen = state.expOpen === false; saveExplorerPrefs(); return renderPage(true); }
   if (action === 'exp-reset') {
     state.expGroup = 'cfg';
-    state.expMin = '20';
-    state.expSort = 't';
+    state.expMin = '100';
+    state.expSort = 'ic';
     state.expQuery = '';
     state.expUpcoming = false;
     state.expMore = false;
     state.expOpen = true;
-    syncHashQuery({ group: 'cfg', sort: 't', min: '20', q: null });
+    syncHashQuery({ group: 'cfg', sort: 'ic', min: '100', q: null });
     saveExplorerPrefs();
     return renderPage(true);
   }
@@ -941,7 +952,7 @@ document.addEventListener('click', async (e) => {
     } else if (value === 'roi') {
       state.expSort = 'roi'; state.expMin = '20'; state.expUpcoming = false;
     } else if (value === 'solide') {
-      state.expMin = '100'; state.expSort = 't'; state.expUpcoming = false;
+      state.expMin = '100'; state.expSort = 'ic'; state.expUpcoming = false;
     }
     state.expMore = false;
     syncHashQuery({ sort: state.expSort, min: state.expMin });
@@ -954,6 +965,11 @@ document.addEventListener('click', async (e) => {
   }
   if (action === 'pro-subscribe') {
     if (state.proBusy) return;
+    // Visiteur hors Telegram : le paiement Stars exige une session Telegram.
+    if (state.proInfo?.paymentsEnabled && state.proInfo.authenticated === false) {
+      window.open(TELEGRAM_APP_URL, '_blank', 'noopener');
+      return;
+    }
     state.proBusy = true;
     renderPage(true);
     try {
@@ -1109,8 +1125,13 @@ document.addEventListener('click', async (e) => {
     // volume par défaut (voir applyRouteState). Les autres groupes
     // gardent leurs réglages, sauf le palier ≥5 réservé à ces deux-ci.
     const fineMin = { 'cfg-lg': '5', 'mk-lg': '10' }[value];
+    const primary = ['cfg', 'mk', 'lg', 'zone'].includes(value);
     if (fineMin) { state.expMin = fineMin; state.expSort = 'n'; patch.min = fineMin; patch.sort = 'n'; }
-    else if (state.expMin === '5') { state.expMin = '20'; patch.min = '20'; }
+    else {
+      const defMin = primary ? '100' : '20';
+      state.expMin = defMin; state.expSort = 'ic';
+      patch.min = defMin; patch.sort = 'ic';
+    }
     syncHashQuery(patch);
     saveExplorerPrefs();
     return renderPage(true);
@@ -1179,6 +1200,10 @@ document.addEventListener('click', async (e) => {
   // carte : périmètre de la fiche/ligne pré-rempli (data-cfg/mk/lg/zone),
   // ou suivi existant édité (data-k, depuis Profil).
   if (action === 'follow-edit') {
+    if (isDelayedAccess()) {
+      toast('Les suivis et alertes Telegram sont réservés aux abonnés Pro.', 'info', { label: 'Voir Pro', href: '#/espace' });
+      return;
+    }
     haptic('light');
     const existing = el.dataset.k ? state.follows.find((f) => f.k === el.dataset.k) : null;
     state.followDraft = existing ? draftFromFollow(existing) : draftFromDataset(el);
@@ -1214,7 +1239,7 @@ document.addEventListener('click', async (e) => {
     if (saved.mode === 'none') toast(syncFailed ? `Suivi enregistré sans alerte : ${followTitle(saved)}. Synchronisation avec le serveur échouée, réessay à la réouverture.` : `Suivi enregistré sans alerte : ${followTitle(saved)}.`);
     else if (syncFailed) toast(`Suivi enregistré localement : ${followTitle(saved)}. Synchronisation des alertes échouée, réessay à la réouverture.`, 'error');
     else if (state.alertsInfo?.actif) toast(`Suivi enregistré : ${followTitle(saved)}. Vos alertes sont actives.`);
-    else if (state.alertsInfo?.chat_id_connu === false) toast('Suivi enregistré. Pour être notifié : envoyez /alertes au bot, revenez dans Alertes, actualisez le statut, puis activez les alertes.', 'info', state.alertsInfo.bot_url ? { label: 'Ouvrir le bot', href: state.alertsInfo.bot_url } : null);
+    else if (state.alertsInfo?.chat_id_connu === false) toast('Suivi enregistré. Ouvrez le bot pour lier votre chat et activer les alertes.', 'info', { label: 'Ouvrir le bot', href: TELEGRAM_BOT_ALERTS_URL });
     else toast(wasEdit ? 'Suivi mis à jour.' : 'Suivi ajouté. Activez les alertes dans la page Alertes pour être notifié.', 'info', { label: 'Ouvrir Alertes', href: '#/alertes' });
     return renderPage(true);
   }
@@ -1438,11 +1463,25 @@ window.addEventListener('hashchange', () => {
 // pour que le premier refetch suive le TTL de près (≤ ~90 s).
 // Page admin exclue (comme le hashchange ci-dessus) : aucun rendu
 // d'arrière-plan pendant la saisie des formulaires administrateur.
+// Retour dans l'app après un passage par le bot Telegram : recharge le
+// statut des alertes si le chat n'était pas encore lié (ou si le statut
+// n'avait pas pu être lu), pour que l'activation se reflète tout seul.
+function reloadAlertsOnReturn() {
+  if (state.route.name !== 'alertes' && state.route.name !== 'home') return;
+  if (!state.proInfo || isDelayedAccess() || state._alertsLoading) return;
+  if (state.alertsInfo == null || state.alertsInfo.chat_id_connu === false) {
+    state._alertsTried = false;
+    loadAlerts();
+  }
+}
 setInterval(() => {
   if (document.visibilityState === 'visible' && !state.loading && state.route.name !== 'admin' && state.route.name !== 'introuvable') ensureData(false);
 }, 30_000);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.route.name !== 'admin' && state.route.name !== 'introuvable') ensureData(false);
+  if (document.visibilityState === 'visible' && state.route.name !== 'admin' && state.route.name !== 'introuvable') {
+    ensureData(false);
+    reloadAlertsOnReturn();
+  }
 });
 
 /* ---------- Démarrage ---------- */
@@ -1486,7 +1525,7 @@ async function initTelegram() {
       syncTelegramBackButton();
     }
     const auth = await authenticateTelegram(tg.initData);
-    if (auth) state.proInfo = { isPro: auth.is_pro !== false, isAdmin: false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 2000, plans: Array.isArray(auth.pro_plans) ? auth.pro_plans : undefined, expiresAt: auth.subscription_expires_at || null, graceUntil: auth.subscription_grace_until || null, nowPaymentsEnabled: Boolean(auth.nowpayments_enabled), cryptoPlans: Array.isArray(auth.crypto_plans) ? auth.crypto_plans : [], authenticated: true };
+    if (auth) state.proInfo = { isPro: auth.is_pro !== false, isAdmin: false, paymentsEnabled: Boolean(auth.payments_enabled), billingConfigured: false, priceStars: Number(auth.pro_price_stars) || 2000, plans: Array.isArray(auth.pro_plans) ? auth.pro_plans : undefined, expiresAt: auth.subscription_expires_at || null, graceUntil: auth.subscription_grace_until || null, nowPaymentsEnabled: Boolean(auth.nowpayments_enabled), cryptoPlans: Array.isArray(auth.crypto_plans) ? auth.crypto_plans : [], usage: auth.usage && typeof auth.usage === 'object' ? { telegram_opens: Number(auth.usage.telegram_opens) || 0, alerts_sent: Number(auth.usage.alerts_sent) || 0 } : null, authenticated: true };
     loadProInfo();
   } catch {
     // Mini App indisponible : l'interface reste utilisable dans le navigateur.

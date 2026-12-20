@@ -55,11 +55,11 @@ test('signature IPN : HMAC-SHA512 du JSON trié récursivement (épinglé)', () 
   assert.equal(verifyIpnSignature(null, expected, 'secret-epingle'), false);
 });
 
-test('formules crypto : défauts USD 6.5/26/260, surcharges env, repli si invalide', () => {
+test('formules crypto : défauts USD 6.5/26/190, surcharges env, repli si invalide', () => {
   assert.deepEqual(buildCryptoPlans({}), [
     { id: 'weekly', days: 7, priceUsd: 6.5, priceCurrency: 'usd' },
     { id: 'monthly', days: 30, priceUsd: 26, priceCurrency: 'usd' },
-    { id: 'annual', days: 365, priceUsd: 260, priceCurrency: 'usd' },
+    { id: 'annual', days: 365, priceUsd: 190, priceCurrency: 'usd' },
   ]);
   assert.equal(buildCryptoPlans({ nowPaymentsPriceMonthlyUsd: 30 })[1].priceUsd, 30);
   assert.equal(buildCryptoPlans({ nowPaymentsPriceMonthlyUsd: 0 })[1].priceUsd, 26, 'zéro -> défaut (fail-safe)');
@@ -268,7 +268,7 @@ test('worker : cfg NOWPayments par défaut (éteint, sandbox off, prix USD)', ()
   assert.equal(cfg.nowPaymentsApiKey, null);
   assert.equal(cfg.nowPaymentsPriceWeekUsd, 6.5);
   assert.equal(cfg.nowPaymentsPriceMonthlyUsd, 26);
-  assert.equal(cfg.nowPaymentsPriceYearUsd, 260);
+      assert.equal(cfg.nowPaymentsPriceYearUsd, 190);
 });
 
 test('worker : checkout crypto sandbox (401/410/200) et IPN finished cumulatif anti-rejeu', async () => {
@@ -428,7 +428,7 @@ test('express : checkout crypto sandbox et IPN finished anti-rejeu', async () =>
     const stRes = await fetch(`${base}/api/auth/status`, { headers: { Authorization: `Bearer ${userToken(42)}` } });
     const st = await stRes.json();
     assert.equal(st.nowpayments_enabled, true);
-    assert.deepEqual(st.crypto_plans.map((p) => p.priceUsd), [6.5, 26, 260]);
+    assert.deepEqual(st.crypto_plans.map((p) => p.priceUsd), [6.5, 26, 190]);
     assert.ok(st.subscription_grace_until > st.subscription_expires_at, 'grâce exposée au statut');
   } finally {
     globalThis.fetch = originalFetch;

@@ -17,7 +17,7 @@ bookmakers le permettent.
 | Module | Fichier | Rôle |
 |---|---|---|
 | Data Hub | `src/flashscore.js` | Feed de la date (`x-fsign`), cotes par match (GraphQL `_hash=oce`), agrégation des bookmakers en une cote par issue, score mi-temps, throttling et disjoncteur anti-ban. |
-| Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→clôture, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
+| Moteur pur | `src/labV2.js` | Retrait de marge (proportionnel / Shin / puissance), favori, drapeau d'équilibre, 72 signatures, profils de buts, variation ouverture→dernière collecte, métriques (n, période, Wilson, Brier, log-loss, calibration, base rate), FDR Benjamini-Hochberg, ROI indicatif. |
 | API | `server.js` (`/api/observatoire/*`, alias historique `/api/lab/v2/*`) | Vue générale, configurations filtrables, performance par marché/ligue, convergences, contradictions, mouvements, motifs, comparateur, collecte admin. |
 | UI | `site/modules/views/labV2.js` | Onglet « Observatoire » avec 9 vues reliées, recherche locale et fiches détail. |
 
@@ -179,9 +179,10 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
 
 - chaque issue porte `odds` (toutes les cotes réelles), `consensusOdds` (la
   médiane) et `oddsByBookmaker` (le détail nominatif) ;
-- `buildLabObservation` normalise et calcule la cote de clôture sur
-  `consensusOdds` ; la concordance inter-bookmakers continue de lire
-  `oddsByBookmaker` ;
+- `buildLabObservation` normalise et enregistre la cote de consensus sur
+  `consensusOdds` (le champ historique `closingOdds` porte la même valeur :
+  ce n'est pas une cote de clôture réelle) ; la concordance inter-bookmakers
+  continue de lire `oddsByBookmaker` ;
 - un marché n'est créé que si **toutes** ses issues sont couvertes par au moins
   un bookmaker. Sinon il reste absent, jamais complété artificiellement.
 
@@ -200,7 +201,15 @@ Le moteur attend une cote par issue. Le Data Hub agrège donc les bookmakers :
   ne conditionne ni l'affichage du résultat ni les performances.
 - La collecte est idempotente par `(fixtureId, date)` : relancer la même date
   remplace l'observation, mais **conserve l'historique de ses snapshots**
-  (ouverture/clôture de chaque passage) pour la vue Mouvements.
+  (ouverture/dernier relevé de chaque passage) pour la vue Mouvements.
+- Un match peut être présent dans deux fichiers-jours voisins (date de coup
+d'envoi ≠ jour de collecte). Toutes les lectures dédupliquent donc sur
+`fixtureId|date` au niveau global (overview, matchs, configurations,
+performance, motifs) : un match ne compte qu'une fois. Quand des doublons
+inter-jours existent, les compteurs par jour restent utilisés pour leur jour
+mais l'overview et le chemin paresseux de `/matches` repassent par la liste
+globale dédupliquée (`dayIndexCrossDayDupes`), pour que le total et les
+sous-ensembles soient toujours cohérents (`n ≤ observations`).
 
 ## Débit, rate limit et protection de l'IP
 
@@ -279,12 +288,12 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
 
 ## Limites assumées en Phase 1
 
-- L'axe variation est **ouverture → clôture** (les cotes `opening` et `value`
-  sont toutes deux stockées), avec un snapshot par passage de collecte. Il n'y
-  a pas de trajectoire intraday : Flashscore ne fournit pas d'horodatage des
-  mouvements.
+- L'axe variation est **ouverture → dernier relevé** (les cotes `opening` et
+  `value` sont toutes deux stockées), avec un snapshot par passage de collecte.
+  Il n'y a pas de trajectoire intraday : Flashscore ne fournit pas
+  d'horodatage des mouvements.
 - Une seule cote agrégée par issue (médiane) : le détail par bookmaker reste
-  disponible dans `oddsByBookmaker` mais n'entre pas dans la cote de clôture.
+  disponible dans `oddsByBookmaker` mais n'entre pas dans la cote de consensus.
 - Les signatures ne sont affichées avec statistiques qu'au-dessus de
   `LAB_MIN_SIGNATURE_N` (100 par défaut).
 - Les cellules marché × ligue sous `LAB_MIN_LEAGUE_N` (20) sont marquées
@@ -292,15 +301,27 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
 - Les comparaisons de ligues utilisent une correction FDR et le nombre de tests
   explorés est affiché.
 - Le ROI est indicatif uniquement (pas de cote réellement obtenue). Il utilise
-  la cote de clôture ; à défaut, la cote enregistrée dès la collecte du match
-  (`consensusOdds`, puis `odds[0]` ou `rawPct` pour les anciennes observations).
+  le consensus médian des bookmakers au moment de la collecte (`consensusOdds`,
+  repli `closingOdds` historique) ; à défaut, la cote enregistrée (`recordedOdds`,
+  `openingOdds`, puis `rawPct` pour les anciennes observations). La marge des
+  bookmakers est incluse : un ROI négatif est l'attente normale.
   Le ROI est affiché dès qu'il est calculable (au moins un pari coté
   `staked`), sans limite d'échantillon depuis le 2026-12-13 — la taille
-  de l'échantillon reste lisible via le nombre de matchs joués. Un match
-  couvre jusqu'à six marchés, donc `staked` compte des paris, pas des matchs.
-- Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
-  « Moins de 2,5 buts »). La clé de marché (`over-under-2-5`) reste stable pour
+  de l'échantillon reste lisible via le nombre de matchs joués. Sous 50
+  paris cotés, il est neutralisé et marqué « non concluant » ; « Meilleur
+  marché » reste le meilleur des 6 marchés testés, jamais un résultat
+  concluant à lui seul. Un match couvre jusqu'à six marchés, donc `staked`
+  compte des paris, pas des matchs.
+-   Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
+  « Moins de 2,5 buts »), y compris dans les meilleurs marchés par ligue et
+  les croisements. La clé de marché (`over-under-2-5`) reste stable pour
   les filtres et les suivis.
+- **Fraîcheur et période** : `overview.derniere_collecte` date la dernière
+  collecte (`collectedAt`), tandis que `overview.periode_jouee` borne les
+  statistiques aux matchs joués (score présent, hors conflit). Les dates de
+  matchs à venir ne datent plus la collecte ni la « période observée ».
+  La tendance « récente 30 j » est ancrée sur la dernière date jouée et
+  masquée quand elle couvre déjà tout l'échantillon.
 - Une journée complète peut durer 20–40 min : la collecte est assemblée en
   mémoire et persistée à la fin. Un redémarrage du process pendant ce temps perd
   le travail en cours ; la date n'est pas marquée collectée et sera reprise.

@@ -174,6 +174,55 @@ export function matchPhase(obs, now = Date.now()) {
   return start >= now - UPCOMING_GRACE_MS ? 'up' : 'past';
 }
 
+/* ---------- Dédoublonnage des observations ----------
+ * Un même match peut exister en plusieurs copies (collecté via deux
+ * fenêtres de jours adjacentes, horodatages de coup d'envoi variables).
+ * Clé canonique : fixture + jour de coup d'envoi. En cas de doublon, la
+ * copie avec score final fait foi, puis la plus récemment capturée,
+ * puis celle qui porte le plus de relevés. Sans fixtureId, jamais de
+ * fusion : la copie est conservée telle quelle. */
+
+export function observationKey(obs) {
+  const fixtureId = String(obs?.fixtureId ?? '');
+  if (!fixtureId) return null;
+  return `${fixtureId}|${String(obs?.date || '').slice(0, 10)}`;
+}
+
+export function observationRank(obs) {
+  const hasScore =
+    Number.isFinite(obs?.results?.homeScore) && Number.isFinite(obs?.results?.awayScore) ? 1 : 0;
+  const captured = Date.parse(obs?.capturedAt || obs?.firstCapturedAt || '') || 0;
+  const snapshots = Array.isArray(obs?.snapshots) ? obs.snapshots.length : 0;
+  return [hasScore, captured, snapshots];
+}
+
+function rankAtLeast(a, b) {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true; // égalité de rang : la copie la plus récente dans la liste gagne
+}
+
+export function dedupeObservations(list = []) {
+  const out = [];
+  const indexByKey = new Map();
+  for (const obs of list || []) {
+    const key = observationKey(obs);
+    if (!key) {
+      out.push(obs);
+      continue;
+    }
+    const idx = indexByKey.get(key);
+    if (idx === undefined) {
+      indexByKey.set(key, out.length);
+      out.push(obs);
+      continue;
+    }
+    if (rankAtLeast(observationRank(obs), observationRank(out[idx]))) out[idx] = obs;
+  }
+  return out;
+}
+
 export function balancedFlag(sides = [], thresholdPp = DEFAULT_LAB_OPTIONS.balancedThresholdPp) {
   const ranked = rankSides(sides);
   if (ranked.length < 2) return null;
@@ -272,11 +321,11 @@ export function extendedStates(issue, balanced) {
   return balanced === true ? `${issue}·EQ` : issue;
 }
 
-/** Variation ouverture -> clôture. Nécessite au moins deux snapshots réels. */
+/** Variation ouverture -> dernier relevé collecté (pas une clôture réelle). Nécessite au moins deux snapshots réels. */
 export function variationFromSnapshots(snapshots = [], market = null, side = null) {
   const usable = snapshots
     .filter((s) => s && (!market || s.market === market) && (!side || s.side === side) && Number.isFinite(s.probPct))
-    // L'ouverture précède toujours la clôture, même si les deux points portent
+    // L'ouverture précède toujours le dernier relevé, même si les deux points portent
     // le même `at` (une seule collecte). Les snapshots historiques sans phase
     // restent triés par date, derrière l'ouverture.
     .sort(
@@ -295,7 +344,7 @@ export function variationFromSnapshots(snapshots = [], market = null, side = nul
   } else if (Math.abs(amplitudePct ?? 0) >= 1.5) {
     state = deltaPp > 0 ? 'hausse_faible' : 'baisse_faible';
   }
-  return { state, openPct: open, closePct: close, deltaPp, amplitudePct, basis: 'ouverture_cloture', snapshots: usable.length };
+  return { state, openPct: open, closePct: close, deltaPp, amplitudePct, basis: 'ouverture_derniere_collecte', snapshots: usable.length };
 }
 
 export function wilsonInterval(k, n, z = DEFAULT_LAB_OPTIONS.wilsonZ) {
@@ -359,7 +408,7 @@ export function marketMetrics(records = [], options = {}) {
   const list = records.filter((r) => r && Number.isFinite(r.probPct) && r.outcome != null);
   const n = list.length;
   if (n === 0) {
-    return { n: 0, hits: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, brier_favori: null, brier_multiclasse: null, logloss: null, calibration: [], baseRate: null };
+    return { n: 0, hits: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, brier_favori: null, brier_multiclasse: null, logloss: null, calibration: [], baseRate: null, margeMoyennePct: null };
   }
   const dates = list.map((r) => String(r.date || '').slice(0, 10)).filter(Boolean).sort();
   // Définition unique du « succès » : l'issue réelle égale le favori. `isFavorite`
@@ -448,6 +497,12 @@ export function marketMetrics(records = [], options = {}) {
     logloss,
     calibration: buckets,
     baseRate: round(baseRate, 1),
+    // Marge moyenne des bookmakers sur les records qui la portent : somme
+    // des probabilités implicites des issues du marché moins 100.
+    margeMoyennePct: (() => {
+      const vals = list.map((r) => r.marginPct).filter((v) => Number.isFinite(v));
+      return vals.length ? round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    })(),
     intensity: intensitySplit(list, o),
   };
 }
@@ -517,14 +572,18 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
 }
 
 /**
- * Cote utilisée pour le ROI indicatif : clôture si elle existe, sinon la cote
- * enregistrée dès la collecte du match. Les observations anciennes ne portent
- * ni `closingOdds` ni `consensusOdds` mais `rawPct = 100 / cote enregistrée` :
- * on reconstruit la cote à partir de cette valeur réelle, sans en inventer une.
+ * Cote utilisée pour le ROI indicatif : le consensus médian des bookmakers
+ * au moment de la collecte si elle existe (`consensusOdds`, repli historique
+ * `closingOdds` qui porte la même valeur), sinon la cote enregistrée dès la
+ * collecte du match. Aucune de ces cotes n'est une cote de clôture réelle :
+ * c'est le prix observé au passage de collecte. Les observations anciennes
+ * ne portent ni `closingOdds` ni `consensusOdds` mais
+ * `rawPct = 100 / cote enregistrée` : on reconstruit la cote à partir de
+ * cette valeur réelle, sans en inventer une.
  */
 export function oddsForRecord(record = {}) {
   if (!record) return null;
-  for (const value of [record.closingOdds, record.consensusOdds, record.recordedOdds, record.openingOdds]) {
+  for (const value of [record.consensusOdds, record.closingOdds, record.recordedOdds, record.openingOdds]) {
     if (Number.isFinite(value) && value > 1) return value;
   }
   const raw = Number(record.rawPct);
@@ -535,7 +594,7 @@ export function oddsForRecord(record = {}) {
   return null;
 }
 
-/** ROI indicatif sur cotes de clôture, avec repli sur la cote enregistrée. */
+/** ROI indicatif sur consensus à la collecte, avec repli sur la cote enregistrée. */
 export function simulatedRoi(records = [], options = {}) {
   const o = optionsWith(options);
   const priced = (records || [])
@@ -543,19 +602,21 @@ export function simulatedRoi(records = [], options = {}) {
     .map((r) => ({ record: r, odds: oddsForRecord(r) }))
     .filter((x) => x.odds !== null);
   const staked = priced.length;
-  if (!staked) return { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote de clôture disponible' };
+  if (!staked) return { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote disponible (ni consensus à la collecte, ni cote enregistrée)' };
   const profit = priced.reduce(
     (acc, { record, odds }) => acc + (record.outcome === record.favoriteLabel ? odds - 1 : -1),
     0
   );
-  const fromClosing = priced.filter(({ record }) => Number.isFinite(record.closingOdds) && record.closingOdds > 1).length;
+  const fromConsensus = priced.filter(({ record }) =>
+    (Number.isFinite(record.consensusOdds) && record.consensusOdds > 1)
+    || (Number.isFinite(record.closingOdds) && record.closingOdds > 1)).length;
   return {
     staked,
     profitUnits: round(profit),
     roiPct: round((profit / staked) * 100),
     avertissement:
-      'ROI indicatif uniquement : calculé sur les cotes de clôture, à défaut sur la cote enregistrée lors de la collecte du match, pas sur une cote réellement obtenue au moment du pari.',
-    bases: { cloture: fromClosing, enregistree: staked - fromClosing },
+      'ROI indicatif uniquement : calculé sur le consensus médian des bookmakers au moment de la collecte (pas une cote de clôture réelle), à défaut sur la cote enregistrée lors de la collecte du match, pas sur une cote réellement obtenue au moment du pari. La marge des bookmakers est incluse dans ces cotes : un ROI négatif est l\u2019attente normale.',
+    bases: { consensus: fromConsensus, enregistree: staked - fromConsensus },
     version: configurationVersion(o),
   };
 }
@@ -563,12 +624,14 @@ export function simulatedRoi(records = [], options = {}) {
 /* ---------- Projections HTTP pour l'app (payload allégé) ----------
  * L'API complète reste la référence analytique ; l'interface ne lit qu'un
  * sous-ensemble. Ces projections évitent de télécharger et parser, à chaque
- * écran, des champs jamais affichés (calibration, IC, intensité, statut,
- * avertissement ROI répété par cellule). Aucun calcul n'est modifié.
+ * écran, des champs jamais affichés (calibration détaillée, intensité,
+ * statut, avertissement ROI répété par cellule). L'IC95 et la marge moyenne
+ * restent servis : l'interface les affiche avec chaque taux. Aucun calcul
+ * n'est modifié.
  */
 
 const APP_ROI_FIELDS = ['staked', 'profitUnits', 'roiPct'];
-const APP_RECENT_FIELDS = ['depuis', 'fin', 'n', 'evaluable', 'hits', 'taux', 'brier'];
+const APP_RECENT_FIELDS = ['depuis', 'fin', 'n', 'evaluable', 'hits', 'taux', 'brier', 'ic95'];
 
 function appRoi(roi) {
   if (!roi || typeof roi !== 'object') return roi;
@@ -590,6 +653,8 @@ function appMarketMetrics(metrics) {
     n: metrics.n,
     hits: metrics.hits,
     taux: metrics.taux,
+    ic95: metrics.ic95,
+    margeMoyennePct: metrics.margeMoyennePct ?? null,
     brier: metrics.brier,
     favorite: metrics.favorite,
     roi_indicatif: appRoi(metrics.roi_indicatif),
@@ -620,6 +685,8 @@ export function projectPerformanceForApp(payload = {}) {
         n: cell.n,
         hits: cell.hits,
         taux: cell.taux,
+        ic95: cell.ic95,
+        margeMoyennePct: cell.margeMoyennePct ?? null,
         brier: cell.brier,
         favorite: cell.favorite,
         roi_indicatif: appRoi(cell.roi_indicatif),
@@ -649,8 +716,11 @@ function appMarches(marches) {
     if (!metrics || typeof metrics !== 'object') { out[key] = metrics; continue; }
     out[key] = {
       n: metrics.n,
+      hits: metrics.hits,
       favorite: metrics.favorite,
       taux: metrics.taux,
+      ic95: metrics.ic95,
+      margeMoyennePct: metrics.margeMoyennePct ?? null,
       brier: metrics.brier,
       roi_indicatif: appRoi(metrics.roi_indicatif),
     };
@@ -666,6 +736,7 @@ function appConfigurationEntry(entry) {
     blocsConnus: entry.blocsConnus,
     favori_confirmations: entry.favori_confirmations,
     taux: entry.taux,
+    ic95: entry.ic95,
     joues: entry.joues,
     recent: appRecent(entry.recent),
     resultats_verifies: entry.resultats_verifies,

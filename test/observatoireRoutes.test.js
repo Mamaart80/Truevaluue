@@ -231,7 +231,7 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
     assert.equal(conv.body.items[0].code, '1 | Oui | ? | G2');
     const movement = await get(base, '/api/lab/v2/movements');
     assert.ok(movement.body.total >= 1);
-    assert.equal(movement.body.items[0].basis, 'ouverture_cloture');
+    assert.equal(movement.body.items[0].basis, 'ouverture_derniere_collecte');
     assert.equal(movement.body.items[0].code, '1 | Oui | ? | G2');
     const byCode = await get(base, `/api/lab/v2/movements?code=${encodeURIComponent('1 | Oui | ? | G2')}`);
     assert.ok(byCode.body.total >= 1);
@@ -269,7 +269,7 @@ test('Lab v2 : vue app et parties séparées allègent la réponse sans changer 
     assert.equal(cfg.marches['1x2'].intensity, undefined);
     assert.equal(cfg.roi_par_marche, undefined);
     assert.equal(cfg.statut, undefined);
-    assert.equal(cfg.ic95, undefined);
+    assert.ok(Array.isArray(cfg.ic95), 'IC95 conservé dans la vue app');
     assert.equal(lean.body.marges.length, 0, 'parts=configurations ne calcule pas les marges');
     assert.equal(lean.body.filtres.parts, 'configurations');
 

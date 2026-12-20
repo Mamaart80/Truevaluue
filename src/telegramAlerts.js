@@ -751,15 +751,17 @@ export class TelegramAlerts {
       t.lastAlertLine(lastLabel),
       t.disclaimer,
     );
+    const keyboard = [
+      [this._cbBtn(sub.actif ? t.btnDeactivate : t.btnActivate, 'tv:tog')],
+      [this._cbBtn(t.btnFollows(follows.length), 'tv:follows'), this._cbBtn(t.btnSettings, 'tv:set')],
+      [this._cbBtn(t.btnTest, 'tv:test')],
+    ];
+    // Retour direct dans la Mini App (un tap) quand son URL est connue.
+    const appBtn = this._appBtn(t);
+    if (appBtn) keyboard.push(appBtn);
     return {
       text: lines.join('\n'),
-      reply_markup: {
-        inline_keyboard: [
-          [this._cbBtn(sub.actif ? t.btnDeactivate : t.btnActivate, 'tv:tog')],
-          [this._cbBtn(t.btnFollows(follows.length), 'tv:follows'), this._cbBtn(t.btnSettings, 'tv:set')],
-          [this._cbBtn(t.btnTest, 'tv:test')],
-        ],
-      },
+      reply_markup: { inline_keyboard: keyboard },
     };
   }
 
@@ -1048,9 +1050,16 @@ export class TelegramAlerts {
     const day = this._dayKey(nowMs); // jour d'envoi (plafond quotidien uniquement)
     // `sent` est indexé par jour DU MATCH : une fixture déjà alertée ne
     // repart pas le lendemain si la fraîcheur chevauche minuit.
+    // Abonnement Pro requis pour recevoir les alertes quand les paiements
+    // sont actifs : un abonné dont l'accès Pro a expiré ne reçoit plus rien.
+    const proEligible = (uid) => (
+      !this.cfg?.paymentsEnabled
+      || Boolean(this.calibration?.getSubscription?.(uid)?.active)
+    );
     const active = Object.entries(state.subs)
       .filter(([, s]) => s?.actif)
-      .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }));
+      .map(([telegram_user_id, s]) => ({ telegram_user_id, ...s }))
+      .filter((s) => proEligible(s.telegram_user_id));
     if (active.length === 0) return { envoyees: 0, raison: 'aucun abonné' };
     const subById = new Map(active.map((s) => [s.telegram_user_id, s]));
 
@@ -1441,6 +1450,16 @@ export class TelegramAlerts {
     const lang = sanitizeLang(user.language_code);
 
     if (command === '/start') {
+      // Lien profond t.me/<bot>?start=alertes : lie le chat ET active les
+      // alertes en un tap (même effet que /alertes), pour éviter de demander
+      // à l'utilisateur de revenir puis d'activer une seconde fois.
+      const startPayload = text.split(/\s+/).slice(1).join(' ').trim().toLowerCase();
+      if (startPayload === 'alertes') {
+        const sub = this.subscribe(userId, chatId, {}, lang);
+        const screen = this._menuScreen(userId, sub);
+        await this._deliver(chatId, screen.text, { replyMarkup: screen.reply_markup });
+        return { handled: true, command: '/alertes' };
+      }
       const sub = this.rememberChat(userId, chatId, lang);
       const screen = this._menuScreen(userId, sub, { welcome: true });
       await this._deliver(chatId, screen.text, { replyMarkup: screen.reply_markup });

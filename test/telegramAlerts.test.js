@@ -758,6 +758,13 @@ test('menu chat : /start et /alertes répondent avec des boutons, /stop propose 
     assert.equal(a.getSubscription('42'), null, '/stop supprime toujours');
     const kb2 = sent[2].reply_markup.inline_keyboard.flat();
     assert.ok(kb2.some((b) => b.callback_data === 'tv:tog' && b.text.includes('Activer')), 'réactivation en un tap après /stop');
+
+    // Lien profond ?start=alertes : lie le chat et active en un seul message.
+    await a.handleUpdate(cmd(4, '/start alertes'));
+    const deepSub = a.getSubscription('42');
+    assert.equal(deepSub.actif, true, 'start=alertes active les alertes');
+    assert.equal(deepSub.chat_id, '4242', 'start=alertes lie le chat');
+    assert.ok(sent[3].text.includes('Alertes activées'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

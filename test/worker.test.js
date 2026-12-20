@@ -796,6 +796,7 @@ function migratedSeed() {
       collectedDays: [dayStr(-1)],
       workerTick: 0,
       dayIndex: {},
+      dayIndexDedupeV3: true,
     },
     'store-meta.json': { settings: {}, subscriptions: {}, source_heartbeats: {} },
   };
@@ -805,6 +806,54 @@ function migratedSeed() {
   }
   return seed;
 }
+
+test('mode jours : doublons inter-jours dédupliqués (overview, performance, matches cohérents)', async () => {
+  const d1 = dayStr(-2);
+  const d2 = dayStr(-1);
+  const played = seedObservation(0, { fixtureId: 'DUP', date: d2 });
+  const upcoming = seedObservation(1, { fixtureId: 'UNIQ', date: dayStr(0) });
+  // Le même match (DUP|d2) vit dans deux fichiers-jours voisins (date de
+  // coup d'envoi ≠ jour de collecte) : il ne doit compter qu'une fois.
+  const buckets = { [d1]: [played], [d2]: [played, upcoming] };
+  const dayIndex = Object.fromEntries(Object.entries(buckets).map(([d, list]) => [d, computeDayCounters(list)]));
+  const seed = {
+    'lab-meta.json': {
+      collectedAt: '2026-12-20T08:00:00.000Z',
+      collectedDays: [d1, d2],
+      workerTick: 0,
+      dayIndex,
+    },
+    'store-meta.json': { settings: {}, subscriptions: {}, source_heartbeats: {} },
+    ...Object.fromEntries(Object.entries(buckets).map(([d, list]) => [dayKeyOf(d), list])),
+  };
+  const { app, store } = makeApp({ seed });
+  const token = await adminToken(app);
+
+  const ov = await call(app, '/api/observatoire/overview', { token });
+  assert.equal(ov.json.observations, 2, 'un seul exemplaire du doublon dans l’overview');
+  assert.equal(ov.json.derniere_collecte, '2026-12-20T08:00:00.000Z');
+  assert.deepEqual(ov.json.periode_jouee, { min: d2, max: d2 });
+
+  const perf = await call(app, '/api/observatoire/performance?view=app', { token });
+  const conf = await call(app, '/api/observatoire/configurations?minN=1&view=app', { token });
+  const matches = await call(app, '/api/observatoire/matches?limit=10', { token });
+  assert.equal(perf.json.par_marche['1x2'].n, 1);
+  assert.ok(perf.json.par_marche['1x2'].n <= ov.json.observations);
+  assert.ok(Math.max(...conf.json.configurations.map((c) => c.n)) <= ov.json.observations);
+  assert.equal(matches.json.total, 2);
+
+  // Un tick admin déclenche le recalcul des compteurs : le drapeau
+  // signale les doublons inter-jours et les chemins rapides restent désactivés.
+  const tick = await call(app, '/api/lab/v2/collect', { method: 'POST', token, body: { date: d1 } });
+  assert.equal(tick.status, 200);
+  const meta = store.getJson('lab-meta.json', {});
+  assert.equal(meta.dayIndexDedupeV3, true);
+  assert.equal(meta.dayIndexCrossDayDupes, true);
+  const ov2 = await call(app, '/api/observatoire/overview', { token });
+  const matches2 = await call(app, '/api/observatoire/matches?limit=10', { token });
+  assert.equal(ov2.json.observations, 3, 'deux matchs uniques + le match collecté');
+  assert.equal(matches2.json.total, 3);
+});
 
 test('mode jours : overview servi par les compteurs sans parser les observations', async () => {
   const { app, store } = makeApp({ seed: migratedSeed() });

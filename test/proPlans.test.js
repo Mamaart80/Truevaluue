@@ -23,10 +23,10 @@ const DAY = 86_400_000;
 const EXPECTED_PLANS = [
   { id: 'weekly', days: 7, priceStars: 500 },
   { id: 'monthly', days: 30, priceStars: 2000 },
-  { id: 'annual', days: 365, priceStars: 20000 },
+  { id: 'annual', days: 365, priceStars: 15000 },
 ];
 
-test('catalogue config : défauts 500/7j, 2000/30j, 20000/365j (Express et Worker)', () => {
+test('catalogue config : défauts 500/7j, 2000/30j, 15000/365j (Express et Worker)', () => {
   assert.deepEqual(buildProPlans({}), EXPECTED_PLANS);
   assert.deepEqual(workerBuildProPlans({}), EXPECTED_PLANS);
   assert.equal(proPlanById({}, 'pro_monthly').id, 'monthly', 'alias legacy');
@@ -37,7 +37,7 @@ test('catalogue config : défauts 500/7j, 2000/30j, 20000/365j (Express et Worke
   assert.equal(cfg.paymentsEnabled, false, 'paiements éteints par défaut');
   assert.equal(cfg.telegramProStarsPrice, 2000);
   assert.equal(cfg.telegramProStarsPriceWeek, 500);
-  assert.equal(cfg.telegramProStarsPriceYear, 20000);
+  assert.equal(cfg.telegramProStarsPriceYear, 15000);
   assert.deepEqual(workerBuildProPlans(cfg), EXPECTED_PLANS);
 });
 
@@ -150,9 +150,17 @@ test('worker : statut expose les 3 formules, gating 403 guest/non-abonné, 200 a
   assert.equal(guestStatus.json.pro_price_stars, 2000);
   assert.deepEqual(guestStatus.json.pro_plans, EXPECTED_PLANS);
 
-  assert.equal((await wCall(app, '/api/observatoire/overview')).status, 403, 'invité verrouillé');
-  assert.equal((await wCall(app, '/api/observatoire/overview', { token: userToken(43) })).status, 403, 'utilisateur sans abonnement verrouillé');
-  assert.equal((await wCall(app, '/api/observatoire/overview', { token: userToken(42) })).status, 200, 'abonné actif');
+  const guestOverview = await wCall(app, '/api/observatoire/overview');
+  assert.equal(guestOverview.status, 200, 'invité : données publiques accessibles');
+  assert.equal(guestOverview.json.retard?.actif, true, 'invité : vue retardée de 48 h');
+  assert.equal(guestOverview.json.observations, 0, 'invité : les matchs récents (<48 h) sont masqués');
+  const nonSubOverview = await wCall(app, '/api/observatoire/overview', { token: userToken(43) });
+  assert.equal(nonSubOverview.status, 200, 'utilisateur sans abonnement : données publiques accessibles');
+  assert.equal(nonSubOverview.json.retard?.actif, true, 'sans abonnement : vue retardée');
+  const subOverview = await wCall(app, '/api/observatoire/overview', { token: userToken(42) });
+  assert.equal(subOverview.status, 200, 'abonné actif');
+  assert.equal(subOverview.json.retard, undefined, 'abonné : temps réel, sans retard');
+  assert.equal(subOverview.json.observations, 2, 'abonné : toutes les observations');
 
   const subStatus = await wCall(app, '/api/auth/status', { token: userToken(42) });
   assert.equal(subStatus.json.is_pro, true);
@@ -176,12 +184,12 @@ test('worker : checkout par formule (annuel, défaut mensuel, inconnue refusée)
 
   const annual = await wCall(app, '/api/billing/checkout', { method: 'POST', token, body: { plan: 'annual' } });
   assert.equal(annual.status, 200);
-  assert.equal(annual.json.amount_stars, 20000);
+  assert.equal(annual.json.amount_stars, 15000);
   assert.equal(annual.json.plan, 'annual');
   assert.equal(annual.json.days, 365);
   const sent = telegramCalls.at(-1);
   assert.equal(sent.body.currency, 'XTR');
-  assert.equal(sent.body.prices[0].amount, 20000);
+  assert.equal(sent.body.prices[0].amount, 15000);
   assert.equal(JSON.parse(sent.body.payload).plan, 'annual');
 
   const monthly = await wCall(app, '/api/billing/checkout', { method: 'POST', token, body: {} });
@@ -216,14 +224,14 @@ test('worker : webhook annuel avec cumul et anti-doublon, montant insuffisant re
   });
   const statusOf = async (id) => (await wCall(app, '/api/auth/status', { token: userToken(id) })).json;
 
-  assert.equal((await pay(42, 'annual', 20000, 'ch-annual-1')).status, 200);
+  assert.equal((await pay(42, 'annual', 15000, 'ch-annual-1')).status, 200);
   let st = await statusOf(42);
   assert.equal(st.is_pro, true);
   assert.equal(st.subscription_plan, 'annual');
   const expectedExpiry = expiry10d + 365 * DAY;
   assert.ok(Math.abs(Date.parse(st.subscription_expires_at) - expectedExpiry) < 5000, 'cumul : expiration restante + 365 j');
 
-  assert.equal((await pay(42, 'annual', 20000, 'ch-annual-1')).status, 200);
+  assert.equal((await pay(42, 'annual', 15000, 'ch-annual-1')).status, 200);
   st = await statusOf(42);
   assert.ok(Math.abs(Date.parse(st.subscription_expires_at) - expectedExpiry) < 5000, 'rejeu même charge_id : pas de double extension');
 
@@ -246,7 +254,7 @@ test('worker : webhook annuel avec cumul et anti-doublon, montant insuffisant re
   const afterWeekly = expiry10d + 372 * DAY;
   st = await statusOf(42);
   assert.ok(Math.abs(Date.parse(st.subscription_expires_at) - afterWeekly) < 5000, 'hebdo cumulé après annuel');
-  assert.equal((await pay(42, 'annual', 20000, 'ch-annual-1')).status, 200);
+  assert.equal((await pay(42, 'annual', 15000, 'ch-annual-1')).status, 200);
   assert.equal((await pay(42, 'weekly', 500, 'ch-week-2')).status, 200);
   st = await statusOf(42);
   assert.ok(Math.abs(Date.parse(st.subscription_expires_at) - afterWeekly) < 5000, 'rejeux alternés sans effet');
@@ -385,7 +393,9 @@ test('worker : un changement externe d\'abonnement est vu à la requête suivant
     subscriptions: { 42: { telegram_user_id: '42', status: 'inactive', plan: 'owner', expires_at: inDays(365), charge_id: 'seed' } },
   });
   const after = await wCall(app, '/api/observatoire/overview', { token: userToken(42) });
-  assert.equal(after.status, 403, 'révocation externe visible dès la requête suivante, sans rechargement d\'isolat');
+  assert.equal(after.status, 200, 'révocation externe : accès public maintenu (retardé)');
+  assert.equal(after.json.retard?.actif, true, 'révocation externe visible dès la requête suivante (vue retardée)');
+  assert.equal(after.json.observations, 0, 'révocation externe : plus de temps réel');
 });
 
 /* ---------------- Express (server.js) ---------------- */
@@ -462,9 +472,16 @@ test('express : statut pro_plans, gating 403/200, checkout hebdo, webhook annuel
     assert.deepEqual(guestStatus.json.pro_plans, EXPECTED_PLANS);
     assert.equal(guestStatus.json.pro_price_stars, 2000);
 
-    assert.equal((await sGet(base, '/api/observatoire/overview')).status, 403, 'invité verrouillé');
-    assert.equal((await sGet(base, '/API/LAB/V2/OVERVIEW')).status, 403, 'F1 : chemin en majuscules verrouillé (Express route en insensible à la casse)');
-    assert.equal((await sGet(base, '/api/observatoire/overview', userToken(43))).status, 403, 'sans abonnement');
+    const guestOv = await sGet(base, '/api/observatoire/overview');
+    assert.equal(guestOv.status, 200, 'invité : données publiques accessibles');
+    assert.equal(guestOv.json.retard?.actif, true, 'invité : vue retardée de 48 h');
+    assert.equal(guestOv.json.observations, 0, 'invité : les matchs récents (<48 h) sont masqués');
+    const upperOv = await sGet(base, '/API/LAB/V2/OVERVIEW');
+    assert.equal(upperOv.status, 200, 'F1 : chemin en majuscules sert la même vue publique');
+    assert.equal(upperOv.json.retard?.actif, true, 'F1 : vue publique retardée');
+    const noSubOv = await sGet(base, '/api/observatoire/overview', userToken(43));
+    assert.equal(noSubOv.status, 200, 'sans abonnement : données publiques accessibles');
+    assert.equal(noSubOv.json.retard?.actif, true, 'sans abonnement : vue retardée');
 
     // Abonné 42 : hebdo actif encore 10 jours, puis achat annuel par webhook.
     const expiry10d = Date.now() + 10 * DAY;
@@ -472,7 +489,10 @@ test('express : statut pro_plans, gating 403/200, checkout hebdo, webhook annuel
       telegramUserId: '42', status: 'active', plan: 'weekly',
       expiresAt: new Date(expiry10d).toISOString(), chargeId: 'old-charge',
     });
-    assert.equal((await sGet(base, '/api/observatoire/overview', userToken(42))).status, 200, 'abonné actif');
+    const subOv = await sGet(base, '/api/observatoire/overview', userToken(42));
+    assert.equal(subOv.status, 200, 'abonné actif');
+    assert.equal(subOv.json.retard, undefined, 'abonné : temps réel');
+    assert.equal(subOv.json.observations, 1, 'abonné : toutes les observations');
 
     // Checkout hebdomadaire : facture simulée côté Telegram.
     const checkoutRes = await fetch(`${base}/api/billing/checkout`, {
@@ -492,7 +512,7 @@ test('express : statut pro_plans, gating 403/200, checkout hebdo, webhook annuel
       message: {
         from: { id: 42 }, chat: { id: 1 },
         successful_payment: {
-          currency: 'XTR', total_amount: 20000,
+          currency: 'XTR', total_amount: 15000,
           invoice_payload: JSON.stringify({ telegramUserId: '42', plan: 'annual' }),
           telegram_payment_charge_id: 'ch-express-1',
         },
@@ -530,7 +550,7 @@ test('express : statut pro_plans, gating 403/200, checkout hebdo, webhook annuel
     assert.equal((await postPayment(42, 'weekly', 500, 'ch-express-2')).status, 200);
     sub = calibration.getSubscription('42');
     assert.ok(Math.abs(Date.parse(sub.expires_at) - (expiry10d + 372 * DAY)) < 5000, 'hebdo cumulé express');
-    assert.equal((await postPayment(42, 'annual', 20000, 'ch-express-1')).status, 200);
+    assert.equal((await postPayment(42, 'annual', 15000, 'ch-express-1')).status, 200);
     assert.equal((await postPayment(42, 'weekly', 500, 'ch-express-2')).status, 200);
     sub = calibration.getSubscription('42');
     assert.ok(Math.abs(Date.parse(sub.expires_at) - (expiry10d + 372 * DAY)) < 5000, 'rejeux alternés express sans effet');

@@ -26,7 +26,7 @@ API /api/observatoire/* ──► interface site/ ──► alertes Telegram (La
    anti-ban. Source unique : aucun recoupement ESPN/SportScore.
 2. `src/observatoire.js` calcule retrait de marge (proportionnel/Shin/
    puissance), favori, drapeau d'équilibre, les signatures, profils de buts,
-   variation ouverture→clôture et métriques (n, Wilson, Brier, log-loss,
+   variation ouverture→dernière collecte et métriques (n, Wilson, Brier, log-loss,
    calibration, FDR Benjamini-Hochberg, ROI simulé).
 3. La collecte Observatoire est lente par conception (délai plancher 200 ms,
    défaut 1 500 ms irrégulier) et tourne par lots via le cron externe
@@ -53,6 +53,15 @@ réglages adossée à `SubscriptionStore` ; l'enregistrement et le règlement
 | Route | Contenu |
 |---|---|
 | `GET /api/observatoire/overview` | Vue générale de l'Observatoire |
+
+**Accès public et Pro** : quand `PAYMENTS_ENABLED=1`, un visiteur non abonné
+(isPro faux, non admin) lit les mêmes routes mais ne voit que les
+observations dont le coup d'envoi date d'au moins **48 h** (`src/publicDelay.js`).
+Chaque réponse retardée porte `retard: { actif, heures, visible_jusqua }` et
+les caches (isolate et edge) séparent les variantes `full` et `delayed`. Les
+abonnés Pro (et l'admin) voient le temps réel et les matchs à venir. Les
+alertes Telegram (`/api/v2/alertes`, envois du tick) sont réservées aux
+abonnés Pro actifs. Avec `PAYMENTS_ENABLED=0` (défaut), aucun filtrage.
 | `GET /api/observatoire/configurations` | Configurations filtrables (n, taux, métriques) |
 | `GET /api/observatoire/performance` | Performance par marché/ligue |
 | `GET /api/observatoire/convergences` · `contradictions` · `movements` · `patterns` | Motifs, mouvements, compositions |
@@ -99,7 +108,7 @@ nouveautés, heures calmes, plafond quotidien cyclique) et message test ;
 les callbacks (`callback_query`) suivent les mêmes garde-fous que les
 commandes texte (chat privé, dédup `update_id`). La création de suivis
 reste dans la Mini App (bouton web_app quand `PUBLIC_BASE_URL` est connu).
-Les messages d'alerte joignent un bloc Statistiques — configuration du
+Un lien profond `https://t.me/truvaluebot?start=alertes` lie le chat et active les alertes en un seul message (même effet que `/alertes`), et le menu du bot propose un bouton direct de retour dans la Mini App quand `PUBLIC_BASE_URL` est connu. `/api/auth/status` expose un résumé agrégé public `usage: { telegram_opens, alerts_sent }` (compteurs déjà décrits dans la politique de confidentialité), utilisé comme preuve d'usage réelle uniquement au-delà de seuils fixés ; aucun identifiant n'est exposé. Les messages d'alerte joignent un bloc Statistiques — configuration du
 match (taux 1X2, Brier, meilleur marché ROI ≥10 paris cotés), ligue, marché
 suivi, favoris des six marchés, concordance et intensité — alimenté par un
 instantané d'agrégats persisté (`alert_stats_snapshot`, rafraîchi au plus

@@ -14,6 +14,7 @@ import {
   catalogue72,
   classifyConfiguration,
   configurationVersion,
+  dedupeObservations,
   favoriteOf,
   fdrAdjust,
   goalsProfile,
@@ -40,13 +41,14 @@ import {
   verifyTelegramInitData,
 } from './src/auth.js';
 import { CalibrationStore } from './src/calibration.js';
+import { delayedMeta, isPubliclyVisible } from './src/publicDelay.js';
 import { createSupabaseStorage } from './src/supabaseStorage.js';
 import { buildProPlans, loadConfig, proPlanById } from './src/config.js';
 import { createRateLimiter } from './src/rateLimit.js';
 import { LEGAL_PAGES, renderLegalPage } from './site/legal.js';
 
 import { TelegramAlerts, aggregateAlertStats } from './src/telegramAlerts.js';
-import { bumpUsageSetting } from './src/usageCounters.js';
+import { bumpUsageSetting, publicUsageSummary, USAGE_COUNTERS_KEY } from './src/usageCounters.js';
 import { evaluateCollectionHealth, revertUndeliveredAlert } from './src/collectionHealth.js';
 import {
   PRO_GRACE_MS,
@@ -227,6 +229,9 @@ export function createApp(sourcesOrCfg = null) {
     meta: readJsonFile(path.join(labDir, 'lab-meta.json'), { version: configurationVersion(labOptions) }),
   };
   sources.labStore = labStore;
+  // Une seule observation par match et par jour (fixtureId|date) : les
+  // doublons historiques ne doivent pas peser dans les taux ni les listes.
+  labStore.observations = dedupeObservations(labStore.observations || []);
   // Version des données Lab, incrémentée à chaque persistance : sert de
   // partie de l'empreinte du cache de dérivation (voir labFingerprint).
   let labDataVersion = 0;
@@ -472,28 +477,19 @@ export function createApp(sourcesOrCfg = null) {
     return next();
   });
 
-  // Verrouillage serveur de l'Observatoire : quand les paiements sont
-  // actifs, seuls les abonnés Pro (et l'admin) lisent les données.
-  // Les invités sont non-Pro par défaut (isPro=false ci-dessus).
-  // PAYMENTS_ENABLED=0 (défaut) : aucun blocage, comportement historique.
-  app.use((req, res, next) => {
-    // Express route en insensible à la casse : normaliser le chemin du
-    // gate (minuscules, décodé, slashs multiples) pour qu'aucune variante
-    // d'écriture d'une route Lab ne contourne le verrou.
-    let gatePath = String(req.path || '').toLowerCase();
-    try { gatePath = decodeURIComponent(gatePath); } catch { /* chemin mal formé : forme brute */ }
-    gatePath = gatePath.replace(/\/{2,}/g, '/');
-    if (
-      cfg.paymentsEnabled
-      && req.method === 'GET'
-      && gatePath.startsWith('/api/lab/v2/')
-      && !req.auth?.isPro
-      && !req.auth?.isAdmin
-    ) {
-      return sendError(req, res, 403, 'Abonnement Pro requis pour accéder aux données de l’Observatoire.');
-    }
-    return next();
-  });
+  // Accès public aux données Observatoire : quand les paiements sont
+  // actifs, un visiteur non-Pro non-admin voit les données retardées de
+  // 48 h (filtre appliqué dans chaque lecture). Les abonnés Pro et l'admin
+  // lisent le temps réel. PAYMENTS_ENABLED=0 : aucun filtrage.
+  const isDelayedRequest = (req) => Boolean(cfg.paymentsEnabled && !req.auth?.isPro && !req.auth?.isAdmin);
+  const scopeKey = (req) => (isDelayedRequest(req) ? 'delayed' : 'full');
+  const visibleObservations = (req, now = Date.now()) => {
+    const list = dedupeObservations(labStore?.observations || []);
+    return isDelayedRequest(req) ? list.filter((o) => isPubliclyVisible(o, now)) : list;
+  };
+  const withDelayMeta = (req, payload, now = Date.now(), extra = {}) => (
+    isDelayedRequest(req) ? { ...payload, retard: delayedMeta(now, extra) } : payload
+  );
 
   function isAdminConfigured() {
     return Boolean(cfg.adminPasscode) || Boolean(calibration.getSetting('admin_passcode_hash'));
@@ -539,6 +535,7 @@ export function createApp(sourcesOrCfg = null) {
       pro_plans: buildProPlans(cfg),
       nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
       crypto_plans: buildCryptoPlans(cfg),
+      usage: publicUsageSummary(calibration.getSetting(USAGE_COUNTERS_KEY)),
       subscription_grace_until:
         sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
           ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
@@ -595,6 +592,7 @@ export function createApp(sourcesOrCfg = null) {
         pro_plans: buildProPlans(cfg),
         nowpayments_enabled: Boolean(cfg.nowPaymentsEnabled),
         crypto_plans: buildCryptoPlans(cfg),
+        usage: publicUsageSummary(calibration.getSetting(USAGE_COUNTERS_KEY)),
         subscription_grace_until:
           sub?.expires_at && Number.isFinite(Date.parse(sub.expires_at))
             ? new Date(Date.parse(sub.expires_at) + PRO_GRACE_MS).toISOString()
@@ -1217,6 +1215,7 @@ export function createApp(sourcesOrCfg = null) {
   app.get('/api/v2/alertes', (req, res) => {
     const userId = req.auth?.telegramUserId;
     if (!userId) return sendError(req, res, 401, 'Authentification Telegram requise.');
+    if (isDelayedRequest(req)) return sendError(req, res, 403, 'Abonnement Pro requis pour les alertes Telegram.');
     const sub = alerts.getSubscription(userId);
     return sendJson(req, res, 200, {
       ok: true,
@@ -1234,6 +1233,7 @@ export function createApp(sourcesOrCfg = null) {
   app.post('/api/v2/alertes', (req, res) => {
     const userId = req.auth?.telegramUserId;
     if (!userId) return sendError(req, res, 401, 'Authentification Telegram requise.');
+    if (isDelayedRequest(req)) return sendError(req, res, 403, 'Abonnement Pro requis pour les alertes Telegram.');
     // Message test à la demande depuis la page Alertes.
     if (req.body?.test === true) {
       alerts.sendTestMessage(userId).then((sent) => {
@@ -1320,8 +1320,9 @@ export function createApp(sourcesOrCfg = null) {
   };
 
   const computeLabRecords = (list = labStore.observations) => {
+    const dedupedList = dedupeObservations(list);
     const records = [];
-    for (const obs of list || []) {
+    for (const obs of dedupedList) {
       // Scores en conflit interne (somme des périodes ≠ score feed) :
       // exclus des métriques tant que la source ne les a pas réconciliés —
       // les compter reviendrait à entraîner les taux sur du suspect.
@@ -1907,12 +1908,18 @@ export function createApp(sourcesOrCfg = null) {
   };
 
   app.get('/api/lab/v2/overview', (req, res) => {
-    const observations = labStore.observations || [];
+    const allObservations = dedupeObservations(labStore?.observations || []);
+    const observations = visibleObservations(req);
     const coverage = {};
     for (const key of LAB_MARKETS) coverage[key] = observations.filter((o) => (o.markets?.[key] || []).some((s) => Number.isFinite(s.probPct))).length;
     const period = observations.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+    const playedPeriod = observations
+      .filter((o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false)
+      .map((o) => String(o.date || '').slice(0, 10))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
     const fullSource = sources.lab.flashscore?.status?.() || { nom: 'flashscore', active: false };
-    return sendJson(req, res, 200, {
+    return sendJson(req, res, 200, withDelayMeta(req, {
       ok: true,
       version: sources.lab.version,
       // Public : état binaire sans nom ni mécanique de collecte.
@@ -1929,14 +1936,17 @@ export function createApp(sourcesOrCfg = null) {
       resultats_conflicts: observations.filter((o) => o.results?.resultVerified === false).length,
       resultats_non_verifies: observations.filter((o) => o.results?.resultVerified == null).length,
       periode: period.length ? { min: period[0], max: period.at(-1) } : null,
+      periode_jouee: playedPeriod.length ? { min: playedPeriod[0], max: playedPeriod.at(-1) } : null,
+      derniere_collecte: labStore.meta?.collectedAt || null,
       seuils: labOptions,
-    });
+    }, Date.now(), { observations_masquees: Math.max(0, allObservations.length - observations.length) }));
   });
 
   app.get('/api/lab/v2/configurations', (req, res) => {
     const parts = ['configurations', 'marges'].includes(String(req.query?.parts)) ? String(req.query.parts) : 'all';
     const view = String(req.query?.view) === 'app' ? 'app' : '';
-    const payload = cachedLab(`configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}:${req.query.source || 'observatoire'}:${parts}:${view}`, () => {
+    const obsList = visibleObservations(req);
+    const payload = cachedLab(`${scopeKey(req)}:configurations:${req.query.minN || ''}:${req.query.balanced || ''}:${req.query.intensity || 'all'}:${req.query.market || 'all'}:${req.query.source || 'observatoire'}:${parts}:${view}`, () => {
     // Par défaut, seules les catégories avec au moins un match enregistré
     // sont visibles : le catalogue complet des 72 signatures reste dans
     // le champ `catalogue`, mais la liste `configurations` ne contient
@@ -1952,7 +1962,7 @@ export function createApp(sourcesOrCfg = null) {
     const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
     const byCode = new Map();
     const eligible = [];
-    for (const obs of labStore.observations || []) {
+    for (const obs of obsList) {
       if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
       if (intensity !== 'all' && obs.intensity !== intensity) continue;
       if (market !== 'all' && !(obs.markets?.[market] || []).length) continue;
@@ -1965,12 +1975,6 @@ export function createApp(sourcesOrCfg = null) {
       byCode.get(code).push(obs);
       eligible.push(obs);
     }
-    // Fenêtre récente glissante (30 jours) ancrée sur la dernière date
-    // collectée — déterministe même si la collecte s'arrête.
-    const recentEnd = eligible.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1) || null;
-    const recentStart = recentEnd
-      ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10)
-      : null;
     const buildStats = (code, items, extra = {}) => {
         const dates = items.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
         const played = items.filter(
@@ -1983,12 +1987,17 @@ export function createApp(sourcesOrCfg = null) {
         // match n'est pas évaluable sur le taux : il ne doit pas compter comme un miss.
         const evaluable = played.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
         const hits = evaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
-        const recentItems = recentEnd
-          ? items.filter((o) => { const d = String(o.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; })
+        // Fenêtre récente glissante (30 jours) ancrée sur la dernière date
+        // jouée du périmètre : une date future (match à venir) ne décale
+        // pas la fenêtre.
+        const playedDates = played.map((o) => String(o.date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+        const recentEnd = playedDates.at(-1) || null;
+        const recentStart = recentEnd
+          ? new Date(Date.parse(`${recentEnd}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10)
+          : null;
+        const recentPlayed = recentEnd
+          ? played.filter((o) => { const d = String(o.date || '').slice(0, 10); return d >= recentStart && d <= recentEnd; })
           : [];
-        const recentPlayed = recentItems.filter(
-          (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false
-        );
         const recentEvaluable = recentPlayed.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
         const recentHits = recentEvaluable.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
         const recentBrier = recentEvaluable.length
@@ -2036,6 +2045,7 @@ export function createApp(sourcesOrCfg = null) {
               const roi = simulatedRoi(rows, labOptions);
               parLigueMarche[lg][key] = {
                 n: mm.n,
+                favorite: mm.favorite,
                 taux: mm.taux,
                 brier: mm.brier,
                 roi_indicatif: { staked: roi.staked, profitUnits: roi.profitUnits, roiPct: roi.roiPct },
@@ -2064,6 +2074,7 @@ export function createApp(sourcesOrCfg = null) {
             ? Math.round((lgFav.reduce((sum, x) => sum + (x.fav.probPct / 100 - (labOutcomeFor('1x2', x.o.results) === x.fav.label ? 1 : 0)) ** 2, 0) / lgFav.length) * 1000) / 1000
             : null;
           const roiLg = simulatedRoi(labRecords(leagueItems), labOptions);
+          const lgIc = wilsonInterval(lgHits, lgFav.length, labOptions.wilsonZ);
           roiParLigue[lg] = {
             staked: roiLg.staked,
             profitUnits: roiLg.profitUnits,
@@ -2072,6 +2083,7 @@ export function createApp(sourcesOrCfg = null) {
             evaluable: lgFav.length,
             hits: lgHits,
             taux: lgFav.length ? Math.round((lgHits / lgFav.length) * 1000) / 10 : null,
+            ic95: lgIc,
             brier: lgBrier,
           };
         }
@@ -2091,7 +2103,7 @@ export function createApp(sourcesOrCfg = null) {
           recent: {
             depuis: recentStart,
             fin: recentEnd,
-            n: recentItems.length,
+            n: recentPlayed.length,
             evaluable: recentEvaluable.length,
             hits: recentHits,
             taux: recentEvaluable.length ? Math.round((recentHits / recentEvaluable.length) * 1000) / 10 : null,
@@ -2159,14 +2171,16 @@ export function createApp(sourcesOrCfg = null) {
     };
     return view === 'app' ? projectConfigurationsForApp(payload) : payload;
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/performance', (req, res) => {
     const view = String(req.query?.view) === 'app' ? 'app' : '';
-    const payload = cachedLab(`performance:${req.query.market || 'all'}:${req.query.league || 'all'}:${req.query.minN || ''}:${view}`, () => {
+    const obsList = visibleObservations(req);
+    const delayed = isDelayedRequest(req);
+    const payload = cachedLab(`${scopeKey(req)}:performance:${req.query.market || 'all'}:${req.query.league || 'all'}:${req.query.minN || ''}:${view}`, () => {
     const minN = Math.max(1, Number.parseInt(String(req.query?.minN || labOptions.minLeagueN), 10) || labOptions.minLeagueN);
-    const records = labRecords();
+    const records = delayed ? computeLabRecords(obsList) : labRecords();
     const market = String(req.query?.market || 'all');
     const league = String(req.query?.league || 'all');
     const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
@@ -2188,10 +2202,21 @@ export function createApp(sourcesOrCfg = null) {
             return sum + (fav.probPct / 100 - (labOutcomeFor('1x2', o.results) === fav.label ? 1 : 0)) ** 2;
           }, 0) / evaluable.length) * 1000) / 1000
         : null;
-      return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier };
+      const [icLo, icHi] = wilsonInterval(hits, evaluable.length);
+      const dates = played.map((o) => String(o.date || '').slice(0, 10)).filter(Boolean).sort();
+      const end = dates.at(-1) || null;
+      const start = end ? new Date(Date.parse(`${end}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10) : null;
+      const recentItems = end ? played.filter((o) => { const d = String(o.date || '').slice(0, 10); return d >= start && d <= end; }) : [];
+      const recentEval = recentItems.filter((o) => favoriteOf(o.markets?.['1x2'] || []));
+      const recentHits = recentEval.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
+      const recent = {
+        depuis: start, fin: end, n: recentItems.length, evaluable: recentEval.length, hits: recentHits,
+        taux: recentEval.length ? Math.round((recentHits / recentEval.length) * 1000) / 10 : null,
+      };
+      return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier, ic95: [icLo, icHi], recent };
     };
     const obsByLeague = {};
-    for (const o of labStore.observations || []) {
+    for (const o of obsList) {
       if (league !== 'all' && (o.league || '?') !== league) continue;
       const lgName = o.league || '?';
       if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
@@ -2238,12 +2263,12 @@ export function createApp(sourcesOrCfg = null) {
     };
     return view === 'app' ? projectPerformanceForApp(payload) : payload;
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/convergences', (req, res) => {
-    const payload = cachedLab('convergences', () => {
-    const items = (labStore.observations || []).filter((o) => (o.concordance?.convergences || 0) > 0);
+    const payload = cachedLab(`${scopeKey(req)}:convergences`, () => {
+    const items = visibleObservations(req).filter((o) => (o.concordance?.convergences || 0) > 0);
     return {
       ok: true,
       total: items.length,
@@ -2253,29 +2278,29 @@ export function createApp(sourcesOrCfg = null) {
       })),
     };
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/contradictions', (req, res) => {
-    const payload = cachedLab('contradictions', () => {
-    const items = (labStore.observations || []).filter((o) => (o.concordance?.contradictions || 0) > 0 || o.signature?.coherent === false);
+    const payload = cachedLab(`${scopeKey(req)}:contradictions`, () => {
+    const items = visibleObservations(req).filter((o) => (o.concordance?.contradictions || 0) > 0 || o.signature?.coherent === false);
     return {
       ok: true,
       total: items.length,
       items: items.slice(0, 100).map((o) => ({
         fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
         code: o.signature?.code || null,
-        contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
-      })),
-    };
+                  contradictions: o.concordance?.contradictions || 0, profil_incoherent: o.signature?.coherent === false,
+        })),
+      };
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/movements', (req, res) => {
-    const payload = cachedLab(`movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}`, () => {
+    const payload = cachedLab(`${scopeKey(req)}:movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}`, () => {
     const items = [];
-    for (const o of labStore.observations || []) {
+    for (const o of visibleObservations(req)) {
       const bySide = new Map();
       for (const s of o.snapshots || []) {
         const key = `${s.market}|${s.side}`;
@@ -2314,12 +2339,13 @@ export function createApp(sourcesOrCfg = null) {
     const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
     return { ok: true, total: filtered.length, items: filtered.slice(0, limit) };
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/patterns', (req, res) => {
-    const payload = cachedLab('patterns', () => {
-    const records = labRecords();
+    const obsList = visibleObservations(req);
+    const payload = cachedLab(`${scopeKey(req)}:patterns`, () => {
+    const records = isDelayedRequest(req) ? computeLabRecords(obsList) : labRecords();
     // Le taux de référence et son effectif doivent venir du MÊME ensemble :
     // précédemment le taux était calculé sur 1X2 seul mais le dénominateur
     // comptait les six marchés, ce qui divisait la variance par ~6 et
@@ -2327,7 +2353,7 @@ export function createApp(sourcesOrCfg = null) {
     const base = records.filter((r) => r.market === '1x2');
     const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
     const byCode = new Map();
-    for (const o of labStore.observations || []) {
+    for (const o of obsList) {
       if (!o.signature?.code) continue;
       if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
       byCode.get(o.signature.code).push(o);
@@ -2368,14 +2394,14 @@ export function createApp(sourcesOrCfg = null) {
       motifs: candidates.sort((a, b) => (a.qValue == null) - (b.qValue == null) || a.qValue - b.qValue).slice(0, 50),
     };
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   app.get('/api/lab/v2/compare', (req, res) => {
-    const payload = cachedLab(`compare:${req.query.codes || ''}`, () => {
+    const payload = cachedLab(`${scopeKey(req)}:compare:${req.query.codes || ''}`, () => {
     const codes = String(req.query?.codes || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
     const byCode = new Map();
-    for (const o of labStore.observations || []) {
+    for (const o of visibleObservations(req)) {
       if (!codes.includes(o.signature?.code)) continue;
       if (!byCode.has(o.signature.code)) byCode.set(o.signature.code, []);
       byCode.get(o.signature.code).push(o);
@@ -2394,13 +2420,14 @@ export function createApp(sourcesOrCfg = null) {
     });
     return { ok: true, version: sources.lab.version, comparaison: result };
     });
-    return sendJson(req, res, 200, payload);
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 
   // Lecture paginée des observations : route en lecture seule, aucun score n'est
   // recalculé ni inventé (les scores viennent exclusivement des observations).
   app.get('/api/lab/v2/matches', (req, res) => {
-    const payload = cachedLab(`matches:${req.query.tri || ''}:${req.query.date || 'all'}:${req.query.league || 'all'}:${req.query.source || 'flashscore'}:${req.query.limit || ''}:${req.query.offset || ''}:${req.query.signature || ''}:${req.query.fixtureId || ''}:${req.query.market || ''}:${req.query.when || ''}:${req.query.zone || ''}`, () => {
+    const obsList = visibleObservations(req);
+    const payload = cachedLab(`${scopeKey(req)}:matches:${req.query.tri || ''}:${req.query.date || 'all'}:${req.query.league || 'all'}:${req.query.source || 'flashscore'}:${req.query.limit || ''}:${req.query.offset || ''}:${req.query.signature || ''}:${req.query.fixtureId || ''}:${req.query.market || ''}:${req.query.when || ''}:${req.query.zone || ''}`, () => {
     const tri = String(req.query?.tri) === 'date-asc' ? 'date-asc' : 'date-desc';
     const dateFilter = String(req.query?.date || 'all');
     const leagueFilter = String(req.query?.league || 'all');
@@ -2420,7 +2447,7 @@ export function createApp(sourcesOrCfg = null) {
     const zoneFilter = String(req.query?.zone || '').trim().toUpperCase();
     const hasScore = (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore);
 
-    const baseFiltered = (labStore.observations || []).filter((o) => {
+    const baseFiltered = obsList.filter((o) => {
       if (dateFilter !== 'all' && String(o.date || '').slice(0, 10) !== dateFilter) return false;
       if (leagueFilter !== 'all' && (o.league || '?') !== leagueFilter) return false;
       if (sourceFilter !== 'all' && (o.source || 'flashscore') !== sourceFilter) return false;
@@ -2476,7 +2503,7 @@ export function createApp(sourcesOrCfg = null) {
       .sort()
       .reverse();
     const leagues = [...new Set(filtered.map((o) => o.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr'));
-    const sourceNames = [...new Set((labStore.observations || []).map((o) => o.source || 'flashscore'))].sort();
+    const sourceNames = [...new Set(obsList.map((o) => o.source || 'flashscore'))].sort();
 
     const matchs = sorted.slice(offset, offset + limit).map((o) => {
       const r = o.results || {};
@@ -2520,11 +2547,12 @@ export function createApp(sourcesOrCfg = null) {
     };
     });
     // Public : le nom de la source n'est jamais exposé (détail admin uniquement).
-    const publicPayload = req.auth?.isAdmin ? payload : {
-      ...payload,
+    const basePayload = withDelayMeta(req, payload);
+    const publicPayload = req.auth?.isAdmin ? basePayload : {
+      ...basePayload,
       source: 'observatoire',
-      sources: [...new Set((payload.sources || []).map(() => 'observatoire'))],
-      matchs: (payload.matchs || []).map((m) => ({ ...m, source: 'observatoire' })),
+      sources: [...new Set((basePayload.sources || []).map(() => 'observatoire'))],
+      matchs: (basePayload.matchs || []).map((m) => ({ ...m, source: 'observatoire' })),
     };
     return sendJson(req, res, 200, publicPayload);
   });

@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { createApp } from '../server.js';
 import { CalibrationStore } from '../src/calibration.js';
-import { bumpUsageCounters, parseUsageCounters, serializeUsageCounters } from '../src/usageCounters.js';
+import { bumpUsageCounters, parseUsageCounters, serializeUsageCounters, publicUsageSummary } from '../src/usageCounters.js';
 
 test('usageCounters : totaux et par jour, purge au-delà de 90 jours', () => {
   const now = Date.parse('2026-12-11T10:00:00Z');
@@ -28,6 +28,8 @@ test('usageCounters : totaux et par jour, purge au-delà de 90 jours', () => {
   assert.deepEqual(parseUsageCounters('pas du json'), { total: {}, days: {} });
   assert.deepEqual(parseUsageCounters(null), { total: {}, days: {} });
   assert.deepEqual(bumpUsageCounters(c, '', { nowMs: now }), c, 'événement vide ignoré');
+  assert.deepEqual(publicUsageSummary(serializeUsageCounters(c)), { telegram_opens: 2, alerts_sent: 3 });
+  assert.deepEqual(publicUsageSummary(null), { telegram_opens: 0, alerts_sent: 0 }, 'aucun chiffre inventé');
 });
 
 function signedInitData(botToken) {

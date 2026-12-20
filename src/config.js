@@ -71,17 +71,17 @@ export function loadConfig() {
     alertQuietTz: env('ALERT_QUIET_TZ') || 'Europe/Paris',
     telegramProStarsPrice: envInt('TELEGRAM_PRO_STARS_PRICE', 2000),
     telegramProStarsPriceWeek: envInt('TELEGRAM_PRO_STARS_PRICE_WEEK', 500),
-    telegramProStarsPriceYear: envInt('TELEGRAM_PRO_STARS_PRICE_YEAR', 20000),
+    telegramProStarsPriceYear: envInt('TELEGRAM_PRO_STARS_PRICE_YEAR', 15000),
     // Paiement crypto NOWPayments (interrupteur séparé de PAYMENTS_ENABLED,
     // qui reste le maître de l'accès payant). Prix USD des formules :
-    // défauts = équivalent valeur Stars (500/2000/20000 XTR à ~0,013 $).
+    // défauts = équivalent valeur Stars (500/2000/15000 XTR à ~0,013 $).
     nowPaymentsEnabled: env('NOWPAYMENTS_ENABLED') === '1',
     nowPaymentsApiKey: env('NOWPAYMENTS_API_KEY'),
     nowPaymentsIpnSecret: env('NOWPAYMENTS_IPN_SECRET'),
     nowPaymentsSandbox: env('NOWPAYMENTS_SANDBOX') === '1',
     nowPaymentsPriceWeekUsd: envFloat('NOWPAYMENTS_PRICE_WEEK_USD', 6.5),
     nowPaymentsPriceMonthlyUsd: envFloat('NOWPAYMENTS_PRICE_MONTH_USD', 26),
-    nowPaymentsPriceYearUsd: envFloat('NOWPAYMENTS_PRICE_YEAR_USD', 260),
+    nowPaymentsPriceYearUsd: envFloat('NOWPAYMENTS_PRICE_YEAR_USD', 190),
   alertDailyCap: envInt('ALERT_DAILY_CAP', 10),
   // Déploiement : stockage distant Supabase (ou 'local' en dev) et cron externe.
   storageBackend: env('STORAGE_BACKEND') || 'local',
@@ -149,7 +149,7 @@ export function buildProPlans(cfg = {}) {
   return [
     { id: 'weekly', days: 7, priceStars: price(cfg.telegramProStarsPriceWeek, 500) },
     { id: 'monthly', days: 30, priceStars: price(cfg.telegramProStarsPrice, 2000) },
-    { id: 'annual', days: 365, priceStars: price(cfg.telegramProStarsPriceYear, 20000) },
+    { id: 'annual', days: 365, priceStars: price(cfg.telegramProStarsPriceYear, 15000) },
   ];
 }
 

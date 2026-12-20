@@ -55,13 +55,16 @@ probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.
 **ROI simulé**
 Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de
 clôture à défaut de cote enregistrée. Affiché dès qu'il est calculable
-(au moins un pari coté), même sur petit échantillon : à lire avec le
-nombre de matchs joués. Ce n'est pas un gain garanti.
+(au moins un pari coté), mais neutralisé et marqué « non concluant » sous
+50 paris cotés : à lire avec le nombre de matchs joués. Ce n'est pas un
+gain garanti.
 
 **Meilleur marché**
 Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
 ligue, zone), parmi ceux dont le ROI est calculable. C'est lui qui est mis
-en avant à la place du ROI global tous marchés confondus.
+en avant à la place du ROI global tous marchés confondus, avec la mention
+« parmi 6 marchés testés » ; sous 50 paris cotés, il reste neutralisé et
+non concluant.
 
 **ROI du marché (tous matchs)**
 ROI simulé du marché lui-même, sur tous les matchs (fiche d'un marché).
@@ -69,8 +72,8 @@ ROI simulé du marché lui-même, sur tous les matchs (fiche d'un marché).
 
 **Meilleure configuration**
 Configuration au taux de confirmation le plus élevé parmi celles d'au
-moins 20 matchs joués évaluables (jamais un petit échantillon quand une
-configuration plus étoffée existe), mise en avant sur l'accueil.
+moins 100 matchs joués évaluables (seuil exploitable ; sinon l'accueil
+signale qu'aucune preuve ne suffit encore), mise en avant sur l'accueil.
 
 **Confirmé / Infirmé**
 Issue du favori 1X2 après le score final. « Non évaluable » = favori absent

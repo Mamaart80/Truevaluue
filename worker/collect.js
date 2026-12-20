@@ -5,6 +5,7 @@
 import {
   balancedFlag,
   classifyConfiguration,
+  dedupeObservations,
   favoriteOf,
   goalsProfile,
   matchPhase,
@@ -45,9 +46,10 @@ export function computeDayCounters(list = [], now = Date.now()) {
   const counters = {
     n: 0, complet: 0, incoherent: 0, verified: 0, conflicts: 0, nonVerified: 0,
     up: 0, past: 0, scorelessPast: 0, evaluable: 0, hits: 0, brierSum: 0, coverage: {}, leagues: [], sources: {},
+    playedMin: null, playedMax: null,
   };
   const leagues = new Set();
-  for (const o of list || []) {
+  for (const o of dedupeObservations(list || [])) {
     counters.n += 1;
     leagues.add(o?.league || '?');
     const srcName = o?.source || 'flashscore';
@@ -59,6 +61,13 @@ export function computeDayCounters(list = [], now = Date.now()) {
     else if (verdict === false) counters.conflicts += 1;
     else counters.nonVerified += 1;
     const played = Number.isFinite(o?.results?.homeScore) && Number.isFinite(o?.results?.awayScore);
+    if (played && o?.results?.resultVerified !== false) {
+      const day = String(o?.date || '').slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        if (!counters.playedMin || day < counters.playedMin) counters.playedMin = day;
+        if (!counters.playedMax || day > counters.playedMax) counters.playedMax = day;
+      }
+    }
     if (matchPhase(o, now) === 'past') {
       counters.past += 1;
       // Passé sans score : signal d'éligibilité pour le tick résultats,
@@ -420,32 +429,64 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
   return { date, ...collectSummary(report, built, withResults, withResults.observations.length, noOdds) };
 }
 
-// Variante jours : ne charge et ne reecrit que le fichier du jour collecte.
+// Variante jours : ne charge et ne reecrit que les fichiers-jours touches.
+// Une observation est rangee dans le fichier de SA date de match (et non
+// dans le fichier du jour de collecte) : le feed d'un jour peut contenir
+// des matchs de la veille ou du lendemain, et les ranger dans le fichier
+// de collecte creait des doublons inter-jours.
 async function collectOneDateDays({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365, loadDay, pruneDay = null }) {
   const report = await client.collectDaily(date, { offset, limit });
   const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
   const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
   const built = report.oddsData.map((o) => buildLabObservation(o, fixturesById, resultsById, labOptions, 'flashscore'));
-  const dayObs = (await loadDay(date)) || [];
-  const withResults = mergeBuiltInto(dayObs, built, report.resultData, date);
-  const retained = applyRetentionToSlice(withResults.observations, retentionDays);
+  const dayOfObs = (obs) => {
+    const d = String(obs?.date || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : date;
+  };
+  const builtByDay = new Map();
+  for (const obs of built) {
+    const d = dayOfObs(obs);
+    if (!builtByDay.has(d)) builtByDay.set(d, []);
+    builtByDay.get(d).push(obs);
+  }
+  if (!builtByDay.has(date)) builtByDay.set(date, []);
+  const writes = new Map();
+  let updatedTotal = 0;
+  for (const [d, builtFor] of builtByDay) {
+    const dayObs = (await loadDay(d)) || [];
+    const withResults = mergeBuiltInto(dayObs, builtFor, report.resultData, d);
+    updatedTotal += withResults.updated;
+    if (withResults.observations.length === 0 && dayObs.length > 0 && pruneDay) await pruneDay(d);
+    writes.set(d, applyRetentionToSlice(withResults.observations, retentionDays));
+  }
   const mutations = { set: {}, delete: [] };
   const pruneCandidate = pruneCandidateOf(labStore.meta, retentionDays, date);
   if (pruneCandidate) {
     if (pruneDay) await pruneDay(pruneCandidate);
     mutations.delete.push(pruneCandidate);
   }
-  if (retained.length === 0 && dayObs.length > 0 && pruneDay) await pruneDay(date);
   const idxBefore = labStore.meta?.dayIndex || {};
   let totalAll = 0;
   for (const counters of Object.values(idxBefore)) totalAll += counters?.n || 0;
-  totalAll -= idxBefore[date]?.n || 0;
+  for (const [d, retained] of writes) {
+    totalAll -= idxBefore[d]?.n || 0;
+    totalAll += retained.length;
+  }
   if (pruneCandidate) totalAll -= idxBefore[pruneCandidate]?.n || 0;
-  totalAll += retained.length;
+  const retained = writes.get(date) || [];
+  const extraDayWrites = {};
+  for (const [d, list] of writes) if (d !== date && list.length) extraDayWrites[d] = list;
   const { metaUpdates, noOdds } = finalizeCollectMeta(labStore, report, date, labOptions);
   labStore.observations = retained;
-  persistLab(store, labStore, metaUpdates, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays });
-  return { date, ...collectSummary(report, built, withResults, totalAll, noOdds) };
+  persistLab(store, labStore, metaUpdates, {
+    daysMode: true,
+    changedDay: date,
+    dayObservations: retained,
+    dayIndexMutations: mutations,
+    extraDayWrites: Object.keys(extraDayWrites).length ? extraDayWrites : null,
+    retentionDays,
+  });
+  return { date, ...collectSummary(report, built, { observations: retained, updated: updatedTotal }, totalAll, noOdds) };
 }
 
 // Un passage cron = un micro-lot : soit un lot de cotes (date la plus

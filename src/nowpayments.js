@@ -22,7 +22,7 @@ export const PRO_GRACE_MS = 3 * DAY_MS;
 const PLAN_DAYS = [
   { id: 'weekly', days: 7, envKey: 'nowPaymentsPriceWeekUsd', fallbackUsd: 6.5 },
   { id: 'monthly', days: 30, envKey: 'nowPaymentsPriceMonthlyUsd', fallbackUsd: 26 },
-  { id: 'annual', days: 365, envKey: 'nowPaymentsPriceYearUsd', fallbackUsd: 260 },
+  { id: 'annual', days: 365, envKey: 'nowPaymentsPriceYearUsd', fallbackUsd: 190 },
 ];
 
 function priceUsd(value, fallback) {
@@ -32,7 +32,7 @@ function priceUsd(value, fallback) {
 
 // Formules crypto : mêmes durées que les formules Stars, prix en USD
 // (défauts = équivalent valeur Stars au taux de retrait ~0,013 $/Star :
-// 500 -> 6,50 $, 2000 -> 26 $, 20000 -> 260 $), surchargeables par
+// 500 -> 6,50 $, 2000 -> 26 $, 15000 -> 190 $), surchargeables par
 // NOWPAYMENTS_PRICE_WEEK_USD / _MONTH_USD / _YEAR_USD.
 export function buildCryptoPlans(cfg = {}) {
   return PLAN_DAYS.map((p) => ({

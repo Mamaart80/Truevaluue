@@ -192,7 +192,7 @@ test('variation : au moins deux snapshots, jamais une trajectoire intraday', () 
     { at: '2026-11-26', market: '1x2', side: '1', probPct: 60 },
     { at: '2026-11-27', market: '1x2', side: '1', probPct: 75 },
   ], '1x2', '1');
-  assert.equal(variation.basis, 'ouverture_cloture');
+  assert.equal(variation.basis, 'ouverture_derniere_collecte');
   assert.equal(variation.state, 'hausse_forte');
   assert.equal(variation.snapshots, 2);
 });
@@ -330,7 +330,7 @@ test('statistiques : marché vide, seuil exploitable et ROI sans cote', () => {
 
   assert.deepEqual(
     simulatedRoi([{ favoriteLabel: '1', outcome: '1', closingOdds: null }]),
-    { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote de clôture disponible' }
+    { staked: 0, profitUnits: null, roiPct: null, avertissement: 'aucune cote disponible (ni consensus à la collecte, ni cote enregistrée)' }
   );
   const losing = simulatedRoi([
     { favoriteLabel: '1', outcome: 'X', closingOdds: 2 },
@@ -393,7 +393,7 @@ test('performance par ligue : seuil minimal, FDR et nombre de tests', () => {
   assert.equal(b.qValue, null);
 });
 
-test('ROI indicatif avec cotes de clôture', () => {
+test('ROI indicatif sur consensus à la collecte (repli closingOdds historique)', () => {
   const roi = simulatedRoi([
     record('1x2', 'Ligue A', 60, '1', { closingOdds: 2 }),
     record('1x2', 'Ligue A', 60, 'X', { closingOdds: 2 }),
@@ -401,18 +401,23 @@ test('ROI indicatif avec cotes de clôture', () => {
   assert.equal(roi.staked, 2);
   assert.equal(roi.profitUnits, 0);
   assert.equal(roi.roiPct, 0);
+  assert.ok(roi.avertissement.includes('consensus'));
   assert.ok(roi.avertissement.includes('clôture'));
-  assert.deepEqual(roi.bases, { cloture: 2, enregistree: 0 });
+  assert.deepEqual(roi.bases, { consensus: 2, enregistree: 0 });
+  // `consensusOdds` réel (collecte) prioritaire sur closingOdds historique.
+  const consensus = simulatedRoi([{ favoriteLabel: '1', outcome: '1', consensusOdds: 2, closingOdds: 1.5 }]);
+  assert.equal(consensus.profitUnits, 1, 'cote consensus utilisée (2 → +1), pas closingOdds (1.5)')
+  assert.deepEqual(consensus.bases, { consensus: 1, enregistree: 0 });
 });
 
-test('ROI : sans cote de clôture, on utilise la cote enregistrée à la collecte', () => {
+test('ROI : sans consensus ni cote de clôture, on utilise la cote enregistrée à la collecte', () => {
   const roi = simulatedRoi([
     { favoriteLabel: '1', outcome: '1', closingOdds: null, recordedOdds: 2 },
     // Anciennes observations : `rawPct = 100 / cote enregistrée` (arrondie).
     { favoriteLabel: '1', outcome: '1', closingOdds: null, rawPct: 50 },
   ]);
   assert.equal(roi.staked, 2);
-  assert.equal(roi.bases.cloture, 0);
+  assert.equal(roi.bases.consensus, 0);
   assert.equal(roi.bases.enregistree, 2);
   assert.equal(roi.profitUnits, 2);
   assert.equal(roi.roiPct, 100);
@@ -589,7 +594,10 @@ test('projections app : ne gardent que les champs lus par l’interface', () => 
   assert.equal(c.resultats_verifies, 20);
   assert.equal(c.six_marches, 18);
   assert.deepEqual(c.roi_par_ligue.L, leagueRoi);
-  assert.deepEqual(c.marches['1x2'], { n: 20, favorite: '1', taux: 60, brier: 0.21, roi_indicatif: { staked: 12, profitUnits: 1.8, roiPct: 15 } });
+  assert.deepEqual(c.marches['1x2'], { n: 20, hits: 12, favorite: '1', taux: 60, ic95: [0.4, 0.7], margeMoyennePct: null, brier: 0.21, roi_indicatif: { staked: 12, profitUnits: 1.8, roiPct: 15 } });
+  assert.deepEqual(c.ic95, [0.4, 0.7], 'IC95 conservé dans la vue app');
+  assert.deepEqual(perf.par_marche['1x2'].ic95, [0.4, 0.7]);
+  assert.equal(perf.par_marche['1x2'].margeMoyennePct, null);
   assert.equal(c.roi_par_marche, undefined);
   assert.equal(c.flags, undefined);
   assert.equal(c.statut, undefined);

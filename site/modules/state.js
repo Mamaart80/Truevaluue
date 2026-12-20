@@ -19,6 +19,13 @@ const write = (key, value) => {
   }
 };
 
+// Visiteur non abonné quand les paiements sont actifs : il voit les données
+// retardées de 48 h ; alertes, suivis et temps réel sont réservés Pro.
+export function isDelayedAccess() {
+  const i = state.proInfo;
+  return Boolean(i && i.paymentsEnabled && !i.isPro && !i.isAdmin);
+}
+
 export const FOLLOW_KEY = 'tv_fw2';
 export const PREF_KEY = 'tv_pref2';
 
@@ -38,8 +45,8 @@ export const state = {
   cfgQuery: '',
   cfgSample: 'all',
   expGroup: 'cfg', // cfg | mk | lg | mk-lg | cfg-mk | cfg-lg
-  expSort: 't',
-  expMin: '20',
+  expSort: 'ic',
+  expMin: '100',
   expQuery: '',
   homeMore: false,
   expMore: false,
