@@ -1640,6 +1640,7 @@ function explorerControlsHtml(data, resultCount = null) {
   if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
   const panelOpen = state.expOpen !== false;
   const grpCell = ([v, l]) => fcell('exp-group', v, l, state.expGroup, counts[v] ? `${counts[v]} groupes` : '');
+  const advOpen = state.expAdvancedOpen === true || ADVANCED_GROUPS.some(([v]) => v === state.expGroup);
   return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="${esc(t("Filtres de l'Explorer"))}">
     <div class="search exp-searchrow"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="${esc(t('Rechercher dans les résultats'))}" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
     <div class="exp-summary">
@@ -1655,9 +1656,12 @@ function explorerControlsHtml(data, resultCount = null) {
       <div class="exp-grid" role="group" aria-label="${esc(t('Regrouper par'))}">
         ${PRIMARY_GROUPS.map(grpCell).join('')}
       </div>
-      <div class="exp-grid exp-advanced" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
+      ${advOpen
+        ? `<div class="exp-grid exp-advanced" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
         ${ADVANCED_GROUPS.map(grpCell).join('')}
       </div>
+      <button type="button" class="btn btn-small" data-action="exp-advanced" aria-expanded="true">${esc(t('Moins de regroupements'))}</button>`
+        : `<button type="button" class="btn btn-small" data-action="exp-advanced" aria-expanded="false">${esc(t('Plus de regroupements ({n})', { n: ADVANCED_GROUPS.length }))}</button>`}
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>02</span> Trier par</h2>
@@ -1777,6 +1781,7 @@ export function renderOdds(data) {
     ? `${leagueCalibrationDetails(calibLeagues.slice(0, 5))}
        ${calibLeagues.length > 5 ? `<details class="small-sample"><summary>${esc(t('Voir la calibration des {n} autres ligues', { n: fmtInt(calibLeagues.length - 5) }))}</summary>${leagueCalibrationDetails(calibLeagues.slice(5))}</details>` : ''}`
     : '<p class="empty">Aucune ligue n’atteint 20 matchs évaluables pour le moment.</p>';
+  const oddsTab = state.oddsTab === 'calib' ? 'calib' : 'cotes';
   const m1 = byMarket['1x2'];
   const kpiStripHtml = `<div class="kpi-strip">
     <section><span class="kpi-label">Marchés observés</span><span class="kpi-value">${fmtInt(marketKeys.length)}</span><span class="muted">sur 8</span></section>
@@ -1786,6 +1791,8 @@ export function renderOdds(data) {
   </div>`;
   return `${head}
   ${kpiStripHtml}
+  <div class="exp-grid" role="group" aria-label="${esc(t('Écran Cotes'))}">${fcell('odds-tab', 'cotes', 'Cotes', oddsTab)}${fcell('odds-tab', 'calib', 'Calibration', oddsTab)}</div>
+  ${oddsTab === 'cotes' ? `
   <section class="section">
     <h2>Mouvements et marges par marché</h2>
     <p class="note">Ouverture connue : part des matchs où la cote d’ouverture est disponible. Mouvement moyen : écart moyen, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé. Marge : ce que le bookmaker garde sur la somme des issues. Dispersion : écart entre ses bookmakers sur le favori. La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
@@ -1796,7 +1803,8 @@ export function renderOdds(data) {
     <div class="exp-grid" role="group" aria-label="${esc(t('Marché des ligues'))}">${ODDS_MARKET_ORDER.map((k) => fcell('odds-league-market', k, marketLabel(k), leagueMarket)).join('')}</div>
     <p class="note">Mêmes indicateurs par marché, pour les ligues d’au moins 20 matchs observés. Touchez une ligue pour ouvrir sa fiche.</p>
     ${leaguesHtml}
-  </section>
+  </section>` : ''}
+  ${oddsTab === 'calib' ? `
   <section class="section">
     <h2>Calibration par marché</h2>
     <p class="note">Lecture : quand le marché annonce une probabilité dans la tranche affichée, le favori s’est imposé selon « observé ». Écart moyen : différence moyenne, en points, entre annoncé et observé (plus il est bas, plus le marché est bien réglé).</p>
@@ -1806,7 +1814,7 @@ export function renderOdds(data) {
     <h2>Calibration par ligue (${esc(marketLabel(leagueMarket))})</h2>
     <p class="note">Même lecture pour le championnat : probabilité annoncée sur le favori du marché sélectionné ci-dessus et part réelle de victoires du favori. Ligues d’au moins 20 matchs évaluables.</p>
     ${calibLeagueHtml}
-  </section>
+  </section>` : ''}
   <p class="note">Les cotes sont des informations indicatives : aucun gain n’est garanti. Les chiffres décrivent ce que le marché annonçait et ce qui est arrivé, sans conseil de pari.</p>
   <p class="foot">${FOOT}</p>`;
 }
@@ -1937,12 +1945,12 @@ export function renderAdminPage() {
 
 export function renderAlerts(data) {
   if (isDelayedAccess()) {
-    return `${pageHead('Alertes', 'Les alertes Telegram sont réservées aux abonnés Pro.')}
+    return `${pageHead('Suivis et alertes', 'Les alertes Telegram sont réservées aux abonnés Pro.')}
   ${proBlockHtml('Alertes Telegram, suivis et temps réel des matchs.')}
   <p class="foot">${FOOT}</p>`;
   }
   const a = state.alertsInfo;
-  return `${pageHead('Alertes', 'Recevez les nouveautés de vos suivis sur Telegram.')}
+  return `${pageHead('Suivis et alertes', 'Recevez les nouveautés de vos suivis sur Telegram.')}
   <section class="sx">
     <h2>Alertes Telegram</h2><div>
     ${a == null

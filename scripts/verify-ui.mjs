@@ -119,11 +119,11 @@ try {
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
   check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
-  check('navigation à 3 onglets', (await page.locator('#nav a').count()) === 3);
+  check('navigation à 4 onglets', (await page.locator('#nav a').count()) === 4);
   check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
   check('icône Alertes (cloche) en haut à droite', (await page.locator('#alerts-btn').count()) === 1 && await page.locator('#alerts-btn').getAttribute('href') === '#/alertes');
   const navText = await page.locator('#nav').innerText();
-  check('navigation Accueil / Cotes / Explorer', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
+  check('navigation Accueil / Cotes / Explorer / Suivis', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && ci(navText, 'Suivis') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
   const home = await text();
   check('accueil : plus de héros « Meilleure configuration »', !ci(home, 'Meilleure configuration'));
@@ -139,13 +139,16 @@ try {
   await page.getByRole('heading', { name: 'Mouvements et marges par marché' }).waitFor({ timeout: 15000 });
   const oddsText = await text();
   check('Cotes : chargées par /odds, sans état de chargement', apiRequests.some((u) => u.includes('/odds')) && !ci(oddsText, 'Chargement des cotes'));
-  check('Cotes : mouvements et calibration visibles', ci(oddsText, 'Mouvements et marges par marché') && ci(oddsText, 'Calibration par marché') && ci(oddsText, 'Résultat'));
+  check('Cotes : onglet Cotes par défaut (mouvements, calibration masquée)', ci(oddsText, 'Mouvements et marges par marché') && !ci(oddsText, 'Calibration par marché') && ci(oddsText, 'Résultat'));
   check('Cotes : marché Mi-temps / fin présent (7e marché)', ci(oddsText, 'Mi-temps / fin'));
   check('Cotes : marché Score exact présent (8e marché)', ci(oddsText, 'Score exact'));
   check('Cotes : sélecteur de marché des ligues (défaut Résultat)', (await page.locator('[data-action="odds-league-market"][data-value="1x2"][aria-pressed="true"]').count()) === 1);
   await page.locator('[data-action="odds-league-market"][data-value="correct-score"]').click(); await page.waitForTimeout(500);
   check('Cotes : ligues du Score exact sélectionnables', (await page.locator('[data-action="odds-league-market"][data-value="correct-score"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Par ligue (Score exact)'));
   await page.locator('[data-action="odds-league-market"][data-value="1x2"]').click(); await page.waitForTimeout(400);
+  await page.locator('[data-action="odds-tab"][data-value="calib"]').click(); await page.waitForTimeout(500);
+  check('Cotes : sous-onglet Calibration (sans les mouvements)', ci(await text(), 'Calibration par marché') && !ci(await text(), 'Mouvements et marges par marché') && (await page.locator('[data-action="odds-tab"][data-value="calib"][aria-pressed="true"]').count()) === 1);
+  await page.locator('[data-action="odds-tab"][data-value="cotes"]').click(); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, 'truevalue-cotes.png'), fullPage: true });
 
   await navTo('#/explorer', 'Explorer');
@@ -156,7 +159,9 @@ try {
   check('Filtre enroulé : corps caché, résumé toujours visible', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.fcell:visible').count()) === 0);
   await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
   check('Filtre déroulé : le corps revient', (await page.locator('#exp-body:visible').count()) === 1 && (await page.locator('.fcell:visible').count()) >= 10);
-  check('Explorer : croisements visibles sans ouvrir de section', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="cfg-mk"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="zone-mk"]:visible').count()) === 1);
+  check('Explorer : regroupements avancés repliés par défaut', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 0 && (await page.locator('[data-action="exp-advanced"]').getAttribute('aria-expanded')) === 'false');
+  await page.locator('[data-action="exp-advanced"]').click(); await page.waitForTimeout(400);
+  check('Explorer : croisements visibles une fois les avancés dépliés', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="cfg-mk"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="zone-mk"]:visible').count()) === 1);
   await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(600);
   const cfgLgText = await text();
   check('Explorer Config. × Ligue : défaut ≥5 joués, tri volume, lignes visibles', ci(cfgLgText, '≥5 joués') && ci(cfgLgText, 'tri volume') && !ci(cfgLgText, 'Aucun résultat pour cette sélection') && ci(cfgLgText, 'groupe'));
@@ -394,9 +399,9 @@ try {
   const espace = await text();
   check('Profil : suivis et réglages réunis', (ci(espace, 'Commencer à suivre') || ci(espace, 'Prochains matchs de vos suivis')) && ci(espace, 'Apparence'));
   await page.locator('#alerts-btn').click();
-  await page.getByRole('heading', { name: 'Alertes', exact: true }).waitFor({ timeout: 15000 });
+  await page.getByRole('heading', { name: 'Suivis et alertes', exact: true }).waitFor({ timeout: 15000 });
   await page.waitForTimeout(300);
-  check('Alertes : panneau Telegram et suivis sur la page dédiée', ci(await text(), 'Alertes Telegram'));
+  check('Alertes : panneau Telegram et suivis sur la page dédiée, onglet Suivis actif', ci(await text(), 'Alertes Telegram') && (await page.locator('#nav a[href="#/alertes"]').getAttribute('aria-current')) === 'page');
   check('Alertes : bouton Modifier par suivi présent', (await page.locator('[data-action="follow-edit"][data-k]').count()) > 0);
   await page.locator('#profile-btn').click();
   await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });

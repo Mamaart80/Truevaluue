@@ -91,3 +91,25 @@ ce journal garde la trace des sessions et des arbitrages.
   publique du score exact suit le délai de 48 h.
 - Ce journal est créé à la demande de l'utilisateur le 21/12/2026, avec sa
   convention de tenue dans `AGENTS.md`.
+- Surveillance arrière-plan activée le même jour : automatisation toutes
+  les 6 heures jusqu'au 24/12 (santé, ticks, CPU, tailles Supabase, score
+  exact), alerte uniquement en cas d'anomalie.
+
+## 2026-12-21 — Densité de l'interface : sous-onglets Cotes et 4e onglet Suivis
+
+- Constat utilisateur : 3 onglets, mais des écrans trop denses (surtout
+  Cotes et Explorer). Arbitrage : garder une navigation resserrée, ajouter
+  de la hiérarchie interne plutôt que multiplier les écrans.
+- Écran Cotes scindé en deux sous-onglets internes, **Cotes** (mouvements,
+  marges, ligues) et **Calibration** (par marché, par ligue), état de
+  session `oddsTab`.
+- Explorer : les 7 regroupements avancés sont repliés par défaut derrière
+  « Plus de regroupements » (forcés ouverts si le groupe actif est avancé).
+- Navigation portée à 4 onglets : **Suivis** pointe sur la page existante
+  des suivis et alertes Telegram (`#/alertes`, titre « Suivis et
+  alertes »), sans créer d'écran doublon ; l'icône cloche et la page
+  Profil restent en place.
+- Vérifications : build, lint, 272 tests, `verify:ui` (sous-onglets,
+  repli Explorer, onglet Suivis actif), `audit:ui` — verts. Aperçu local
+  sur données réelles du jour via tunnel temporaire avant déploiement ;
+  déploiement en attente d'un go explicite.
