@@ -25,8 +25,13 @@ const side = (label, probPct, odds) => ({
   rawPct: 100 / odds, openingOdds: odds * 1.03,
   oddsByBookmaker: { A: odds * 0.97, B: odds * 1.04 },
 });
-const labObs = (fixtureId, home, away) => ({
-  fixtureId, date: '2026-11-20', league: 'Ligue A', home, away,
+const correctScoreSides = Array.from({ length: 5 }, (_, h) => Array.from({ length: 5 }, (_, a) => `${h}:${a}`)).flat()
+  .map((label) => {
+    const probPct = label === '1:0' ? 16 : 3.5;
+    return side(label, probPct, Math.round((100 / (probPct * 1.05)) * 10) / 10);
+  });
+const labObs = (fixtureId, home, away, date = '2026-11-20') => ({
+  fixtureId, date, league: 'Ligue A', home, away,
   results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0 },
   markets: {
     '1x2': [side('1', 60, 1.7), side('X', 25, 4), side('2', 15, 6)],
@@ -35,6 +40,12 @@ const labObs = (fixtureId, home, away) => ({
     'over-under-1-5': [side('Over', 70, 1.4), side('Under', 30, 3)],
     'over-under-2-5': [side('Under', 55, 1.9), side('Over', 45, 1.95)],
     'over-under-3-5': [side('Under', 75, 1.3), side('Over', 25, 3.8)],
+    'half-full-time': [
+      side('1/1', 42, 2.5), side('1/X', 11, 9), side('1/2', 3, 32),
+      side('X/1', 10, 10), side('X/X', 10, 9.5), side('X/2', 4, 24),
+      side('2/1', 3, 32), side('2/X', 5, 19), side('2/2', 12, 8),
+    ],
+    'correct-score': correctScoreSides,
   },
   signature: { code: '1 | Oui | 1 | G2', complet: true, coherent: true, flags: { ft: true, btts: true, ht: true, goals: true }, version: 'verify-ui' },
   intensity: 'forte',
@@ -50,8 +61,8 @@ const labStore = {
   observationsPath: path.join(dir, 'lab-observations.json'),
   metaPath: path.join(dir, 'lab-meta.json'),
   observations: [
-    labObs(101, 'Home', 'Away'), labObs(102, 'Home2', 'Away2'),
-    labObs(103, 'Home3', 'Away3'), labObs(104, 'Home4', 'Away4'),
+    labObs(101, 'Home', 'Away', '2026-10-26'), labObs(102, 'Home2', 'Away2', '2026-11-02'),
+    labObs(103, 'Home3', 'Away3', '2026-11-09'), labObs(104, 'Home4', 'Away4', '2026-11-16'),
     labObs(105, 'Home5', 'Away5'), labObs(106, 'Home6', 'Away6'),
   ],
   meta: {},
@@ -129,6 +140,12 @@ try {
   const oddsText = await text();
   check('Cotes : chargées par /odds, sans état de chargement', apiRequests.some((u) => u.includes('/odds')) && !ci(oddsText, 'Chargement des cotes'));
   check('Cotes : mouvements et calibration visibles', ci(oddsText, 'Mouvements et marges par marché') && ci(oddsText, 'Calibration par marché') && ci(oddsText, 'Résultat'));
+  check('Cotes : marché Mi-temps / fin présent (7e marché)', ci(oddsText, 'Mi-temps / fin'));
+  check('Cotes : marché Score exact présent (8e marché)', ci(oddsText, 'Score exact'));
+  check('Cotes : sélecteur de marché des ligues (défaut Résultat)', (await page.locator('[data-action="odds-league-market"][data-value="1x2"][aria-pressed="true"]').count()) === 1);
+  await page.locator('[data-action="odds-league-market"][data-value="correct-score"]').click(); await page.waitForTimeout(500);
+  check('Cotes : ligues du Score exact sélectionnables', (await page.locator('[data-action="odds-league-market"][data-value="correct-score"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Par ligue (Score exact)'));
+  await page.locator('[data-action="odds-league-market"][data-value="1x2"]').click(); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, 'truevalue-cotes.png'), fullPage: true });
 
   await navTo('#/explorer', 'Explorer');
@@ -202,7 +219,7 @@ try {
 
   // Sélecteur des fiches : une seule vue à la fois, jamais de pile linéaire.
   {
-    const marketKeys = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5'];
+    const marketKeys = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
     let marketOk = false;
     for (const k of marketKeys) {
       await page.goto(`${base}/#/marche/${k}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
@@ -222,6 +239,41 @@ try {
     check('Fiche ligue : sélecteur présent, premier onglet = Ligue', (await page.locator('[data-tab="matchs"]').count()) > 0 && (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Marchés dans cette ligue'));
     await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(1200);
     check('Fiche ligue onglet Matchs : une seule vue', (await page.locator('[data-tab="matchs"][aria-pressed="true"]').count()) > 0);
+  }
+
+  // Fiche du 7e marché : libellé « Mi-temps / fin » et issue du favori (1/1).
+  {
+    await page.goto(`${base}/#/marche/half-full-time`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
+    await page.getByRole('heading', { name: 'Mi-temps / fin' }).waitFor({ timeout: 15000 });
+    const htftFav = page.locator('[data-tab="apercu"]');
+    if ((await htftFav.getAttribute('aria-pressed')) !== 'true') { await htftFav.click(); await page.waitForTimeout(800); }
+    check('Fiche Mi-temps / fin : libellé, favori 1/1, premier onglet Marché',
+      ci(await text(), 'Mi-temps / fin') && ci(await text(), 'Favori le plus fréquent : 1/1')
+      && (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1);
+    check('Fiche marché : sparkline du taux par semaine', (await page.locator('svg.spark-svg').count()) === 1);
+    await page.screenshot({ path: path.join(shots, 'truevalue-fiche-mi-temps-fin.png'), fullPage: true });
+    await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(2200);
+    check('Fiche Mi-temps / fin onglet Matchs : favori 1/1 sur les lignes',
+      (await page.locator('.mrow-metric-fav b').first().innerText()).trim() === '1/1');
+  }
+
+  // Fiche du 8e marché : libellé « Score exact » et favori 1:0.
+  {
+    await page.goto(`${base}/#/marche/correct-score`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
+    await page.getByRole('heading', { name: 'Score exact' }).waitFor({ timeout: 15000 });
+    const csFav = page.locator('[data-tab="apercu"]');
+    if ((await csFav.getAttribute('aria-pressed')) !== 'true') { await csFav.click(); await page.waitForTimeout(800); }
+    check('Fiche Score exact : libellé, favori 1:0, premier onglet Marché',
+      ci(await text(), 'Score exact') && ci(await text(), 'Favori le plus fréquent : 1:0')
+      && (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1);
+    await page.screenshot({ path: path.join(shots, 'truevalue-fiche-score-exact.png'), fullPage: true });
+    await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(2200);
+    check('Fiche Score exact onglet Matchs : favori 1:0 sur les lignes',
+      (await page.locator('.mrow-metric-fav b').first().innerText()).trim() === '1:0');
+    await page.locator('.mrow').first().click(); await page.waitForTimeout(1800);
+    check('Fiche match : trajectoires détaillées groupées par marché visibles',
+      ci(await text(), 'Mouvements de probabilité') && (await page.locator('svg.traj-svg').count()) > 0
+      && (await page.locator('.traj-market').count()) >= 1);
   }
 
   // Bouton « Suivre » : ouvre la carte de personnalisation (périmètre libre combiné).

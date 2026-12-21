@@ -223,6 +223,27 @@ export function dedupeObservations(list = []) {
   return out;
 }
 
+/** Bande de force du favori d'après sa probabilité (dérivation à la lecture). */
+export function favoriteBand(probPct) {
+  if (!Number.isFinite(probPct)) return null;
+  return probPct < 45 ? 'F1' : probPct <= 60 ? 'F2' : 'F3';
+}
+
+/** Horodatage complet (avec heure) ou null : une date seule ne permet pas de délai avant coup d'envoi. */
+export function kickoffFromDate(value) {
+  if (typeof value !== 'string' || !value.includes('T')) return null;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** Heures entre un relevé et le coup d'envoi (négatif si relevé après le coup d'envoi). */
+export function hoursBeforeKickoff(kickoffAt, at) {
+  const ko = Date.parse(kickoffAt || '');
+  const t = Date.parse(at || '');
+  if (!Number.isFinite(ko) || !Number.isFinite(t)) return null;
+  return round((ko - t) / 3600000, 1);
+}
+
 export function balancedFlag(sides = [], thresholdPp = DEFAULT_LAB_OPTIONS.balancedThresholdPp) {
   const ranked = rankSides(sides);
   if (ranked.length < 2) return null;
@@ -344,7 +365,20 @@ export function variationFromSnapshots(snapshots = [], market = null, side = nul
   } else if (Math.abs(amplitudePct ?? 0) >= 1.5) {
     state = deltaPp > 0 ? 'hausse_faible' : 'baisse_faible';
   }
-  return { state, openPct: open, closePct: close, deltaPp, amplitudePct, basis: 'ouverture_derniere_collecte', snapshots: usable.length };
+  const probs = usable.map((s) => s.probPct);
+  const steps = probs.slice(1).map((p, i) => Math.abs(p - probs[i]));
+  const mid = Math.floor((probs.length - 1) / 2);
+  const renversement = probs.length >= 4
+    ? (probs[mid] - probs[0]) * (probs.at(-1) - probs[mid]) < 0
+    : null;
+  return {
+    state, openPct: open, closePct: close, deltaPp, amplitudePct,
+    basis: 'ouverture_derniere_collecte', snapshots: usable.length,
+    points: usable.map((s) => ({ at: s.at ?? null, probPct: s.probPct })),
+    amplitudePp: round(Math.max(...probs) - Math.min(...probs)),
+    volatilitePp: steps.length ? round(steps.reduce((a, b) => a + b, 0) / steps.length) : null,
+    renversement,
+  };
 }
 
 export function wilsonInterval(k, n, z = DEFAULT_LAB_OPTIONS.wilsonZ) {
@@ -399,6 +433,27 @@ export function twoProportionPValue(k1, n1, k2, n2) {
   return round(tail, 4);
 }
 
+/** Série hebdomadaire (lundi) des taux, dernières 26 semaines présentes. */
+export function weeklySeriesFromOutcomes(rows = []) {
+  const byWeek = new Map();
+  for (const r of rows || []) {
+    const day = String(r?.date || '').slice(0, 10);
+    const t = Date.parse(`${day}T00:00:00Z`);
+    if (!Number.isFinite(t)) continue;
+    const d = new Date(t);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    const debut = d.toISOString().slice(0, 10);
+    const cur = byWeek.get(debut) || { debut, n: 0, hits: 0 };
+    cur.n += 1;
+    if (r.hit) cur.hits += 1;
+    byWeek.set(debut, cur);
+  }
+  return [...byWeek.values()]
+    .sort((a, b) => a.debut.localeCompare(b.debut))
+    .slice(-26)
+    .map((b) => ({ ...b, taux: b.n ? round((b.hits / b.n) * 100, 1) : null }));
+}
+
 /**
  * Métriques d'un marché. `records` = observations normalisées :
  * { market, league, date, sides:[{label,probPct}], outcome, intensity, oddsBySide }
@@ -408,7 +463,7 @@ export function marketMetrics(records = [], options = {}) {
   const list = records.filter((r) => r && Number.isFinite(r.probPct) && r.outcome != null);
   const n = list.length;
   if (n === 0) {
-    return { n: 0, hits: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, brier_favori: null, brier_multiclasse: null, logloss: null, calibration: [], baseRate: null, margeMoyennePct: null };
+    return { n: 0, hits: 0, status: 'aucune donnée', periode: null, favorite: null, taux: null, ic95: [null, null], brier: null, brier_favori: null, brier_multiclasse: null, logloss: null, calibration: [], baseRate: null, margeMoyennePct: null, serie: [] };
   }
   const dates = list.map((r) => String(r.date || '').slice(0, 10)).filter(Boolean).sort();
   // Définition unique du « succès » : l'issue réelle égale le favori. `isFavorite`
@@ -504,6 +559,7 @@ export function marketMetrics(records = [], options = {}) {
       return vals.length ? round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     })(),
     intensity: intensitySplit(list, o),
+    serie: weeklySeriesFromOutcomes(list.map((r) => ({ date: r.date, hit: hitOf(r) }))),
   };
 }
 
@@ -656,6 +712,10 @@ function appMarketMetrics(metrics) {
     ic95: metrics.ic95,
     margeMoyennePct: metrics.margeMoyennePct ?? null,
     brier: metrics.brier,
+    ...(Number.isFinite(metrics.brier_multiclasse) ? { brier_multiclasse: metrics.brier_multiclasse } : {}),
+    ...(Number.isFinite(metrics.logloss) ? { logloss: metrics.logloss } : {}),
+    ...(Number.isFinite(metrics.taux_shrink) ? { taux_shrink: metrics.taux_shrink } : {}),
+    ...(Array.isArray(metrics.serie) ? { serie: metrics.serie } : {}),
     favorite: metrics.favorite,
     roi_indicatif: appRoi(metrics.roi_indicatif),
   };
@@ -688,6 +748,11 @@ export function projectPerformanceForApp(payload = {}) {
         ic95: cell.ic95,
         margeMoyennePct: cell.margeMoyennePct ?? null,
         brier: cell.brier,
+        ...(Number.isFinite(cell.brier_multiclasse) ? { brier_multiclasse: cell.brier_multiclasse } : {}),
+        ...(Number.isFinite(cell.logloss) ? { logloss: cell.logloss } : {}),
+        ...(Number.isFinite(cell.taux_shrink) ? { taux_shrink: cell.taux_shrink } : {}),
+        ...(Number.isFinite(cell.qValue) ? { qValue: cell.qValue, significant: cell.significant === true } : {}),
+        ...(Array.isArray(cell.serie) ? { serie: cell.serie } : {}),
         favorite: cell.favorite,
         roi_indicatif: appRoi(cell.roi_indicatif),
       }))
@@ -722,6 +787,10 @@ function appMarches(marches) {
       ic95: metrics.ic95,
       margeMoyennePct: metrics.margeMoyennePct ?? null,
       brier: metrics.brier,
+      ...(Number.isFinite(metrics.brier_multiclasse) ? { brier_multiclasse: metrics.brier_multiclasse } : {}),
+      ...(Number.isFinite(metrics.logloss) ? { logloss: metrics.logloss } : {}),
+      ...(Number.isFinite(metrics.taux_shrink) ? { taux_shrink: metrics.taux_shrink } : {}),
+      ...(Array.isArray(metrics.serie) ? { serie: metrics.serie } : {}),
       roi_indicatif: appRoi(metrics.roi_indicatif),
     };
   }
@@ -735,6 +804,7 @@ function appConfigurationEntry(entry) {
     complete: entry.complete,
     blocsConnus: entry.blocsConnus,
     favori_confirmations: entry.favori_confirmations,
+    ...(Array.isArray(entry.serie) ? { serie: entry.serie } : {}),
     taux: entry.taux,
     ic95: entry.ic95,
     joues: entry.joues,

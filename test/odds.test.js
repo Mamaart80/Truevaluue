@@ -90,6 +90,41 @@ test('odds : mi-temps / fin, issue et calibration du 7e marché', () => {
   assert.equal(out.calibration.par_marche['half-full-time'].taux, 100);
 });
 
+test('odds : score exact, issue et calibration du 8e marché', () => {
+  assert.equal(outcomeFor('correct-score', { homeScore: 2, awayScore: 0 }), '2:0');
+  assert.equal(outcomeFor('correct-score', { homeScore: 0, awayScore: 0 }), '0:0');
+  assert.equal(outcomeFor('correct-score', { homeScore: 5, awayScore: 1 }), '5:1', 'hors grille 0:0–4:4 : le favori ne peut pas confirmer');
+  assert.equal(outcomeFor('correct-score', { homeScore: null, awayScore: 1 }), null);
+  const labels = Array.from({ length: 5 }, (_, h) => Array.from({ length: 5 }, (_, a) => `${h}:${a}`)).flat();
+  const sides = labels.map((label) => side(label, label === '2:0' ? 55 : 1.9, label === '2:0' ? 1.8 : 20));
+  const out = summarizeOdds([obs({ markets: { 'correct-score': sides } })], { minLeagueN: 1 });
+  assert.equal(out.cotes.par_marche['correct-score'].n, 1);
+  assert.equal(out.calibration.par_marche['correct-score'].hits, 1);
+  assert.equal(out.calibration.par_marche['correct-score'].taux, 100);
+});
+
+test('odds : cotes et calibration par ligue × marché, par_ligue reste le 1X2', () => {
+  const csSides = [side('2:0', 40, 2.5), side('1:0', 30, 3.4), side('0:0', 30, 3.4)];
+  const mk = (fixtureId, market) => obs({
+    fixtureId,
+    league: 'Ligue A',
+    snapshots: [],
+    markets: market === 'correct-score'
+      ? { 'correct-score': csSides }
+      : { '1x2': [side('1', 60, 1.7), side('X', 25, 4), side('2', 15, 6)] },
+  });
+  const out = summarizeOdds([mk('A1', '1x2'), mk('A2', '1x2'), mk('B1', 'correct-score'), mk('B2', 'correct-score')], { minLeagueN: 2 });
+  const csRow = out.cotes.par_ligue_marche.find((r) => r.ligue === 'Ligue A' && r.marche === 'correct-score');
+  assert.ok(csRow, 'ligne ligue × score exact présente');
+  assert.equal(csRow.n, 2);
+  assert.equal(out.cotes.par_ligue.length, 1, 'par_ligue historique : ligues du 1X2 seul');
+  assert.equal(out.cotes.par_ligue[0].ligue, 'Ligue A');
+  const csCalib = out.calibration.par_ligue_marche.find((r) => r.ligue === 'Ligue A' && r.marche === 'correct-score');
+  assert.ok(csCalib, 'calibration ligue × score exact présente');
+  assert.equal(csCalib.n, 2);
+  assert.equal(csCalib.taux, 100, 'favori 2:0 confirmé sur les deux matchs (2-0)');
+});
+
 test('odds : déduplication inter-jours (fixtureId|date), copie avec score prioritaire', () => {
   const duplicate = obs({ fixtureId: 'O1', results: { homeScore: null, awayScore: null, resultVerified: null } });
   const completed = obs({ fixtureId: 'O1' });

@@ -11,7 +11,7 @@ import {
   variationFromSnapshots,
 } from './observatoire.js';
 
-export const ODDS_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
+export const ODDS_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
 
 const round = (v, d = 2) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const pct = (part, total) => (total > 0 ? round((part / total) * 100, 1) : null);
@@ -37,6 +37,7 @@ export function outcomeFor(market, results = {}) {
     const ft = hs > as ? '1' : hs < as ? '2' : 'X';
     return `${ht}/${ft}`;
   }
+  if (market === 'correct-score') return `${hs}:${as}`;
   const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
   if (line === undefined) return null;
   return hs + as > line ? 'Over' : 'Under';
@@ -241,16 +242,15 @@ export function createOddsAggregator(options = {}) {
   function result() {
     const entries = [...byKey.values(), ...anonymous];
     const marketStats = new Map(ODDS_MARKETS.map((m) => [m, emptyStats()]));
-    const leagueStats = new Map();
+    const leagueMarketStats = new Map();
     const records = [];
     for (const entry of entries) {
       records.push(...entry.records);
       for (const [market, cell] of Object.entries(entry.odds.cells)) {
         addCell(marketStats.get(market), cell);
-        if (market === '1x2') {
-          if (!leagueStats.has(entry.odds.league)) leagueStats.set(entry.odds.league, emptyStats());
-          addCell(leagueStats.get(entry.odds.league), cell);
-        }
+        const key = `${entry.odds.league}||${market}`;
+        if (!leagueMarketStats.has(key)) leagueMarketStats.set(key, emptyStats());
+        addCell(leagueMarketStats.get(key), cell);
       }
     }
     const parMarche = {};
@@ -259,9 +259,18 @@ export function createOddsAggregator(options = {}) {
       if (!stats.n) continue;
       parMarche[market] = finalizeStats(stats);
     }
-    const parLigue = [...leagueStats.entries()]
-      .map(([ligue, stats]) => ({ ligue, ...finalizeStats(stats) }))
+    const marketOrder = (m) => ODDS_MARKETS.indexOf(m);
+    const parLigueMarche = [...leagueMarketStats.entries()]
+      .map(([key, stats]) => {
+        const cut = key.lastIndexOf('||');
+        return { ligue: key.slice(0, cut), marche: key.slice(cut + 2), ...finalizeStats(stats) };
+      })
       .filter((row) => row.n >= minLeagueN)
+      .sort((a, b) => (marketOrder(a.marche) - marketOrder(b.marche)) || (b.n - a.n) || a.ligue.localeCompare(b.ligue, 'fr'));
+    // par_ligue historique : ligues du seul marché Résultat (1X2), inchangé.
+    const parLigue = parLigueMarche
+      .filter((row) => row.marche === '1x2')
+      .map(({ marche: _marche, ...row }) => row)
       .sort((a, b) => b.n - a.n || a.ligue.localeCompare(b.ligue, 'fr'));
 
     const calibMarche = {};
@@ -277,11 +286,25 @@ export function createOddsAggregator(options = {}) {
       calibLigue.push({ ligue, ...calibrationEntry(rows, opts) });
     }
     calibLigue.sort((a, b) => b.n - a.n || a.ligue.localeCompare(b.ligue, 'fr'));
+    const calibByLeagueMarket = new Map();
+    for (const r of records) {
+      const key = `${r.league || '?'}||${r.market}`;
+      if (!calibByLeagueMarket.has(key)) calibByLeagueMarket.set(key, []);
+      calibByLeagueMarket.get(key).push(r);
+    }
+    const calibLigueMarche = [...calibByLeagueMarket.entries()]
+      .map(([key, rows]) => {
+        const cut = key.lastIndexOf('||');
+        return { ligue: key.slice(0, cut), marche: key.slice(cut + 2), rows };
+      })
+      .filter((x) => x.rows.length >= minLeagueN)
+      .map((x) => ({ ligue: x.ligue, marche: x.marche, ...calibrationEntry(x.rows, opts) }))
+      .sort((a, b) => (marketOrder(a.marche) - marketOrder(b.marche)) || (b.n - a.n) || a.ligue.localeCompare(b.ligue, 'fr'));
 
     return {
       n_observations: entries.length,
-      cotes: { par_marche: parMarche, par_ligue: parLigue },
-      calibration: { par_marche: calibMarche, par_ligue: calibLigue },
+      cotes: { par_marche: parMarche, par_ligue: parLigue, par_ligue_marche: parLigueMarche },
+      calibration: { par_marche: calibMarche, par_ligue: calibLigue, par_ligue_marche: calibLigueMarche },
     };
   }
 

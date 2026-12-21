@@ -153,9 +153,11 @@ et couvrent tous les types de marchés.
 ## Intégration au Observatoire
 
 Le client `src/flashscore.js` remplace TheRundown (`src/theRundown.js` supprimé).
-Il collecte `1x2`, `half-time`, `btts`, `over-under-1-5/2-5/3-5` et
-`half-full-time` (mi-temps / fin de match), agrège les bookmakers en une
-médiane par issue et conserve le détail dans `oddsByBookmaker`. Le pays des
+Il collecte `1x2`, `half-time`, `btts`, `over-under-1-5/2-5/3-5`,
+`half-full-time` (mi-temps / fin de match) et `correct-score` (score exact,
+grille commune 0:0–4:4 exigée complète chez chaque bookmaker retenu), agrège
+les bookmakers en une médiane par issue et conserve le détail dans
+`oddsByBookmaker`. Le pays des
 bookmakers est réglé par `FLASHSCORE_GEO` (FR par défaut) ; tous les
 bookmakers renvoyés pour ce pays sont agrégés, sans filtre français.
 
@@ -166,7 +168,7 @@ bookmakers renvoyés pour ce pays sont agrégés, sans filtre français.
 | Ordre des matchs | mélangé à chaque lot |
 | Compétitions | toutes celles du feed, aucun filtre |
 | Matchs par date | aucun plafond, mais des lots de 0,6× à 1,4× `LAB_BATCH_SIZE=20` |
-| Marchés requis | au moins 3 des 7 marchés Lab, sinon le match est écarté (`ignores`) ; en dessous de 7, la signature porte des « ? » |
+| Marchés requis | au moins 3 des 8 marchés Lab, sinon le match est écarté (`ignores`) ; en dessous de 8, la signature porte des « ? » |
 | Retry 429/5xx | `Retry-After` puis backoff, 2 tentatives |
 | 403 | disjoncteur 30 min, date non marquée collectée |
 | Cotes toutes en échec | date non marquée, lot retenté au même offset |

@@ -34,8 +34,8 @@ Direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts.
 G1 = moins de partout, G4 = plus de partout.
 
 **Marché**
-L'un des sept marchés observés : Résultat (1X2), BTTS, Mi-temps, Plus/Moins
-de 1,5 / 2,5 / 3,5 buts, et Mi-temps / fin.
+L'un des huit marchés observés : Résultat (1X2), BTTS, Mi-temps, Plus/Moins
+de 1,5 / 2,5 / 3,5 buts, Mi-temps / fin et Score exact.
 
 **Favori**
 Issue la plus probable d'un marché, d'après la probabilité consensuelle.
@@ -49,8 +49,10 @@ Part des matchs joués où le favori du marché Résultat (1X2) correspond au
 score final. Calculé uniquement sur les matchs évaluables (favori présent).
 
 **Précision (Brier)**
-Qualité des probabilités annoncées : plus le nombre est bas, plus les
-probabilités étaient justes. « Haute » ≤ 0,200, « Moyenne » ≤ 0,230.
+Erreur quadratique entre probabilités annoncées et issues réelles : plus
+elle est basse, plus les probabilités étaient justes. Les échelles diffèrent
+selon les marchés (favori seul ou toutes issues) : aucun seuil qualitatif
+ne s'applique universellement.
 
 **ROI simulé**
 Simulation à mise fixe de 1 unité sur les résultats passés, sur cotes de
@@ -61,10 +63,10 @@ gain garanti.
 
 **Meilleur marché**
 Marché au ROI simulé le plus élevé du périmètre affiché (configuration,
-ligue, zone), parmi ceux dont le ROI est calculable. C'est lui qui est mis
-en avant à la place du ROI global tous marchés confondus, avec la mention
-« parmi 7 marchés testés » ; sous 50 paris cotés, il reste neutralisé et
-non concluant.
+ligue, zone), parmi ceux dont le ROI est calculable. C'est un maximum choisi
+après coup, donc indicatif par construction ; l'affichage en titre retient
+le ROI poolé du périmètre (tous marchés confondus), neutralisé et marqué
+« non concluant » sous 50 paris cotés.
 
 **ROI du marché (tous matchs)**
 ROI simulé du marché lui-même, sur tous les matchs (fiche d'un marché).
@@ -92,7 +94,7 @@ les classements sont des tendances à confirmer, pas des recommandations.
 seuil exploitable. Un signal à confirmer, pas une recommandation.
 
 **Couverture**
-Part des matchs d'une configuration pour lesquels les sept marchés sont
+Part des matchs d'une configuration pour lesquels les huit marchés sont
 observés (signature complète) ; se lit aussi marché par marché.
 
 **Snapshot**

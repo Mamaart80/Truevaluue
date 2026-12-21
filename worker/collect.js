@@ -8,13 +8,14 @@ import {
   dedupeObservations,
   favoriteOf,
   goalsProfile,
+  kickoffFromDate,
   matchPhase,
   normalizeOdds,
   rankSides,
 } from '../src/observatoire.js';
 import { dayKeyOf } from './store.js';
 
-export const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
+export const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
 const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
 const MAX_SNAPSHOTS_PER_SIDE = 50;
 
@@ -38,6 +39,7 @@ export function labOutcomeFor(market, result = {}) {
     const ft = hs > as ? '1' : hs < as ? '2' : 'X';
     return `${ht}/${ft}`;
   }
+  if (market === 'correct-score') return `${hs}:${as}`;
   const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
   if (line === undefined) return null;
   return hs + as > line ? 'Over' : 'Under';
@@ -183,6 +185,7 @@ export function buildLabObservation(odds, fixturesById, resultsById, options, so
   return {
     fixtureId: odds.fixtureId,
     date: fixture.date || result.date || null,
+    kickoffAt: kickoffFromDate(fixture.kickoffAt) || kickoffFromDate(fixture.date) || kickoffFromDate(result.kickoffAt) || kickoffFromDate(result.date),
     league: fixture.league || odds.league || '?',
     home: fixture.home || null,
     away: fixture.away || null,

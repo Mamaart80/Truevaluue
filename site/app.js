@@ -411,7 +411,7 @@ async function ensureMatchMovements(id) {
   if (!id || state.matchMovements?.fixtureId === id) return;
   state.matchMovements = { fixtureId: id, items: [], loading: true };
   try {
-    const payload = await api.movements({ fixtureId: id, limit: 20 });
+    const payload = await api.movements({ fixtureId: id, vue: 'detail', limit: 100 });
     state.matchMovements = { fixtureId: id, items: Array.isArray(payload?.items) ? payload.items : [], loading: false };
   } catch {
     state.matchMovements = { fixtureId: id, items: [], loading: false, error: true };
@@ -953,6 +953,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (action === 'lang') { setLang(value); return renderPage(true); }
+  if (action === 'odds-league-market') { state.oddsLeagueMarket = value; return renderPage(true); }
   if (action === 'odds-retry') {
     state.oddsError = false;
     state.oddsLoadedAt = null;

@@ -516,6 +516,52 @@ test('message : favori du marché suivi et date/heure du match', async () => {
   }
 });
 
+test('message Mi-temps / fin : libellé du marché suivi et issue MT/FT du favori', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', { onlyFollowedObservatoire: true, followedObservatoire: [{ mk: 'half-full-time', min: 'all' }] });
+    const sides = [
+      ['1/1', 42], ['1/X', 11], ['1/2', 3], ['X/1', 10], ['X/X', 10],
+      ['X/2', 4], ['2/1', 3], ['2/X', 5], ['2/2', 12],
+    ].map(([label, probPct]) => ({ label, probPct }));
+    const r = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 2101, markets: { 'half-full-time': sides } })],
+      nowMs: NOW,
+    });
+    assert.equal(r.envoyees, 1);
+    assert.ok(sent[0].text.includes('Favori Mi-temps / fin : 1/1 42'), `libellé et issue : ${sent[0].text}`);
+    assert.ok(sent[0].text.includes('MT/FT 1/1·42%'), 'ligne marchés en forme courte MT/FT');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('message Score exact : libellé du marché suivi et issue du favori', async () => {
+  const { dir, calibration } = makeCalibration();
+  try {
+    const sent = [];
+    const a = new TelegramAlerts({ cfg: {}, calibration, sendMessage: async (m) => sent.push(m) });
+    a.subscribe('u1', 'chat1');
+    a.updateRules('u1', { onlyFollowedObservatoire: true, followedObservatoire: [{ mk: 'correct-score', min: 'all' }] });
+    const sides = [
+      { label: '0:0', probPct: 8 }, { label: '1:0', probPct: 11 },
+      { label: '2:1', probPct: 18 }, { label: '2:0', probPct: 12 },
+    ];
+    const r = await a.evaluateLabAndSend({
+      observations: [labObs({ fixtureId: 2102, markets: { 'correct-score': sides } })],
+      nowMs: NOW,
+    });
+    assert.equal(r.envoyees, 1);
+    assert.ok(sent[0].text.includes('Favori Score exact : 2:1 18'), `libellé et issue : ${sent[0].text}`);
+    assert.ok(sent[0].text.includes('Score exact 2:1·18%'), 'ligne marchés avec le favori score exact');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('heures calmes : la nouveauté de nuit part en digest le matin', async () => {
   const { dir, calibration } = makeCalibration();
   try {

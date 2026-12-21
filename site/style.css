@@ -1000,15 +1000,13 @@ input.admin-input::placeholder { color: var(--muted); }
   font-variant-numeric: tabular-nums;
 }
 
-.meter {
-  display: block;
-  height: 6px;
-  background: var(--line);
-  overflow: hidden;
-  max-width: 260px;
-  margin: 7px 0 2px;
-}
-.meter i { display: block; height: 100%; width: 100%; transform-origin: left; transition: transform 0.3s cubic-bezier(0.2, 0, 0, 1); }
+.traj-svg { display: block; width: 120px; height: 24px; margin-top: 4px; color: var(--ink); }
+.traj-market { font: 800 italic 1.1rem var(--serif); text-transform: uppercase; margin: 16px 0 2px; }
+.serie-spark { margin: 6px 0 0; }
+.spark-svg { display: block; width: 160px; height: 36px; margin-top: 4px; color: var(--ink); }
+.calib-bar { display: block; flex: 1 1 100%; max-width: 220px; margin-top: 5px; }
+.calib-bar i { display: block; height: 5px; margin-bottom: 2px; background: var(--muted); }
+.calib-bar em { display: block; height: 5px; background: var(--good); }
 
 .pf { border-left: 6px solid var(--warn); padding-left: 16px; max-width: 62ch; margin-top: 24px; color: var(--muted); }
 

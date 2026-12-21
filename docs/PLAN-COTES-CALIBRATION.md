@@ -176,8 +176,49 @@ pour le pays choisi sont agrégés, sans filtre français.
   supplémentaire ; seul le stockage des 9 issues par match augmente.
 - Disjoncteur anti-blocage inchangé (retry 429/5xx, coupure 30 min sur 403,
   tests Flashscore existants verts).
-- Prochaine cible possible : `DRAW_NO_BET` puis `DOUBLE_CHANCE`, après
-  observation en production de la taille réelle du stockage.
+- Prochaine cible possible à ce stade : `DRAW_NO_BET` puis `DOUBLE_CHANCE`,
+  après observation en production de la taille réelle du stockage
+  (remplacée par l'Étape 3 ci-dessous).
+
+### Étape 3 — Mesure élargie, puis `correct-score` ajouté le 20/12/2026
+
+Accord utilisateur : retirer `DRAW_NO_BET` et `DOUBLE_CHANCE` des candidats
+et ajouter `CORRECT_SCORE` (« Score exact ») à la place, en conservant le
+minimum de 3 marchés requis (3/8).
+
+Mesures élargies (script de l'Étape 1, lecture seule, délai 800 ms) :
+
+- 20/12/2026, limite 100 : 100 réponses valides, 17 événements avec cotes.
+  `DRAW_NO_BET` 17/17 en FT (ouverture 100 %, ~20,5 cotes/match) ;
+  `DOUBLE_CHANCE` 17/17 en FT (ouverture 100 %, ~34,6 cotes/match) ;
+  `CORRECT_SCORE` 17/17 en FT (ouverture 100 %, ~113 cotes/match).
+- 21/12/2026, limite 100 : 100 réponses valides, 19 événements avec cotes.
+  `DRAW_NO_BET` 19/19 en FT (~20,5 cotes/match) ;
+  `DOUBLE_CHANCE` 19/19 en FT (~30,6 cotes/match) ;
+  `CORRECT_SCORE` 18/19 en FT (~124 cotes/match).
+
+Malgré cette complétude, `DRAW_NO_BET` et `DOUBLE_CHANCE` sont retirés des
+candidats au profit du score exact. Sondes ciblées du même jour (2 événements,
+geo FR) : l'issue est portée par le champ `score` (`3:1`), les portées FT,
+1re MT et 2e MT coexistent (seule la FT est retenue), et seuls quelques books
+(Bet365, Unibet, PMU observés) proposent la grille complète en FT — le marché
+reste donc absent de certains matchs, sans empêcher l'acceptation dès 3/8.
+
+- Clé Observatoire : `correct-score`, libellé « Score exact ».
+- 25 issues de la grille commune 0:0–4:4 ; un bookmaker ne compte que s'il
+  fournit les 25 issues actives. Les scores hors grille (5:0, 1:6…) sont
+  ignorés à la normalisation.
+- Issue réelle : score final `local:extérieur` complet, même hors grille
+  (5:1 ne peut alors pas confirmer le favori, il est compté non confirmé).
+- Normalisation (`src/flashscore.js`), moteur (`src/odds.js`,
+  `worker/collect.js`, `server.js`, `worker/index.js`), alertes Telegram
+  (`src/telegramAlerts.js`) et UI (`site/modules/core.js`, `views.js`) mis à
+  jour. Les libellés « 7 marchés » deviennent « 8 marchés ».
+- Coût : même appel GraphQL, aucune requête supplémentaire ; le stockage
+  conservé est la grille agrégée de 25 issues quand le marché est présent
+  (contre ~113–124 cotes brutes par match tous books et toutes portées dans
+  la réponse). Le coût réel en production reste à mesurer (voir
+  `RESTE-A-FAIRE.md` §3).
 
 ## Ordre de travail
 

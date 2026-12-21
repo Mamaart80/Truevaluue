@@ -8,7 +8,10 @@ import {
   classifyConfiguration,
   configurationVersion,
   fdrAdjust,
+  favoriteBand,
   favoriteOf,
+  hoursBeforeKickoff,
+  kickoffFromDate,
   goalsProfile,
   marketMetrics,
   matchPhase,
@@ -20,6 +23,7 @@ import {
   simulatedRoi,
   twoProportionPValue,
   variationFromSnapshots,
+  weeklySeriesFromOutcomes,
   wilsonInterval,
 } from '../src/observatoire.js';
 
@@ -186,6 +190,42 @@ test('profil de buts : G1, G2, G3, G4, incomplet et incohérent', () => {
   assert.equal(balanced.balanced, true, 'une ligne à 54 % est équilibrée au seuil de 4 pp');
 });
 
+test('favoriteBand : bornes de probabilité du favori', () => {
+  assert.equal(favoriteBand(30), 'F1');
+  assert.equal(favoriteBand(44.9), 'F1');
+  assert.equal(favoriteBand(45), 'F2');
+  assert.equal(favoriteBand(60), 'F2');
+  assert.equal(favoriteBand(60.1), 'F3');
+  assert.equal(favoriteBand(null), null);
+  assert.equal(favoriteBand(undefined), null);
+});
+
+test('weeklySeriesFromOutcomes : buckets du lundi, tri, dates invalides ignorées', () => {
+  const rows = [
+    { date: '2026-11-18', hit: true },
+    { date: '2026-11-16', hit: false },
+    { date: '2026-11-25', hit: true },
+    { date: 'pas-une-date', hit: true },
+    { date: null, hit: true },
+  ];
+  const serie = weeklySeriesFromOutcomes(rows);
+  assert.deepEqual(serie.map((b) => b.debut), ['2026-11-16', '2026-11-23']);
+  assert.equal(serie[0].n, 2);
+  assert.equal(serie[0].hits, 1);
+  assert.equal(serie[0].taux, 50);
+  assert.equal(serie[1].taux, 100);
+  assert.deepEqual(weeklySeriesFromOutcomes([]), []);
+});
+
+test('kickoffFromDate / hoursBeforeKickoff : horodatage complet exigé', () => {
+  assert.equal(kickoffFromDate('2026-11-20T20:00:00.000Z'), '2026-11-20T20:00:00.000Z');
+  assert.equal(kickoffFromDate('2026-11-20'), null, 'date seule : pas d’heure de coup d’envoi inventée');
+  assert.equal(kickoffFromDate(null), null);
+  assert.equal(hoursBeforeKickoff('2026-11-20T20:00:00.000Z', '2026-11-20T08:00:00.000Z'), 12);
+  assert.equal(hoursBeforeKickoff('2026-11-20T20:00:00.000Z', '2026-11-20'), 20);
+  assert.equal(hoursBeforeKickoff(null, '2026-11-20'), null);
+});
+
 test('variation : au moins deux snapshots, jamais une trajectoire intraday', () => {
   assert.equal(variationFromSnapshots([{ at: '2026-11-27', probPct: 50 }]), null);
   const variation = variationFromSnapshots([
@@ -227,6 +267,19 @@ test('variation : tous les états et filtres marché/côté', () => {
   assert.equal(phases.openPct, 60);
   assert.equal(phases.closePct, 75);
   assert.equal(phases.state, 'hausse_forte');
+});
+
+test('variation : points, amplitude, volatilité et renversement de trajectoire', () => {
+  const series = (probs) => probs.map((probPct, i) => ({ at: `2026-11-2${i}`, probPct }));
+  const v = series([50, 60, 55, 52]);
+  const variation = variationFromSnapshots(v);
+  assert.deepEqual(variation.points.map((p) => p.probPct), [50, 60, 55, 52]);
+  assert.equal(variation.amplitudePp, 10);
+  assert.equal(variation.volatilitePp, 6);
+  assert.equal(variation.renversement, true, 'hausse puis baisse : renversement');
+  assert.equal(variationFromSnapshots(series([50, 55, 60, 65])).renversement, false, 'montée monotone : pas de renversement');
+  assert.equal(variationFromSnapshots(series([50, 60])).renversement, null, 'moins de 4 points : renversement non calculable');
+  assert.equal(variationFromSnapshots(series([50, 60])).amplitudePp, 10);
 });
 
 test('test de proportion : queues bilatérales, entrées nulles et écart nul', () => {

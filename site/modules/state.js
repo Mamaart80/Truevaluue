@@ -65,6 +65,7 @@ export const state = {
   margesError: false,
   // Cotes et calibration : chargées uniquement à l'ouverture de #/cotes.
   odds: null,
+  oddsLeagueMarket: '1x2',
   oddsLoading: false,
   oddsError: false,
   oddsLoadedAt: null,

@@ -251,6 +251,33 @@ test('Lab v2 : performance par marché/ligue, filtres, ROI et avertissement', as
   });
 });
 
+test('Lab v2 : mouvements détail toutes issues et délai avant coup d’envoi', async () => {
+  await withApp(async (base) => {
+    const defaut = await get(base, '/api/lab/v2/movements?fixtureId=777');
+    assert.equal(defaut.body.total, 1, 'défaut : une ligne par match × marché (plus forte variation)');
+    const detail = await get(base, '/api/lab/v2/movements?fixtureId=777&vue=detail');
+    assert.equal(detail.body.total, 3, 'détail : toutes les issues avec variation');
+    assert.deepEqual(detail.body.items.map((i) => i.side), ['1', '2', 'X']);
+    assert.equal(detail.body.items[0].delaiAvantCoupEnvoiH, 20, 'dernier relevé la veille à minuit UTC, coup d’envoi à 20 h');
+    const sansHeure = await get(base, '/api/lab/v2/movements?fixtureId=778&vue=detail');
+    assert.equal(sansHeure.body.items[0].delaiAvantCoupEnvoiH, null, 'date seule : délai non calculable, jamais inventé');
+  }, (sources) => {
+    const snap = (side, open, close) => [
+      { at: '2026-11-19', phase: 'opening', market: '1x2', side, probPct: open },
+      { at: '2026-11-20', phase: 'close', market: '1x2', side, probPct: close },
+    ];
+    sources.labStore.observations = [
+      observation(0, {
+        fixtureId: 777,
+        date: '2026-11-20T20:00:00.000Z',
+        kickoffAt: '2026-11-20T20:00:00.000Z',
+        snapshots: [...snap('1', 55, 60), ...snap('X', 25, 24), ...snap('2', 20, 16)],
+      }),
+      observation(1, { fixtureId: 778, date: '2026-11-20', snapshots: snap('1', 55, 60) }),
+    ];
+  });
+});
+
 test('Lab v2 : vue app et parties séparées allègent la réponse sans changer les valeurs', async () => {
   await withApp(async (base) => {
     // Vue app : champs lus conservés, analytiques non lus absents.
@@ -405,6 +432,19 @@ test('Lab v2 : motifs significatifs après correction du test de proportion', as
     assert.equal(strong.hits, 95);
     assert.ok(strong.qValue < 0.05, `q-value inattendue : ${strong.qValue}`);
     assert.equal(strong.significant, true);
+    assert.equal(strong.nDecouverte, 60);
+    assert.equal(strong.tauxDecouverte, 100);
+    assert.equal(strong.nValidation, 40);
+    assert.equal(strong.tauxValidation, 87.5, 'validation temporelle sur les 40 % les plus récents');
+    const strongBand = r.body.motifs.find((m) => m.code === strongCode && m.bande === 'F2');
+    assert.ok(strongBand, 'motif stratifié par bande F2 (favori à 60 %) présent');
+    assert.equal(strongBand.n, 100);
+    assert.equal(strongBand.significant, true);
+    assert.equal(strongBand.tauxValidation, 87.5);
+    const strongMouv = r.body.motifs.find((m) => m.code === strongCode && m.mouvement === 'hausse_forte');
+    assert.ok(strongMouv, 'motif stratifié par état de mouvement (55→60 %) présent');
+    assert.equal(strongMouv.n, 100);
+    assert.equal(strongMouv.significant, true);
 
     // Sans résultat exploitable, aucun motif n'est déclaré : une p-value nulle
     // ne devient jamais significative (même si la route filtre le candidat).
@@ -1112,17 +1152,18 @@ test('Observatoire : les observations en conflit de score sont exclues des métr
   });
 });
 
-test('Observatoire : configurations expose la couverture des sept marchés', async () => {
+test('Observatoire : configurations expose la couverture des huit marchés', async () => {
   await withApp(async (base) => {
     const r = await get(base, '/api/lab/v2/configurations?minN=1');
     assert.equal(r.status, 200);
     const cfg = r.body.configurations.find((c) => c.code === '1 | Oui | ? | G2');
     assert.ok(cfg, 'code présent');
-    assert.equal(cfg.six_marches, 1, 'une seule des deux observations a les sept marchés');
+    assert.equal(cfg.six_marches, 1, 'une seule des deux observations a les huit marchés');
     assert.equal(cfg.couverture_marches['1x2'], 2);
     assert.equal(cfg.couverture_marches['half-time'], 1);
     assert.equal(cfg.couverture_marches['over-under-1-5'], 1);
     assert.equal(cfg.couverture_marches['half-full-time'], 1);
+    assert.equal(cfg.couverture_marches['correct-score'], 1);
   }, (sources) => {
     const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book' });
     const full = observation(7, {
@@ -1135,6 +1176,8 @@ test('Observatoire : configurations expose la couverture des sept marchés', asy
         'over-under-3-5': [side('Under', 80, 1.25), side('Over', 20, 4.2)],
         'half-full-time': ['1/1', '1/X', '1/2', 'X/1', 'X/X', 'X/2', '2/1', '2/X', '2/2']
           .map((label, i) => side(label, i === 0 ? 55 : 5.5, 1.7)),
+        'correct-score': Array.from({ length: 5 }, (_, h) => Array.from({ length: 5 }, (_, a) => `${h}:${a}`)).flat()
+          .map((label, i) => side(label, i === 0 ? 16 : 3.5, 6)),
       },
     });
     sources.labStore.observations = [observation(0), full];
@@ -1175,6 +1218,8 @@ test('Lab v2 : /odds expose cotes (ouverture, mouvement, marge, dispersion) et c
     assert.equal(m.dispersion_moyenne_pp, 9.87);
     // Moins de 20 matchs dans la ligue : aucune ligne de ligue inventée.
     assert.deepEqual(r.body.cotes.par_ligue, []);
+    assert.deepEqual(r.body.cotes.par_ligue_marche, []);
+    assert.deepEqual(r.body.calibration.par_ligue_marche, []);
     const c = r.body.calibration.par_marche['1x2'];
     assert.equal(c.n, 2);
     assert.equal(c.taux, 100);

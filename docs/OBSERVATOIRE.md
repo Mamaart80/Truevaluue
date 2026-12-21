@@ -161,8 +161,9 @@ feed ne figure pas dans les bundles et reste une valeur de configuration.
 | `over-under-2-5` | `OVER_UNDER` / `FULL_TIME`, ligne 2,5 |
 | `over-under-3-5` | `OVER_UNDER` / `FULL_TIME`, ligne 3,5 |
 | `half-full-time` | `HALF_FULL_TIME` / `FULL_TIME`, 9 issues (issue MT / issue FT) |
+| `correct-score` | `CORRECT_SCORE` / `FULL_TIME`, grille 0:0–4:4 (25 issues) |
 
-Un match n'est retenu que si **au moins trois des sept marchés ci-dessus** sont
+Un match n'est retenu que si **au moins trois des huit marchés ci-dessus** sont
 présents après agrégation : les signatures partielles (blocs manquants notés
 `?`) sont stockées et visibles dès qu'un match est enregistré dans la
 configuration ; le catalogue complet des 72 signatures reste généré dans le
@@ -171,10 +172,14 @@ code, mais seules les catégories avec au moins un match sont affichées
 comptés dans `ignores` dans le rapport de collecte.
 
 Flashscore publie aussi double chance, draw no bet, handicaps asiatique et
-européen, score exact et pair/impair. Ces marchés ne sont pas encore stockés :
+européen et pair/impair. Ces marchés ne sont pas encore stockés :
 le moteur de signature n'en consomme aucun, les ajouter serait une extension
 du contrat, pas un simple changement de source. `half-full-time` est entré
-comme 7e marché le 20/12/2026, sans changer le seuil de 3 marchés requis.
+comme 7e marché le 20/12/2026 et `correct-score` comme 8e le même jour, sans
+changer le seuil de 3 marchés requis. Pour le score exact, seule la grille
+commune 0:0–4:4 (25 issues) est conservée, exigée complète et active chez
+chaque bookmaker retenu ; les scores hors grille proposés par certains books
+(5:0, 1:6…) sont ignorés.
 
 ### De plusieurs bookmakers à une cote par issue
 
@@ -214,6 +219,28 @@ mais l'overview et le chemin paresseux de `/matches` repassent par la liste
 globale dédupliquée (`dayIndexCrossDayDupes`), pour que le total et les
 sous-ensembles soient toujours cohérents (`n ≤ observations`).
 
+### Motifs, Brier et ROI affichés
+
+- Les motifs (configurations ≥100 joués) sont testés contre le reste des
+  matchs avec correction FDR des comparaisons multiples. Chaque motif porte
+  en plus sa **validation temporelle** : taux de découverte sur les 60 %
+  les plus anciens, taux de validation sur les 40 % restants
+  (`nDecouverte` / `tauxDecouverte` / `nValidation` / `tauxValidation`).
+- L'interface affiche le **Brier multiclasse** quand toutes les issues sont
+  portées par les enregistrements, sinon le Brier du favori, sans étiquette
+  qualitative (« Haute/Moyenne/Faible ») : les échelles diffèrent selon les
+  marchés. Les projections `view=app` conservent ces champs quand ils sont
+  calculables (`brier_multiclasse`, `logloss`, `taux_shrink`, `qValue` des
+  cellules marché×ligue).
+- Les fiches exposent une **série hebdomadaire** de taux (26 dernières
+  semaines présentes, `weeklySeriesFromOutcomes`) et les mouvements portent
+  leurs points, amplitude, volatilité et renversement éventuel
+  (`variationFromSnapshots`). L'écran Cotes décline les cotes par ligue
+  pour les 8 marchés (`par_ligue_marche`, sélecteur de marché).
+- Le ROI mis en avant est **poolé** sur tous les marchés du périmètre, pas le
+  maximum a posteriori d'un seul marché (le détail par marché reste dans
+  les fiches). L'accueil trie ses exemples par borne basse d'IC95.
+
 ## Débit, rate limit et protection de l'IP
 
 C'est le point le plus sensible : Flashscore n'est pas une API publique.
@@ -228,7 +255,7 @@ C'est le point le plus sensible : Flashscore n'est pas une API publique.
   journée, au lieu d'un bloc de plusieurs centaines d'appels.
 - **Aucun plafond de compétitions ni de matchs** : tous les matchs à venir ou
   terminés du feed sont tentés. Un match à venir coûte 1 appel (cotes), un match
-  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent au moins trois des six
+  terminé 2 (cotes + mi-temps). Seuls ceux qui couvrent au moins trois des huit
   marchés Observatoire sont stockés.
 - **Durée** : une journée complète peut représenter plusieurs centaines de
   matchs. Découpée en lots d'environ 20 matchs, elle s'étale sur la journée au
@@ -312,8 +339,8 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
   `staked`), sans limite d'échantillon depuis le 2026-12-13 — la taille
   de l'échantillon reste lisible via le nombre de matchs joués. Sous 50
   paris cotés, il est neutralisé et marqué « non concluant » ; « Meilleur
-  marché » reste le meilleur des 7 marchés testés, jamais un résultat
-  concluant à lui seul. Un match couvre jusqu'à sept marchés, donc `staked`
+  marché » reste le meilleur des 8 marchés testés, jamais un résultat
+  concluant à lui seul. Un match couvre jusqu'à huit marchés, donc `staked`
   compte des paris, pas des matchs.
 -   Les marchés de buts affichent la direction du favori (« Plus de 2,5 buts » /
   « Moins de 2,5 buts »), y compris dans les meilleurs marchés par ligue et
@@ -342,5 +369,5 @@ après la collecte, sinon les données resteraient sur le disque volatile de Ren
 
 `npm test` couvre les moteurs purs (normalisation, 72 signatures, incohérence
 des profils, Wilson/FDR/shrinkage, métriques, ROI), le client Flashscore
-(parseur de feed, score mi-temps, complétude des sept marchés, agrégation,
+(parseur de feed, score mi-temps, complétude des huit marchés, agrégation,
 collecte sans plafond, 429/403, cote rejetée), les routes et la protection admin.

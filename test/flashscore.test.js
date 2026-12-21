@@ -52,6 +52,13 @@ function halfFullEntry(bookmakerId, values) {
   };
 }
 
+const CORRECT_SCORE = Array.from({ length: 5 }, (_, h) => Array.from({ length: 5 }, (_, a) => `${h}:${a}`)).flat();
+function correctScoreEntry(bookmakerId, values, { inactive = new Set(), tail = false } = {}) {
+  const odds = CORRECT_SCORE.map((score, i) => item(values[i], { score, active: !inactive.has(score) }));
+  if (tail) odds.push(item(50, { score: '5:0' }));
+  return { bookmakerId, bettingType: 'CORRECT_SCORE', bettingScope: 'FULL_TIME', odds };
+}
+
 function payload() {
   const hda = (bookmakerId, scope, home, draw, away) => ({
     bookmakerId,
@@ -95,6 +102,8 @@ function payload() {
           },
           halfFullEntry(141, [5, 7, 30, 14, 6, 13, 25, 6, 60]),
           halfFullEntry(264, [6, 8, 28, 15, 5.5, 12, 24, 6.5, 55]),
+          correctScoreEntry(141, CORRECT_SCORE.map((_, i) => 8 + i * 3)),
+          correctScoreEntry(264, CORRECT_SCORE.map((_, i) => 9 + i * 3)),
         ],
       },
     },
@@ -161,14 +170,16 @@ test('Flashscore : un match est accepté dès trois marchés Lab (signature part
   const five = normalizeOddsPayload(payload()).markets;
   delete five['over-under-3-5'];
   delete five['half-full-time'];
-  assert.equal(hasLabMarkets(five), true, '5 marchés sur 7 : accepté (avant : rejeté)');
+  delete five['over-under-1-5'];
+  assert.equal(hasLabMarkets(five), true, '5 marchés sur 8 : accepté');
 
   const three = normalizeOddsPayload(payload()).markets;
   delete three['over-under-3-5'];
   delete three['over-under-1-5'];
   delete three['half-time'];
   delete three['half-full-time'];
-  assert.equal(hasLabMarkets(three), true, 'exactement 3 marchés sur 7 : accepté');
+  delete three['btts'];
+  assert.equal(hasLabMarkets(three), true, 'exactement 3 marchés sur 8 : accepté');
 
   const two = normalizeOddsPayload(payload()).markets;
   delete two['over-under-3-5'];
@@ -176,13 +187,14 @@ test('Flashscore : un match est accepté dès trois marchés Lab (signature part
   delete two['half-time'];
   delete two['btts'];
   delete two['half-full-time'];
-  assert.equal(hasLabMarkets(two), false, '2 marchés sur 7 : sous le seuil, écarté');
+  delete two['over-under-2-5'];
+  assert.equal(hasLabMarkets(two), false, '2 marchés sur 8 : sous le seuil, écarté');
   assert.equal(hasLabMarkets({}), false);
 });
 
 test('Flashscore : agrégation des bookmakers en une cote par issue', () => {
   const { markets, bookmakers, entries } = normalizeOddsPayload(payload());
-  assert.equal(entries, 8);
+  assert.equal(entries, 10);
   assert.deepEqual(bookmakers, ['Betclic.fr', 'Winamax']);
 
   const oneXtwo = markets['1x2'];
@@ -200,6 +212,33 @@ test('Flashscore : agrégation des bookmakers en une cote par issue', () => {
   assert.deepEqual(markets['half-full-time'].map((s) => s.label), HALF_FULL);
   assert.equal(markets['half-full-time'][0].consensusOdds, 5.5, 'médiane des 2 bookmakers sur 1/1');
   assert.deepEqual(markets['half-full-time'][0].oddsByBookmaker, { 'Betclic.fr': 5, Winamax: 6 });
+  assert.deepEqual(markets['correct-score'].map((s) => s.label), CORRECT_SCORE);
+  assert.equal(markets['correct-score'][0].consensusOdds, 8.5, 'médiane des 2 bookmakers sur 0:0');
+  assert.deepEqual(markets['correct-score'][0].oddsByBookmaker, { 'Betclic.fr': 8, Winamax: 9 });
+});
+
+test('Flashscore : score exact, book incomplet écarté et scores hors grille ignorés', () => {
+  const csPayload = {
+    data: {
+      findOddsByEventId: {
+        settings: {
+          bookmakers: [
+            { bookmaker: { id: 141, name: 'Betclic.fr' } },
+            { bookmaker: { id: 264, name: 'Winamax' } },
+          ],
+        },
+        odds: [
+          correctScoreEntry(141, CORRECT_SCORE.map((_, i) => 8 + i * 3), { tail: true }),
+          correctScoreEntry(264, CORRECT_SCORE.map((_, i) => 20 + i * 3), { inactive: new Set(['4:4']) }),
+        ],
+      },
+    },
+  };
+  const m = normalizeOddsPayload(csPayload).markets['correct-score'];
+  assert.equal(m.length, 25);
+  assert.equal(m[0].bookmakers, 1, 'seul le book complet sur la grille 0:0–4:4 compte');
+  assert.deepEqual(Object.keys(m[0].oddsByBookmaker), ['Betclic.fr']);
+  assert.ok(!m.some((s) => s.label === '5:0'), 'le score hors grille du book complet est ignoré');
 });
 
 test('Flashscore : domicile par vote majoritaire, un bookmaker inversé ne mélange pas les issues', () => {
@@ -338,6 +377,7 @@ test('Flashscore : collecte J-1 avec cotes, score final et mi-temps', async () =
   assert.equal(odds.markets.btts.length, 2);
   assert.equal(odds.markets['over-under-3-5'].length, 2);
   assert.equal(odds.markets['half-full-time'].length, 9);
+  assert.equal(odds.markets['correct-score'].length, 25);
   assert.ok(report.oddsData.some((o) => o.fixtureId === 'evt2'), 'aucun plafond de matchs');
 });
 
@@ -551,7 +591,7 @@ test('Flashscore : une cote inactive retire le marché, le match reste accepté 
     return response(SUI);
   };
   const report = await createFlashscoreClient({ cfg: baseCfg, fetchImpl }).collectDaily('2026-11-30');
-  assert.equal(report.skipped, 0, '6 marchés restants sur 7 >= seuil 3 : plus d’écartement');
+  assert.equal(report.skipped, 0, '7 marchés restants sur 8 >= seuil 3 : plus d’écartement');
   assert.equal(report.withOdds, 3);
   assert.equal(report.oddsData.length, 3);
   assert.equal(report.oddsData[0].markets['1x2'], undefined, 'le marché 1X2 retiré par les cotes inactives');
@@ -661,7 +701,7 @@ test('Flashscore : un match sans aucun marché est écarté sans appel mi-temps'
   assert.equal(report.withOdds, 0);
   assert.equal(report.calls, 4, 'feed + 3 cotes, aucun df_sui');
   assert.equal(calls.filter((url) => url.includes('df_sui')).length, 0);
-  assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/7, minimum 3\)/);
+  assert.match(report.warnings[0], /marchés Lab insuffisants \(0\/8, minimum 3\)/);
 });
 
 test('découverte du hash : extraction directe et chaîne bundles complète', async () => {

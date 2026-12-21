@@ -171,6 +171,7 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
         taux: 100,
         brier: 0.16,
         roi: 20,
+        roi_indicatif: { staked: 16, profitUnits: -3.2, roiPct: -20 },
         joues: 4,
         n: 5,
         recent: { depuis: '2026-10-22', fin: '2026-11-20', n: 3, evaluable: 3, hits: 3, taux: 100, brier: 0.16 },
@@ -195,10 +196,10 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
   const byCfg = buildExplorerRows(data, 'cfg');
   assert.equal(byCfg.length, 1);
   assert.equal(byCfg[0].n, 4);
-  // ROI mis en avant = meilleur marché calculable (1x2, +70 % sur 4 cotés),
-  // plus le ROI global du payload (20).
-  assert.equal(byCfg[0].roi, 70);
-  assert.equal(byCfg[0].roiLabel, 'Résultat');
+  // ROI affiché = poolé tous marchés du payload (-20 % sur 16 cotés),
+  // pas le maximum a posteriori (+70 % sur le seul 1X2).
+  assert.equal(byCfg[0].roi, -20);
+  assert.equal(byCfg[0].roiLabel, undefined);
   assert.equal(byCfg[0].recent.taux, 100);
 
   const byMarket = buildExplorerRows(data, 'mk');
@@ -212,13 +213,13 @@ test('buildExplorerRows : regroupements simples et croisés avec échantillon ex
   const withCells = {
     ...data,
     cells: [
-      { market: '1x2', league: 'Ligue A', favorite: '1', n: 20, taux: 55, brier: 0.24, roi_indicatif: { staked: 20, roiPct: 4 } },
-      { market: 'btts', league: 'Ligue A', favorite: 'Oui', n: 20, taux: 60, brier: 0.22, roi_indicatif: { staked: 20, roiPct: 11 } },
+      { market: '1x2', league: 'Ligue A', favorite: '1', n: 20, taux: 55, brier: 0.24, roi_indicatif: { staked: 20, profitUnits: 0.8, roiPct: 4 } },
+      { market: 'btts', league: 'Ligue A', favorite: 'Oui', n: 20, taux: 60, brier: 0.22, roi_indicatif: { staked: 20, profitUnits: 2.2, roiPct: 11 } },
     ],
   };
   const lgBest = buildExplorerRows(withCells, 'lg');
-  assert.equal(lgBest[0].roi, 11, 'ligue : meilleur marché des cellules de la ligue');
-  assert.equal(lgBest[0].roiLabel, 'BTTS');
+  assert.equal(lgBest[0].roi, 7.5, 'ligue : ROI poolé des cellules (pas le maximum, 11 %)');
+  assert.equal(lgBest[0].roiLabel, undefined);
 
   const byBoth = buildExplorerRows(data, 'mk-lg');
   assert.equal(byBoth[0].label, 'Moins de 2,5 buts · Ligue A');

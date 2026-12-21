@@ -15,7 +15,10 @@ import {
   classifyConfiguration,
   configurationVersion,
   dedupeObservations,
+  favoriteBand,
   favoriteOf,
+  hoursBeforeKickoff,
+  kickoffFromDate,
   fdrAdjust,
   goalsProfile,
   marketMetrics,
@@ -29,6 +32,7 @@ import {
   simulatedRoi,
   twoProportionPValue,
   variationFromSnapshots,
+  weeklySeriesFromOutcomes,
   wilsonInterval,
 } from './src/observatoire.js';
 import {
@@ -1281,7 +1285,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   /* ---- OBSERVATOIRE DES MARCHÉS (ex-Lab v2, source Flashscore unique) ---- */
-  const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time'];
+  const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
   const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
   // Zone géographique d'une ligue : préfixe avant « : » (« ENGLAND: … »),
   // sinon le nom complet (ligue sans préfixe = sa propre zone).
@@ -1311,6 +1315,7 @@ export function createApp(sourcesOrCfg = null) {
       const ft = hs > as ? '1' : hs < as ? '2' : 'X';
       return `${ht}/${ft}`;
     }
+    if (market === 'correct-score') return `${hs}:${as}`;
     const line = { 'over-under-1-5': 1.5, 'over-under-2-5': 2.5, 'over-under-3-5': 3.5 }[market];
     if (line === undefined) return null;
     return hs + as > line ? 'Over' : 'Under';
@@ -1555,6 +1560,7 @@ export function createApp(sourcesOrCfg = null) {
     return {
       fixtureId: odds.fixtureId,
       date: fixture.date || result.date || null,
+      kickoffAt: kickoffFromDate(fixture.kickoffAt) || kickoffFromDate(fixture.date) || kickoffFromDate(result.kickoffAt) || kickoffFromDate(result.date),
       league: fixture.league || odds.league || '?',
       home: fixture.home || null,
       away: fixture.away || null,
@@ -2118,6 +2124,7 @@ export function createApp(sourcesOrCfg = null) {
             taux: recentEvaluable.length ? Math.round((recentHits / recentEvaluable.length) * 1000) / 10 : null,
             brier: recentBrier,
           },
+          serie: marches['1x2']?.serie ?? [],
           resultats_verifies: evaluable.filter((o) => o.results?.resultVerified === true).length,
           roi_indicatif: simulatedRoi(records, labOptions),
           roi_par_marche: roiParMarche,
@@ -2222,7 +2229,11 @@ export function createApp(sourcesOrCfg = null) {
         depuis: start, fin: end, n: recentItems.length, evaluable: recentEval.length, hits: recentHits,
         taux: recentEval.length ? Math.round((recentHits / recentEval.length) * 1000) / 10 : null,
       };
-      return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier, ic95: [icLo, icHi], recent };
+      const serie = weeklySeriesFromOutcomes(evaluable.map((o) => ({
+        date: o.date,
+        hit: labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label,
+      })));
+      return { evaluable: evaluable.length, hits, taux: evaluable.length ? Math.round((hits / evaluable.length) * 1000) / 10 : null, brier, ic95: [icLo, icHi], recent, serie };
     };
     const obsByLeague = {};
     for (const o of obsList) {
@@ -2316,7 +2327,7 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/movements', (req, res) => {
-    const payload = cachedLab(`${scopeKey(req)}:movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}`, () => {
+    const payload = cachedLab(`${scopeKey(req)}:movements:${req.query.code || ''}:${req.query.fixtureId || ''}:${req.query.limit || ''}:${req.query.vue || ''}`, () => {
     const items = [];
     for (const o of visibleObservations(req)) {
       const bySide = new Map();
@@ -2332,6 +2343,7 @@ export function createApp(sourcesOrCfg = null) {
         items.push({
           fixtureId: o.fixtureId, home: o.home, away: o.away, league: o.league, date: o.date,
           code: o.signature?.code || null, market, side, ...variation,
+          delaiAvantCoupEnvoiH: hoursBeforeKickoff(o.kickoffAt || kickoffFromDate(o.date), variation.points?.at(-1)?.at),
         });
       }
     }
@@ -2349,10 +2361,17 @@ export function createApp(sourcesOrCfg = null) {
     // Code a masque (miroir du Worker) : '*' ou '?' = toute valeur du bloc.
     const wantParts = codeFilter ? codeFilter.split('|').map((part) => part.trim()) : null;
     const codeMatches = (code) => !wantParts || wantParts.every((part, idx) => !part || part === '*' || part === '?' || String(code || '').split('|').map((x) => x.trim())[idx] === part);
-    const filtered = deduped.filter((it) =>
+    // Vue détail (fiche match) : toutes les issues du match, groupées par
+    // marché, sans la déduplication « plus forte variation » des listes.
+    const detail = String(req.query?.vue || '') === 'detail' && Boolean(fixtureFilter);
+    const filtered = (detail ? items : deduped).filter((it) =>
       codeMatches(it.code) && (!fixtureFilter || String(it.fixtureId) === fixtureFilter));
-    // Plus forte variation d'abord : ce sont les trajectoires qui racontent quelque chose.
-    filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
+    if (detail) {
+      filtered.sort((a, b) => (LAB_MARKETS.indexOf(a.market) - LAB_MARKETS.indexOf(b.market)) || String(a.side).localeCompare(String(b.side)));
+    } else {
+      // Plus forte variation d'abord : ce sont les trajectoires qui racontent quelque chose.
+      filtered.sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
+    }
     const parsedLimit = Number.parseInt(String(req.query?.limit), 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
     return { ok: true, total: filtered.length, items: filtered.slice(0, limit) };
@@ -2387,16 +2406,63 @@ export function createApp(sourcesOrCfg = null) {
           o.results?.resultVerified !== false &&
           favoriteOf(o.markets?.['1x2'] || [])
       );
-    const candidates = [...byCode.entries()]
+    const hitOf = (o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label;
+    const makeCandidate = (code, played, bande = null, mouvement = null) => {
+      const hits = played.filter(hitOf).length;
+      // Comparaison au RESTE de la base (le motif en fait partie) :
+      // comparer au global complet mélangerait des échantillons non indépendants.
+      const p = twoProportionPValue(hits, played.length, baseHits - hits, base.length - played.length);
+      // Validation temporelle : découverte sur les 60 % les plus anciens
+      // (tri stable par date), validation sur les 40 % restants.
+      const sorted = [...played].sort((x, y) => String(x.date || '').localeCompare(String(y.date || '')));
+      const cut = Math.floor(sorted.length * 0.6);
+      const splitTaux = (rows) => (rows.length ? Math.round((rows.filter(hitOf).length / rows.length) * 1000) / 10 : null);
+      return {
+        code, ...(bande ? { bande } : {}), ...(mouvement ? { mouvement } : {}), n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p,
+        nDecouverte: cut, tauxDecouverte: splitTaux(sorted.slice(0, cut)),
+        nValidation: sorted.length - cut, tauxValidation: splitTaux(sorted.slice(cut)),
+      };
+    };
+    const v1Candidates = [...byCode.entries()]
       .filter(([, items]) => evaluableOf(items).length >= labOptions.minSignatureN)
-      .map(([code, items]) => {
-        const played = evaluableOf(items);
-        const hits = played.filter((o) => labOutcomeFor('1x2', o.results) === favoriteOf(o.markets?.['1x2'] || [])?.label).length;
-        // Comparaison au RESTE de la base (le motif en fait partie) :
-        // comparer au global complet mélangerait des échantillons non indépendants.
-        const p = twoProportionPValue(hits, played.length, baseHits - hits, base.length - played.length);
-        return { code, n: played.length, hits, taux: played.length ? Math.round((hits / played.length) * 1000) / 10 : null, p };
+      .map(([code, items]) => makeCandidate(code, evaluableOf(items)));
+    // Stratification par bande de force du favori Résultat, dérivée à la
+    // lecture des probabilités stockées : la signature v1 reste intacte.
+    const byBand = new Map();
+    for (const o of obsList) {
+      if (!o.signature?.code) continue;
+      const bande = favoriteBand(favoriteOf(o.markets?.['1x2'] || [])?.probPct);
+      if (!bande) continue;
+      const key = `${o.signature.code}||${bande}`;
+      if (!byBand.has(key)) byBand.set(key, []);
+      byBand.get(key).push(o);
+    }
+    const bandCandidates = [...byBand.entries()]
+      .filter(([, items]) => evaluableOf(items).length >= labOptions.minSignatureN)
+      .map(([key, items]) => {
+        const cut = key.lastIndexOf('||');
+        return makeCandidate(key.slice(0, cut), evaluableOf(items), key.slice(cut + 2));
       });
+    // Stratification par état de mouvement du favori Résultat (ouverture →
+    // dernier relevé), dérivée des snapshots stockés à la lecture.
+    const byMovement = new Map();
+    for (const o of obsList) {
+      if (!o.signature?.code) continue;
+      const fav = favoriteOf(o.markets?.['1x2'] || []);
+      if (!fav) continue;
+      const variation = variationFromSnapshots(o.snapshots || [], '1x2', fav.label);
+      if (!variation?.state) continue;
+      const key = `${o.signature.code}||${variation.state}`;
+      if (!byMovement.has(key)) byMovement.set(key, []);
+      byMovement.get(key).push(o);
+    }
+    const movementCandidates = [...byMovement.entries()]
+      .filter(([, items]) => evaluableOf(items).length >= labOptions.minSignatureN)
+      .map(([key, items]) => {
+        const cut = key.lastIndexOf('||');
+        return makeCandidate(key.slice(0, cut), evaluableOf(items), null, key.slice(cut + 2));
+      });
+    const candidates = [...v1Candidates, ...bandCandidates, ...movementCandidates];
     const fdr = fdrAdjust(candidates.map((c) => c.p));
     candidates.forEach((c, i) => {
       c.qValue = fdr.qValues[i];
@@ -2407,7 +2473,7 @@ export function createApp(sourcesOrCfg = null) {
       version: sources.lab.version,
       testsExplored: fdr.testsExplored,
       referenceTauxPct: globalRate,
-      avertissement: 'Comparaisons multiples : correction FDR appliquée. Aucun motif n’est déclaré gagnant sans validation hors échantillon.',
+      avertissement: 'Comparaisons multiples : correction FDR appliquée. Chaque motif porte sa validation temporelle (tauxValidation, 40 % les plus récents) : un motif n’est durable que si elle confirme la découverte.',
       // nulls last : un motif sans q-value n’est pas significatif et ne remonte pas.
       motifs: candidates.sort((a, b) => (a.qValue == null) - (b.qValue == null) || a.qValue - b.qValue).slice(0, 50),
     };
