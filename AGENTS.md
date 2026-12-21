@@ -58,6 +58,14 @@ Jamais sans demande explicite : push, déploiement, modification de secrets ou
 de données de production, commit (sauf branche de prototype jetable, hors
 `main`).
 
+### Journal de développement
+
+- Tenir `docs/JOURNAL-DEVELOPPEMENT.md` : à la fin de chaque session de
+  travail significative, ajouter une entrée datée (objectif, fait,
+  décisions, vérifications, déployé ou non, reste à faire), sans secret.
+- Le committer avec le travail de la session quand celui-ci est committé ;
+  il ne remplace ni les issues GitHub ni les docs de référence.
+
 ### Vérification
 
 Prérequis : Node.js >= 22.13 et npm (voir `engines` dans `package.json`).
