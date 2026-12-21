@@ -113,3 +113,9 @@ ce journal garde la trace des sessions et des arbitrages.
   repli Explorer, onglet Suivis actif), `audit:ui` — verts. Aperçu local
   sur données réelles du jour via tunnel temporaire avant déploiement ;
   déploiement en attente d'un go explicite.
+- Correction dans la foulée (retour utilisateur) : le 4e onglet Suivis
+  pointait sur la même page que la cloche existante — redondant, sans
+  valeur d'exploration. Il est **retiré** ; navigation revenue à 3 onglets,
+  la page reste accessible par la cloche (titre « Suivis et alertes »
+  conservé, il décrit le contenu). Les sous-onglets Cotes/Calibration et
+  le repli des regroupements avancés sont conservés.

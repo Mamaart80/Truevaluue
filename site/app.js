@@ -18,15 +18,14 @@ import {
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
 
-// Quatre onglets : Accueil (résultats), Cotes (ce que dit le marché),
-// Explorer (registre complet) et Suivis (suivis + alertes Telegram, même
-// page que #/alertes). Le Profil (#/espace) est accessible par
-// l'icône en haut à droite.
+// Trois onglets : Accueil (résultats), Cotes (ce que dit le marché) et
+// Explorer (registre complet). Les suivis et alertes (#/alertes) sont
+// accessibles par la cloche en haut à droite, le Profil (#/espace) par
+// l'icône profil.
 const NAV = Object.freeze([
   ['home', 'Accueil', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
   ['cotes', 'Cotes', '#/cotes', '<path d="M4 19V5M4 19h16M8 15l4-5 3 3 4-6"/>'],
   ['explorer', 'Explorer', '#/explorer', '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5-2z"/>'],
-  ['alertes', 'Suivis', '#/alertes', '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/>'],
 ]);
 
 const TITLES = {

@@ -119,11 +119,11 @@ try {
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
   check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
-  check('navigation à 4 onglets', (await page.locator('#nav a').count()) === 4);
+  check('navigation à 3 onglets', (await page.locator('#nav a').count()) === 3);
   check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
   check('icône Alertes (cloche) en haut à droite', (await page.locator('#alerts-btn').count()) === 1 && await page.locator('#alerts-btn').getAttribute('href') === '#/alertes');
   const navText = await page.locator('#nav').innerText();
-  check('navigation Accueil / Cotes / Explorer / Suivis', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && ci(navText, 'Suivis') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
+  check('navigation Accueil / Cotes / Explorer', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && !ci(navText, 'Suivis') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
   const home = await text();
   check('accueil : plus de héros « Meilleure configuration »', !ci(home, 'Meilleure configuration'));
@@ -401,7 +401,7 @@ try {
   await page.locator('#alerts-btn').click();
   await page.getByRole('heading', { name: 'Suivis et alertes', exact: true }).waitFor({ timeout: 15000 });
   await page.waitForTimeout(300);
-  check('Alertes : panneau Telegram et suivis sur la page dédiée, onglet Suivis actif', ci(await text(), 'Alertes Telegram') && (await page.locator('#nav a[href="#/alertes"]').getAttribute('aria-current')) === 'page');
+  check('Alertes : panneau Telegram et suivis sur la page dédiée', ci(await text(), 'Alertes Telegram'));
   check('Alertes : bouton Modifier par suivi présent', (await page.locator('[data-action="follow-edit"][data-k]').count()) > 0);
   await page.locator('#profile-btn').click();
   await page.getByRole('heading', { name: 'Profil' }).waitFor({ timeout: 15000 });
