@@ -139,3 +139,8 @@ ce journal garde la trace des sessions et des arbitrages.
   `verify:ui` (écran + état vide), `audit:ui` — verts. Aperçu local sur
   données réelles du jour via tunnel temporaire ; déploiement en attente
   d'un go explicite.
+- Aperçu tunnel ensuite alimenté par un snapshot **lecture seule de la
+  base de production** (1 089 observations déjà publiques >48 h, aucune
+  écriture) : le détecteur y est peuplé (43 tests, candidats par famille).
+  Correctif visuel au passage : libellés de navigation resserrés à
+  ≤560 px (le 4e onglet tronquait à 390 px).

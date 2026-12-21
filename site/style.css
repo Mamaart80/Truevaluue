@@ -1051,6 +1051,8 @@ a.grow { text-decoration: none; }
 /* Lignes de match de marché : le favori du marché passe en pleine
    largeur sous le match plutôt qu'en 3e colonne écrasée. */
 @media (max-width: 560px) {
+  #nav { gap: 2px; }
+  #nav a { font-size: 0.9rem; padding: 6px 8px; letter-spacing: 0.02em; }
   .mrow { flex-wrap: wrap; }
   .mrow-metric-fav {
     flex: 1 1 100%; display: flex; flex-wrap: wrap;
