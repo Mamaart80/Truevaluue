@@ -144,3 +144,120 @@ ce journal garde la trace des sessions et des arbitrages.
   écriture) : le détecteur y est peuplé (43 tests, candidats par famille).
   Correctif visuel au passage : libellés de navigation resserrés à
   ≤560 px (le 4e onglet tronquait à 390 px).
+
+## 2026-12-21 — Refonte de l'interface, étape 2 : système de design
+
+- Suite à l'audit livré (étape 1) et validé par l'utilisateur : ajout du
+  système de design en fin de `site/style.css` (jetons couleur, typographie,
+  espacement, rayons, ombres + composants `.card`, `.match-card`,
+  `.stat-compare`, `.stat`, `.tabs`, `.help-btn`, `.tag`, `.state`).
+- Calme visuel : palette neutre, accent unique bleu (`--accent`),
+  `--volt` réduit à une teinte d'accent claire, titres droits sans italique
+  ni capitales, en-tête/bandeau/pied clairs, dialogue et bandeaux noirs
+  remplacés par des surfaces bordées.
+- Aperçu local `/design` (route servie hors production uniquement) +
+  documentation `docs/DESIGN-SYSTEM.md`. Version du CSS portée à `?v=12`.
+- Constat : le littéral `\u00a0%` signalé pendant l'audit n'était pas un
+  bug — la séquence d'échappement produit bien une espace insécable dans
+  le navigateur (vérifié sur l'accueil rendu).
+- Choix par défaut en attendant confirmation : « Forme » absente affichée
+  « Non disponible » (pas de donnée inventée) ; « Marge » à renommer
+  « Regroupement » lors de la refonte des écrans concernés.
+- Vérifications : `npm run build` et `npm run lint` verts, `npm test`
+  274/274 ; captures mobiles 390 px de `/design` et de l'accueil (pas de
+  débordement horizontal, aucune erreur JS).
+- Non déployé, aucun commit.
+
+## 2026-12-21 — Refonte de l'interface, étape 3 : écran d'un match
+
+- Choix par défaut validés par l'utilisateur : forme affichée « Non
+  disponible » (aucune donnée inventée) ; « Marge » sera renommée
+  « Regroupement » sur les écrans concernés dans la suite de l'étape 3.
+- Fiche match (`renderMatchDetail` dans `site/modules/views.js`) réécrite en
+  trois niveaux : N1 héros (équipes en titre, état, score, phrase clé
+  construite sur les seuls champs présents, probabilités implicites 1/X/2 au
+  dernier relevé, forme « Non disponible », bouton Suivre) ; N2 « Ce que
+  disent les marchés » (marchés couverts, convergences/neutres/contradictions,
+  mouvement du favori 1X2, configuration avec taux, IC95, échantillon et
+  période) ; N3 onglets Résultat / Signature / Mouvements.
+- Les probabilités 1X2 viennent de `/api/observatoire/movements` (déjà chargé
+  pour la fiche) : aucun nouveau calcul, aucune valeur inventée. Champ
+  `capturedAt` désormais transmis au client pour dater le relevé.
+- Ajouts : composants CSS `.odds-grid`/`.odds-cell`, `.match-hero`,
+  `.compare-fill.is-mid/.is-bad` ; glossaire « Probabilité implicite » ;
+  traductions en/es/ru des nouveaux libellés ; `style.css?v=13` ; onglet
+  par défaut `apercu` pour la route match (`app.js`) ; `verify-ui.mjs` clique
+  l'onglet Mouvements et contrôle le niveau 1.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (274/274) et
+  `npm run verify:ui` verts ; captures 390 px d'un match à venir et d'un
+  match joué, onglets Résultat / Signature / Mouvements (0 débordement,
+  aucune erreur JS).
+- Non déployé, aucun commit.
+
+## 2026-12-21 — Refonte de l'interface, étape 3 : navigation entre les données
+
+- Suite validée de la fiche match : même travail sur les écrans et composants
+  qui servent à circuler entre les données (accueil, Explorer, Cotes,
+  Détecteur, fiches liées).
+- Styles seulement (`site/style.css`, bloc « ÉTAPE 3 — NAVIGATION ENTRE LES
+  DONNÉES » en fin de fichier ; aucun changement de markup, de logique ni de
+  données) :
+  - listes `.card-list` / `.locked-wrap` / `.led` en carte bordée, lignes
+    `.mrow` et `.grow-row` séparées par un filet, bande de couleur ramenée de
+    8 px à 3 px, survol sans décalage, titres en police d'affichage, chiffres
+    alignés ;
+  - en-têtes de jour et de section : sous-titre sous le titre sur mobile ;
+  - cartes « meilleurs résultats » (`.best-card`) et `.bc` : surface claire
+    bordée, plus de cadre noir 2 px ni de vert néon au survol ;
+  - filtres de l'Explorer : panneau et tuiles `.fcell` en carte, choix actif
+    en bleu clair, bouton « Réinitialiser » et chevron sobres ;
+  - champ de recherche bordé, chiffres clés `.kpi-value` en police d'affichage.
+- Version du CSS portée à `?v=14`.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (274/274) et
+  `npm run verify:ui` (83 contrôles, aucun échec) verts ; captures 390 px de
+  l'accueil, de l'Explorer (filtres et résultats), des Cotes et du Détecteur
+  (0 débordement horizontal, aucune erreur JS).
+- Non déployé, aucun commit.
+
+## 2026-12-21 — Refonte de l'interface, étape 3 : pages dédiées par élément
+
+- Demande : une page dédiée pour chaque élément du Détecteur, et pour les
+  autres éléments qui n'en ont pas, de façon pertinente.
+- Détecteur (`site/modules/views.js`, `site/app.js`) : chaque schéma détecté a
+  désormais sa page `#/detecteur/<id>` (statut, échantillon, taux de
+  validation et de découverte, ROI de validation et borne basse, calibration,
+  série par semaine détaillée, bouton Suivre, liens vers la configuration, le
+  croisement Marché × Ligue, le marché et la ligue). La liste affiche les
+  20 premiers schémas puis replie les autres dans « Voir les {n} autres
+  schémas » : les 75 candidats restent accessibles. Route directe, bouton
+  retour vers le Détecteur et état « Schéma introuvable » testés.
+- Accueil : chaque motif significatif ouvre sa page `#/motif/<code||bande||mouvement>`
+  (q FDR, taux de confirmation, taux de référence 1X2, validation temporelle,
+  liens vers la configuration et le schéma du Détecteur). Données déjà
+  chargées (`patterns`), aucun appel supplémentaire.
+- Cotes : les lignes « Mouvements et marges par marché » et « Calibration
+  par marché » renvoient à la fiche marché ; la calibration par ligue renvoie
+  à la fiche ligue. La fiche marché charge les cotes à la demande
+  (`ensureOdds` étendu à la route `marche`) et affiche une section « Cotes et
+  calibration » qui reprend les chiffres de l'écran Cotes, sans nouveau
+  calcul. Un échec de chargement propose « Réessayer ».
+- Glossaire : quatre termes ajoutés (Schéma détecté, Validation temporelle,
+  Bande du favori (F1–F3), Statut d'un schéma). Traductions en/es/ru des
+  nouveaux libellés. Aucune donnée inventée, aucune logique métier modifiée.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (275/275) et
+  `npm run verify:ui` verts ; parcours navigateur 390 px sur l'aperçu local :
+  Détecteur → page schéma (accès direct, retour, schéma inconnu), Accueil →
+  page motif, Cotes → fiche marché (0 débordement horizontal, aucune erreur JS).
+- Audit strict (`npm run audit:ui`) : 1 erreur de contraste dans le glossaire
+  (ancien bloc `.dialog` qui redéfinissait les jetons de texte en clair sur un
+  fond blanc). Correctif : suppression des redéfinitions locales `--ink`,
+  `--muted`, `--line`, `--bg` dans `.dialog` (`site/style.css`) ; l'audit passe
+  ensuite à 0 erreur / 0 avertissement.
+- Déployé sur le Worker Cloudflare `truevalue`
+  (https://truevalue.ratdepromo80.workers.dev) avec `wrangler deploy`,
+  version `44c93b09-b2d6-4f71-9406-19c3840194d4`. Vérifié après déploiement :
+  `/api/health` 200, `/api/ready` 200 (`storage: supabase`,
+  `persistence: ok`), accueil 200, `/app.js` contient les nouvelles vues,
+  `/api/lab/v2/detector` 200.
+- Commit et push sur la branche `fix/observatoire-finitions` (exclut le
+dossier `marketing/`, hors périmètre).

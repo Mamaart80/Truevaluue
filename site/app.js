@@ -13,6 +13,7 @@ import { currentLang, locale, setLang, translateHtml, translateText, t } from '.
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
   renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail, renderOdds, renderDetector,
+  renderDetectorDetail, renderMotifDetail, detectorTitle, motifId, motifTitle,
   publicDelayBannerHtml, renderAdminPage, TELEGRAM_APP_URL, TELEGRAM_BOT_ALERTS_URL,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
@@ -43,6 +44,7 @@ const TITLES = {
   marche: 'Marché — Observatoire',
   ligue: 'Ligue — Observatoire',
   match: 'Match — Observatoire',
+  motif: 'Motif — Observatoire',
   admin: 'Administration — Observatoire',
   introuvable: 'Introuvable — Observatoire',
 };
@@ -72,6 +74,14 @@ function titleFor(name, param, data, route = null) {
     const m = data.matches.find((x) => x.id === param);
     return m ? `${m.home} – ${m.away} — Truevalue` : fallback;
   }
+  if (name === 'motif' && param) {
+    const m = (data.patterns?.motifs || []).find((x) => motifId(x) === param);
+    return m ? `${motifTitle(m)} — Motif` : fallback;
+  }
+  if (name === 'detecteur' && param) {
+    const c = (state.detector?.candidats || []).find((x) => String(x.id) === String(param));
+    return c ? `${detectorTitle(c)} — Détecteur` : 'Détecteur — Observatoire';
+  }
   return fallback;
 }
 
@@ -93,7 +103,7 @@ function parseRoute() {
   const aliases = {
     '': 'home', configuration: 'configuration', marge: 'marge', marche: 'marche', ligue: 'ligue',
     cotes: 'cotes', detecteur: 'detecteur', match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
-    admin: 'admin',
+    motif: 'motif', admin: 'admin',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
     'config-ligue': 'croisement', 'config-marche': 'croisement', 'marche-ligue': 'croisement', 'zone-marche': 'croisement',
@@ -129,7 +139,7 @@ function parseRoute() {
     expSort: pick(query.sort, ['ic', 't', 'br', 'roi', 'n']),
     expMin: pick(query.min, ['0', '5', '10', '20', '100']),
     seg: pick(query.seg, ['cfg', 'mk', 'lg', 'ma']),
-    tab: pick(query.tab, ['apercu', 'marches', 'ligues', 'matchs', 'mouvements', 'configurations']),
+    tab: pick(query.tab, ['apercu', 'marches', 'ligues', 'matchs', 'mouvements', 'configurations', 'signature']),
     q: query.q != null ? String(query.q).slice(0, 100) : null,
   };
 }
@@ -254,7 +264,7 @@ function renderNav() {
   }
   const detailParent = ['marche', 'ligue', 'zone'].includes(active) ? 'explorer' : 'home';
   const activeTab = ['home', 'explorer'].includes(active) ? active
-    : ['configuration', 'match', 'marche', 'ligue', 'zone'].includes(active)
+    : ['configuration', 'match', 'marche', 'ligue', 'zone', 'motif'].includes(active)
       ? (state.navSection === 'explorer' || state.navSection === 'home' ? state.navSection : detailParent)
       : active;
   nav.innerHTML = translateHtml(NAV.map(([id, label, href, icon]) =>
@@ -483,7 +493,7 @@ function renderPage(preserveScroll = false) {
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
     const data = state.data;
-    if (name === 'cotes') ensureOdds();
+    if (name === 'cotes' || name === 'marche') ensureOdds();
     if (name === 'detecteur') ensureDetector();
     // Marges hors démarrage : uniquement les écrans qui les lisent.
     if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
@@ -507,7 +517,8 @@ function renderPage(preserveScroll = false) {
       case 'match': html = param ? renderMatchDetail(data, param) : notFoundHtml('Ce match'); break;
       case 'explorer': html = renderExplorer(data); break;
       case 'cotes': html = renderOdds(data); break;
-      case 'detecteur': html = renderDetector(data); break;
+      case 'motif': html = param ? renderMotifDetail(data, param) : notFoundHtml('Ce motif'); break;
+      case 'detecteur': html = param ? renderDetectorDetail(data, param) : renderDetector(data); break;
       case 'espace': html = renderEspace(data); break;
       case 'alertes': html = renderAlerts(data); break;
       case 'introuvable': html = notFoundHtml('Cette page'); break;
@@ -577,7 +588,7 @@ function renderPage(preserveScroll = false) {
   }
   if (routeKey !== lastRouteKey) {
     lastRouteKey = routeKey;
-          state.detailTab = state.route.tab || (['marche', 'ligue', 'zone'].includes(name) ? 'apercu' : 'marches');
+          state.detailTab = state.route.tab || (['marche', 'ligue', 'zone', 'match'].includes(name) ? 'apercu' : 'marches');
     state.detailWhen = 'past';
     state.detailLeague = 'all';
     state.matchMore = false;
@@ -713,7 +724,7 @@ async function ensureOdds() {
   } finally {
     state.oddsLoading = false;
   }
-  if (state.route.name === 'cotes') renderPage(true);
+  if (state.route.name === 'cotes' || state.route.name === 'marche') renderPage(true);
 }
 
 // Les marges (groupes de blocs) ne font pas partie du démarrage : elles

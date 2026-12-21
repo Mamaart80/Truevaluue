@@ -393,6 +393,7 @@ function normalizeMatch(m) {
     score: txt(m.score) || null,
     ht: txt(m.miTemps) || null,
     verified: m.verified ?? null,
+    capturedAt: txt(m.capturedAt) || null,
     complet: Boolean(m.complet),
     marketsCount: num(m.marches),
     favLabel: txt(m.favori?.label) || null,

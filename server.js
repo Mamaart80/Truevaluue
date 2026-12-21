@@ -2814,6 +2814,14 @@ export function createApp(sourcesOrCfg = null) {
     return sendAsset(req, res, 'application/javascript; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'lang-init.js')));
   });
 
+  // Aperçu local du système de design (étape 2) : jamais servi en production.
+  if (!IS_PROD) {
+    app.get('/design', (req, res) => {
+      htmlHeaders(res);
+      return sendAsset(req, res, 'text/html; charset=utf-8', getStaticAsset(path.join(SITE_DIR, 'design-preview.html')));
+    });
+  }
+
   const serveJsModule = (dir, file, req, res) => {
     const name = String(file || '');
     if (!/^[a-z0-9_-]+\.js$/i.test(name)) return sendError(req, res, 404, 'Module introuvable.');

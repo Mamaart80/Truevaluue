@@ -409,3 +409,80 @@ test('loadObservatoire : TTL 60 s — cache frais servi sans appel, refetch apr�
     state.loadedAt = prevLoadedAt;
   }
 });
+
+test('pages dédiées : schéma du Détecteur, motif de l’Accueil, cotes par marché', async () => {
+  const { state } = await import('../site/modules/state.js');
+  const {
+    renderDetector, renderDetectorDetail, renderMotifDetail, renderOdds, renderMarketDetail,
+    detectorHref, motifId, motifHref, renderHome,
+  } = await import('../site/modules/views.js');
+  const prev = {
+    detector: state.detector, detectorError: state.detectorError, odds: state.odds, oddsError: state.oddsError,
+    detailTab: state.detailTab, detailPage: state.detailPage, proInfo: state.proInfo, lang: state.prefs.lang,
+    follows: state.follows, navHash: state._prevHash, oddsTab: state.oddsTab,
+  };
+  const candidate = {
+    id: 'cfg-band||1 | Oui | X | G3||F1', famille: 'cfg-band', code: '1 | Oui | X | G3', bande: 'F1',
+    mouvement: null, ligue: null, marche: '1x2', label: '1 | Oui | X | G3 · bande F1',
+    n: 133, hits: 70, taux: 52.6, nDecouverte: 80, tauxDecouverte: 50, roiDecouvertePct: -2,
+    nValidation: 53, tauxValidation: 56.6, roiValidationPct: 4.2, roiValidationBorneBassePct: -3.1,
+    coteMoyenneValidation: 2.1, probaAnnonceeValidationPct: 46, ecartCalibrationValidationPct: 10.6,
+    p: 0.04, qValue: 0.0246, significant: true, statut: 'validation',
+    serie: [{ debut: '2026-12-01', n: 20, hits: 11, taux: 55 }],
+  };
+  const motif = {
+    code: '1 | Oui | X | G3', bande: 'F1', mouvement: null, n: 207, hits: 120, taux: 58,
+    nDecouverte: 124, tauxDecouverte: 56, nValidation: 83, tauxValidation: 60,
+    p: 0.0001, qValue: 0.001, significant: true,
+  };
+  const motifData = {
+    overview: { periode_jouee: { min: '2026-10-01', max: '2026-12-15' } },
+    configurations: [], marges: [], markets: [], leagues: [], zones: [], matches: [], cells: [],
+    patterns: { motifs: [motif], testsExplored: 4, referenceTauxPct: 50 },
+  };
+  try {
+    state.prefs.lang = 'fr';
+    state.proInfo = null;
+    state.follows = [];
+    state.detectorError = false;
+    state.detector = { candidats: [candidate], testsExplored: 5, avertissement: 'Détection en direct.' };
+    const list = renderDetector({ overview: {} });
+    assert.ok(list.includes(`href="${detectorHref(candidate.id)}"`), 'chaque schéma pointe vers sa page dédiée');
+    assert.ok(!list.includes('href="#/configuration/'), 'la liste ne saute plus directement à la configuration');
+    const detail = renderDetectorDetail({ overview: {} }, candidate.id);
+    assert.ok(detail.includes('Découverte et validation') && detail.includes('Taux de validation'), 'chiffres dédiés');
+    assert.ok(detail.includes('57\u00a0%') && detail.includes('Fiche de la configuration'), 'taux de validation et lien parent');
+    assert.ok(detail.includes('Fiche du marché') && detail.includes('En validation'), 'statut et marché');
+    assert.ok(renderDetectorDetail({ overview: {} }, 'inconnu').includes('Voir le détecteur'), 'schéma absent expliqué');
+    const home = renderHome(motifData);
+    assert.ok(home.includes(`href="${motifHref(motif)}"`), 'le motif de l’Accueil mène à sa page');
+    assert.equal(motifId(motif), '1 | Oui | X | G3||F1||', 'identifiant stable code||bande||mouvement');
+    const md = renderMotifDetail(motifData, motifId(motif));
+    assert.ok(md.includes('Motif significatif') && md.includes('Taux de référence'), 'page motif : q et référence');
+    assert.ok(md.includes('Fiche de la configuration') && md.includes('#/detecteur/'), 'liens configuration et détecteur');
+    state.oddsError = false;
+    state.odds = {
+      cotes: { par_marche: { '1x2': { n: 50, ouverture_pct: 90, mouvement_abs_moyen_pp: 1.2, marge_moyenne_pct: 5.1, bookmakers_moyens: 4, dispersion_moyenne_pp: 0.8, hausse_pct: 40, baisse_pct: 60 } }, par_ligue: [], par_ligue_marche: [] },
+      calibration: { par_marche: { '1x2': { n: 40, taux: 55, brier: 0.21, ecart_moyen_pct: 1.5, buckets: [] } }, par_ligue: [], par_ligue_marche: [] },
+    };
+    const odds = renderOdds({ overview: {} });
+    assert.ok(odds.includes('href="#/marche/1x2"'), 'les marchés de l’écran Cotes mènent à leur fiche');
+    state.oddsTab = 'calib';
+    assert.ok(renderOdds({ overview: {} }).includes('Voir le marché →'), 'la ligne de calibration est cliquable');
+    state.detailTab = 'apercu';
+    state.detailPage = null;
+    const marketData = {
+      overview: {},
+      markets: [{ key: '1x2', label: 'Résultat', n: 50, favorite: '1', taux: 55, ic95: [50, 60], brier: 0.21, roi: 2, roiStaked: 60, serie: [], recent: null }],
+      configurations: [], cells: [],
+    };
+    const market = renderMarketDetail(marketData, '1x2');
+    assert.ok(market.includes('Cotes et calibration') && market.includes('Mouvement moyen'), 'la fiche marché reprend cotes et calibration');
+  } finally {
+    state.detector = prev.detector; state.detectorError = prev.detectorError;
+    state.odds = prev.odds; state.oddsError = prev.oddsError;
+    state.detailTab = prev.detailTab; state.detailPage = prev.detailPage;
+    state.proInfo = prev.proInfo; state.prefs.lang = prev.lang;
+    state.follows = prev.follows; state._prevHash = prev.navHash; state.oddsTab = prev.oddsTab;
+  }
+});

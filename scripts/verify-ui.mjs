@@ -279,6 +279,15 @@ try {
     check('Fiche Score exact onglet Matchs : favori 1:0 sur les lignes',
       (await page.locator('.mrow-metric-fav b').first().innerText()).trim() === '1:0');
     await page.locator('.mrow').first().click(); await page.waitForTimeout(1800);
+    check('Fiche match niveau 1 : équipes, cotes 1X2, forme non disponible, phrase clé',
+      (await page.locator('h1.match-title').count()) === 1
+      && (await page.locator('.odds-grid .odds-cell').count()) === 3
+      && ci(await text(), 'Forme des équipes') && ci(await text(), 'Non disponible')
+      && ci(await text(), 'Ce que disent les marchés'));
+    const mvTab = page.locator('.detail-selector [data-tab="mouvements"]');
+    if ((await mvTab.count()) > 0 && (await mvTab.getAttribute('aria-pressed')) !== 'true') {
+      await mvTab.click(); await page.waitForTimeout(1200);
+    }
     check('Fiche match : trajectoires détaillées groupées par marché visibles',
       ci(await text(), 'Mouvements de probabilité') && (await page.locator('svg.traj-svg').count()) > 0
       && (await page.locator('.traj-market').count()) >= 1);

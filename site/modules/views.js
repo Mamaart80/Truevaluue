@@ -42,6 +42,7 @@ const BACK_LABELS = {
   configuration: 'Configuration', marge: 'Configuration marginale', marche: 'Marché', ligue: 'Ligue', zone: 'Zone',
   'config-ligue': 'Croisement', 'config-marche': 'Croisement', 'marche-ligue': 'Croisement', 'zone-marche': 'Croisement',
   match: 'Match', espace: 'Profil', suivis: 'Profil', reglages: 'Profil',
+  detecteur: 'Détecteur', motif: 'Accueil',
 };
 const backLink = (fallback) => {
   const prevName = String(state._prevHash || '').replace(/^#\/?/, '').split('/')[0].split('?')[0];
@@ -368,7 +369,7 @@ function renderMotifsSection(data) {
     ${motifs.length
       ? `<div class="card-list">${motifs.slice(0, 5).map((m) => {
           const c = data.configurations.find((x) => x.code === m.code);
-          return `<a class="grow-row" href="${configHref(m.code)}">
+          return `<a class="grow-row" href="${motifHref(m)}">
             <span class="grow"><b>${esc(c?.label || signatureLabel(m.code))}</b><span class="muted mono">${esc(m.code)}${m.bande ? ` · bande ${esc(m.bande)}` : ''}${m.mouvement ? ` · mouvement ${esc(MOVE_LABELS[m.mouvement] || m.mouvement)}` : ''}</span><span class="muted">${m.n} joués · ${m.hits} confirmations${m.tauxValidation != null ? ` · validation ${fmtPct(m.tauxValidation)} (${m.nValidation} joués)` : ''}</span></span>
             <span class="mrow-metric"><b class="${tauxClass(m.taux)}">${fmtPct(m.taux)}</b><span class="badge good">${fmtQ(m.qValue)}</span></span>
           </a>`;
@@ -1175,7 +1176,7 @@ export function renderMarketDetail(data, key) {
     ${leagueCells.length
       ? `<div class="card-list">${leagueCells.slice(0, 12).map(cellRow).join('')}</div>${leagueCells.length > 12 ? `<details class="small-sample"><summary>Voir les ${fmtInt(leagueCells.length - 12)} autres ligues</summary><div class="card-list">${leagueCells.slice(12).map(cellRow).join('')}</div></details>` : ''}`
       : '<p class="empty">Aucune donnée par ligue pour ce marché pour le moment.</p>'}
-  </section>`;
+  </section>${marketOddsSectionHtml(key)}`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(m.label || marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || 'Non disponible')}</p></div>${followHeadButtons({ mk: m.key })}</div>
   ${htNote}
@@ -1365,6 +1366,143 @@ function matchMovementsHtml(id) {
     .join('');
 }
 
+/* ---------- Fiche match : trois niveaux de lecture.
+ * Niveau 1 : équipes, forme, cotes, une phrase clé.
+ * Niveau 2 : 4–5 statistiques comparées.
+ * Niveau 3 : détails en onglets (résultat, signature, mouvements).
+ * Aucune donnée n'est inventée : un champ absent s'affiche « Non disponible ». */
+
+const MATCH_TABS = Object.freeze([
+  ['apercu', 'Résultat'],
+  ['signature', 'Signature'],
+  ['mouvements', 'Mouvements'],
+]);
+
+function matchMovementsFor(id) {
+  const mv = state.matchMovements?.fixtureId === id ? state.matchMovements : null;
+  return {
+    items: Array.isArray(mv?.items) ? mv.items : [],
+    loading: Boolean(mv?.loading),
+    error: Boolean(mv?.error),
+  };
+}
+
+const matchStatusBadges = (m) => `${m.up ? '<span class="badge">À venir</span>' : m.res === 'c' ? '<span class="badge good">Favori confirmé</span>' : m.res === 'i' ? '<span class="badge bad">Favori infirmé</span>' : '<span class="badge muted">Non évaluable</span>'}
+  ${m.complet ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}
+  ${m.verified === true ? '<span class="badge good">Score vérifié</span>' : m.verified === false ? '<span class="badge warn">Score contesté</span>' : ''}`;
+
+// Cotes du 1X2 au dernier relevé (probabilités implicites servies par /movements).
+function matchOddsHtml(id, m, mov) {
+  const items = mov.items.filter((it) => it.market === '1x2');
+  const side = (code) => items.find((it) => String(it.side) === code);
+  const rows = [
+    ['1', m.home || 'Équipe 1', side('1')],
+    ['X', 'Match nul', side('X')],
+    ['2', m.away || 'Équipe 2', side('2')],
+  ];
+  if (!rows.some(([, , it]) => it && Number.isFinite(it.closePct))) {
+    return mov.loading
+      ? '<p class="empty">Chargement des cotes…</p>'
+      : '<p class="match-missing"><span class="tag">Non disponible</span> Aucun relevé de cote exploitable pour ce match.</p>';
+  }
+  return `<div class="odds-grid">${rows.map(([code, name, it]) => {
+    const pct = it && Number.isFinite(it.closePct) ? `${fmt1(it.closePct)}\u00a0%` : '—';
+    const isFav = String(m.favLabel || '') === code;
+    return `<div class="odds-cell${isFav ? ' is-fav' : ''}"><span class="odds-code">${code}${isFav ? ' · favori' : ''}</span><b>${pct}</b><span class="odds-team">${esc(name)}</span></div>`;
+  }).join('')}</div>`;
+}
+
+// Une seule phrase clé, construite uniquement sur les champs présents.
+function matchKeySentence(m) {
+  if (!m.up) {
+    if (m.res === 'c') return `Résultat (1X2) : l'issue favorite ${esc(m.favLabel || '')} est confirmée par le score final ${esc(m.score || '')}.`;
+    if (m.res === 'i') return `Résultat (1X2) : l'issue favorite ${esc(m.favLabel || '')} est infirmée par le score final ${esc(m.score || '')}.`;
+    return m.score ? `Score final : ${esc(m.score)}.` : 'Résultat de ce match non disponible.';
+  }
+  if (m.favLabel && m.favProb != null) return `Le marché donne l'issue ${esc(m.favLabel)} favorite à ${fmt1(m.favProb)}\u00a0% au dernier relevé.`;
+  return 'Favori Résultat (1X2) non disponible pour ce match.';
+}
+
+function matchCompareBar(parts) {
+  const total = parts.reduce((s, p) => s + (Number.isFinite(p.part) && p.part > 0 ? p.part : 0), 0);
+  if (!total) return '';
+  return `<div class="compare-track" aria-hidden="true">${parts.map((p) => {
+    const w = Number.isFinite(p.part) && p.part > 0 ? (p.part / total) * 100 : 0;
+    return w > 0 ? `<span class="compare-fill ${p.cls || ''}" style="width:${w.toFixed(1)}%"></span>` : '';
+  }).join('')}</div>`;
+}
+
+// Niveau 2 : 4–5 statistiques comparées, chacune avec sa période ou son échantillon.
+function matchStatsHtml(m, cfg, mov) {
+  const blocks = [];
+  const covered = m.marketsCount;
+  if (covered != null) {
+    const totalMk = 8;
+    const w = Math.max(0, Math.min(100, (covered / totalMk) * 100));
+    blocks.push(`<div class="stat-compare">
+      <div class="stat-compare-head"><b>${fmtInt(covered)} / ${totalMk}</b><span class="stat-label">Marchés couverts <button type="button" class="help-btn" data-action="glossary" aria-label="Définition : Couverture"></button></span></div>
+      <div class="compare-track" aria-hidden="true"><span class="compare-fill is-value" style="width:${w.toFixed(1)}%"></span></div>
+      <div class="compare-meta"><span>Au dernier relevé${m.capturedAt ? ` : ${esc(isoDayLabel(m.capturedAt))}` : ''}</span><span>sur ${totalMk} marchés observés</span></div>
+    </div>`);
+  }
+  const c = m.concordance;
+  if (c) {
+    const total = (c.convergences || 0) + (c.neutrals || 0) + (c.contradictions || 0);
+    blocks.push(`<div class="stat-compare">
+      <div class="stat-compare-head"><b>${fmtInt(c.convergences || 0)}</b><span class="stat-label">Convergences · neutres · contradictions</span><b class="stat-muted">${fmtInt(c.neutrals || 0)} · ${fmtInt(c.contradictions || 0)}</b></div>
+      ${matchCompareBar([{ part: c.convergences || 0, cls: 'is-value' }, { part: c.neutrals || 0, cls: 'is-mid' }, { part: c.contradictions || 0, cls: 'is-bad' }])}
+      <div class="compare-meta"><span>${plur(total, 'marché observé', 'marchés observés')}</span>${glossaryLink('Comprendre', 'convergences')}</div>
+    </div>`);
+  }
+  const favMove = mov.items.find((it) => it.market === '1x2' && String(it.side) === String(m.favLabel || ''));
+  if (favMove && Number.isFinite(favMove.openPct) && Number.isFinite(favMove.closePct)) {
+    blocks.push(`<div class="stat-compare">
+      <div class="stat-compare-head"><b>${fmt1(favMove.openPct)}\u00a0%</b><span class="stat-label">Mouvement du favori (1X2) · ouverture → dernier relevé</span><b>${fmt1(favMove.closePct)}\u00a0%</b></div>
+      ${matchCompareBar([{ part: favMove.openPct, cls: 'is-value' }, { part: Math.max(0, 100 - favMove.openPct) }])}
+      <div class="compare-meta"><span>${esc(MOVE_LABELS[favMove.state] || favMove.state || '')}${Number.isFinite(favMove.deltaPp) ? ` (${favMove.deltaPp > 0 ? '+' : ''}${fmt1(favMove.deltaPp)} pts)` : ''}</span><span>${favMove.snapshots != null ? plur(favMove.snapshots, 'relevé', 'relevés') : ''}</span></div>
+    </div>`);
+  } else if (!mov.loading && !mov.error) {
+    blocks.push('<div class="stat"><span class="stat-label">Mouvement du favori (1X2) · ouverture → dernier relevé</span><span class="tag">Non disponible</span><span class="stat-meta">Un seul relevé de cotes pour ce match.</span></div>');
+  }
+  const cfgCard = cfg ? `<div class="card match-config-card">
+    <div class="stat">
+      <span class="stat-label">Configuration de ce match · <a href="${configHref(cfg.code)}">${esc(cfg.code)}</a></span>
+      <span class="stat-value ${tauxClass(cfg.taux, cfg.joues)}">${fmtPct(cfg.taux)}</span>
+      <span class="stat-meta">Taux de confirmation (1X2) · ${plur(cfg.joues, 'joué', 'joués')}${icText(cfg.ic95) ? ` · ${icText(cfg.ic95)}` : ''}${cfg.periode?.min && cfg.periode?.max ? ` · du ${isoDayLabel(cfg.periode.min)} au ${isoDayLabel(cfg.periode.max)}` : ''}</span>
+      <span class="stat-meta">${sampleBadgeRow(cfg.joues)} <a href="${configHref(cfg.code)}">Voir la fiche de la configuration</a></span>
+    </div>
+  </div>` : '';
+  return `<section class="section match-stats">
+    <h2>Ce que disent les marchés</h2>
+    <div class="card stat-grid">${blocks.join('')}</div>
+    ${cfgCard}
+    ${cfg ? proofLineHtml(cfg.joues) : ''}
+  </section>`;
+}
+
+function matchOverviewHtml(m) {
+  return `<h2>Résultat</h2>
+    <dl class="facts">
+      <div><dt>Score final</dt><dd>${m.score ? esc(m.score) : m.up ? 'Match à venir' : 'Non disponible'}</dd></div>
+      <div><dt>Mi-temps</dt><dd>${m.ht ? esc(m.ht) : 'Non disponible'}</dd></div>
+      <div><dt>Score vérifié</dt><dd>${m.up ? '—' : m.verified === true ? 'Oui' : m.verified === false ? 'Contesté' : 'Non vérifié'}</dd></div>
+      <div><dt>Profil de buts</dt><dd>${m.coherent ? 'Cohérent' : 'Incohérent'}</dd></div>
+    </dl>
+    ${m.verified === false ? '<p class="note">Score contesté : les sources ne donnent pas le même résultat. Ce match est signalé, pas écarté.</p>' : ''}
+    ${!m.up && m.res ? `<p class="note">${m.res === 'c' ? 'Favori confirmé : le favori Résultat (1X2) correspond au score final.' : 'Favori infirmé : le favori Résultat (1X2) ne correspond pas au score final.'} ${glossaryLink('Comprendre', 'confirme-infirme')}</p>` : ''}
+    ${m.capturedAt ? `<p class="stat-meta">Dernier relevé : ${esc(isoDayLabel(m.capturedAt))}</p>` : ''}`;
+}
+
+function matchSignatureHtml(m, cfg, st) {
+  return `<h2>Signature de ce match</h2>
+    <p>${m.signature ? signatureBlocksHtml(m.signature) : '<span class="tag">Non disponible</span>'}</p>
+    ${signatureLegendHtml()}
+    <div class="inline-links">
+      <a href="${leagueHref(m.league)}"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}</a>
+      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la fiche de la configuration</a>` : ''}
+    </div>`;
+}
+
 export function renderMatchDetail(data, id) {
   const m = data.matches.find((x) => x.id === id);
   if (!m) return state.matchFailed?.[id]
@@ -1372,59 +1510,32 @@ export function renderMatchDetail(data, id) {
     : state.matchMissing?.[id] ? notFoundHtml('Ce match') : '<p class="empty">Chargement du match…</p>';
   const cfg = m.signature ? data.configurations.find((c) => c.code === m.signature) : null;
   const st = leagueStyle(m.league);
+  const mov = matchMovementsFor(id);
+  const tabIds = MATCH_TABS.map(([v]) => v);
+  const tab = tabIds.includes(state.detailTab) ? state.detailTab : 'apercu';
+  const follow = cfg ? followButton({ cfg: cfg.code }) : m.league ? followButton({ lg: m.league }) : '';
   return `${backLink('#/')}
   <p class="eyebrow">${esc(m.league)} · ${esc(dayLabel(m.at))}${hasClock(m) ? ` · ${esc(timeLabel(m.at))}` : ''}</p>
-  <h1 tabindex="-1" class="match-title">${esc(m.home)} – ${esc(m.away)}</h1>
-  <div class="panel verdict-band">
-    <div class="verdict-main">
-      ${m.up
-        ? `<span class="muted">Favori Résultat (1X2)</span><b>${m.favLabel ? `${esc(m.favLabel)}${m.favProb != null ? ` · ${fmt1(m.favProb)}\u00a0%` : ''}` : 'Non disponible'}</b>`
-        : `<span class="muted">Score final</span><b>${esc(m.score || 'Non disponible')}</b>`}
+  <h1 tabindex="-1" class="match-title">${esc(m.home || 'Équipe 1')} – ${esc(m.away || 'Équipe 2')}</h1>
+  <div class="card match-hero">
+    <p class="verdict-badges">${matchStatusBadges(m)}</p>
+    ${!m.up && m.score ? `<p class="match-score-big">${esc(m.score)}${m.ht ? `<small>Mi-temps ${esc(m.ht)}</small>` : ''}</p>` : ''}
+    <p class="match-key">${matchKeySentence(m)}</p>
+    <div class="match-block">
+      <p class="match-block-title">Probabilités implicites (1X2) · dernier relevé <button type="button" class="help-btn" data-action="glossary" aria-label="Définition : Probabilité implicite"></button></p>
+      ${matchOddsHtml(id, m, mov)}
     </div>
-    <div class="verdict-side">
-      <p class="verdict-badges">${m.up ? '<span class="badge">À venir</span>' : m.res === 'c' ? '<span class="badge good">Favori confirmé</span>' : m.res === 'i' ? '<span class="badge bad">Favori infirmé</span>' : '<span class="badge muted">Non évaluable</span>'}
-      ${m.complet ? '<span class="badge">Signature complète</span>' : '<span class="badge muted">Signature partielle</span>'}
-      ${m.verified === true ? '<span class="badge good">Score vérifié</span>' : m.verified === false ? '<span class="badge warn">Score contesté</span>' : ''}</p>
-      ${cfg
-        ? `<p class="verdict-proof">Configuration de ce match : <a href="${configHref(cfg.code)}"><b class="mono">${esc(cfg.code)}</b></a> · taux de confirmation (1X2) ${fmtPct(cfg.taux)} · ${plur(cfg.joues, 'joué', 'joués')} ${sampleBadgeRow(cfg.joues)}</p>
-           ${proofLineHtml(cfg.joues)}
-           ${followButton({ cfg: cfg.code })}`
-        : m.league
-          ? `${followButton({ lg: m.league })}`
-          : ''}
+    <div class="match-form">
+      <span class="stat-label">Forme des équipes</span>
+      <span class="tag">Non disponible</span>
+      <span class="stat-meta">L'Observatoire ne collecte pas la forme des équipes.</span>
     </div>
+    ${follow ? `<div class="match-actions">${follow}</div>` : ''}
   </div>
+  ${matchStatsHtml(m, cfg, mov)}
+  ${detailSelectorHtml(MATCH_TABS, tab, 'Détail du match')}
   <section class="panel">
-    <h2>Résultat</h2>
-    <dl class="facts">
-      <div><dt>Mi-temps</dt><dd>${m.ht ? esc(m.ht) : 'Non disponible'}</dd></div>
-      <div><dt>Marchés couverts</dt><dd>${m.marketsCount != null ? `${m.marketsCount} / 8` : 'Non disponible'}</dd></div>
-    </dl>
-    ${!m.up && m.res ? `<p class="note">${m.res === 'c' ? 'Favori confirmé : le favori Résultat (1X2) correspond au score final.' : 'Favori infirmé : le favori Résultat (1X2) ne correspond pas au score final.'} ${glossaryLink('Comprendre', 'confirme-infirme')}</p>` : ''}
-  </section>
-  <section class="panel">
-    <h2>Signature de ce match</h2>
-    <p>${m.signature ? signatureBlocksHtml(m.signature) : 'Non disponible'}</p>
-    ${signatureLegendHtml()}
-    <div class="inline-links">
-      <a href="${leagueHref(m.league)}"><i class="dot" style="background:${st.color}"></i>${esc(m.league)}</a>
-      ${cfg ? `<a href="${configHref(cfg.code)}">Voir la fiche de la configuration</a>` : ''}
-    </div>
-  </section>
-  ${m.concordance ? `<section class="panel">
-    <h2>Lecture des marchés</h2>
-    <dl class="facts">
-      <div><dt>Convergences</dt><dd>${plur(m.concordance.convergences, 'marché', 'marchés')}</dd></div>
-      <div><dt>Neutres</dt><dd>${plur(m.concordance.neutrals, 'marché', 'marchés')}</dd></div>
-      <div><dt>Contradictions</dt><dd>${plur(m.concordance.contradictions, 'marché', 'marchés')}</dd></div>
-      <div><dt>Profil de buts</dt><dd>${m.coherent ? 'Cohérent' : 'Incohérent'}</dd></div>
-    </dl>
-    <p class="note">Convergences : marchés où tous les bookmakers désignent la même issue favorite — un signal d'accord, pas une preuve en soi. Profil de buts : direction favorite des lignes Plus/Moins de 1,5, 2,5 et 3,5 buts ; « cohérent » signifie que ces trois lignes vont dans le même sens.</p>
-  </section>` : ''}
-  <section class="panel">
-    <h2>Mouvements de probabilité</h2>
-    <p class="note">Évolution des probabilités implicites (%) entre l'ouverture et le dernier relevé. Les écarts sont en points de pourcentage.</p>
-    ${matchMovementsHtml(id)}
+    ${tab === 'apercu' ? matchOverviewHtml(m) : tab === 'signature' ? matchSignatureHtml(m, cfg, st) : `<h2>Mouvements de probabilité</h2><p class="note">Évolution des probabilités implicites (%) entre l'ouverture et le dernier relevé. Les écarts sont en points de pourcentage.</p>${matchMovementsHtml(id)}`}
   </section>
   <p class="foot">${FOOT}</p>`;
 }
@@ -1723,9 +1834,38 @@ function leagueOddsRows(rows) {
 function leagueCalibrationDetails(rows) {
   return rows.map((r) => `<details class="small-sample">
     <summary>${esc(r.ligue)} · ${plur(r.n, 'match', 'matchs')} · écart moyen ${ppText(r.ecart_moyen_pct)}</summary>
-    <p class="muted">Favori confirmé ${fmtPct1(r.taux)} · Brier ${fmtBrier(r.brier)}</p>
+    <p class="muted">Favori confirmé ${fmtPct1(r.taux)} · Brier ${fmtBrier(r.brier)} · <a href="${leagueHref(r.ligue)}">Voir la fiche de la ligue</a></p>
     ${calibrationBucketsHtml(r)}
   </details>`).join('');
+}
+
+// Section « Cotes et calibration » de la fiche marché : reprend les chiffres
+// de l’écran Cotes pour ce marché (aucun nouveau calcul). Les cotes sont
+// chargées à la demande à l’ouverture de la fiche, comme sur #/cotes.
+function marketOddsSectionHtml(key) {
+  const head = '<section class="section"><h2>Cotes et calibration</h2>';
+  if (state.oddsError) {
+    return `${head}<p class="empty">Les cotes n’ont pas pu être chargées.</p><button type="button" class="btn" data-action="odds-retry">Réessayer</button></section>`;
+  }
+  const o = state.odds;
+  if (!o) return `${head}<p class="empty" role="status" aria-live="polite">Chargement des cotes…</p></section>`;
+  const m = o.cotes?.par_marche?.[key];
+  const c = o.calibration?.par_marche?.[key];
+  if (!m && !c) return `${head}<p class="empty">Aucune cote observée pour ce marché pour le moment.</p></section>`;
+  const rows = [];
+  if (m) {
+    rows.push(`<div class="grow-row"><span class="grow"><b>Mouvement moyen</b><span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · ouverture connue ${fmtPct1(m.ouverture_pct)}</span></span><span class="mrow-metric"><b>${ppText(m.mouvement_abs_moyen_pp)}</b><span class="muted">ouverture → dernier relevé</span></span></div>`);
+    rows.push(`<div class="grow-row"><span class="grow"><b>Marge moyenne</b><span class="muted">Bookmakers ${isNumSafe(m.bookmakers_moyens) ? fmt1(m.bookmakers_moyens) : '—'} · dispersion ${ppText(m.dispersion_moyenne_pp)}</span></span><span class="mrow-metric"><b>${fmtPct1(m.marge_moyenne_pct)}</b><span class="muted">ce que garde le bookmaker</span></span></div>`);
+    rows.push(`<div class="grow-row"><span class="grow"><b>Favori en hausse</b><span class="muted">Part des matchs où le favori a monté entre l’ouverture et le dernier relevé</span></span><span class="mrow-metric"><b>${m.hausse_pct != null ? fmtPct1(m.hausse_pct) : '—'}</b><span class="muted">en baisse ${m.baisse_pct != null ? fmtPct1(m.baisse_pct) : '—'}</span></span></div>`);
+  }
+  if (c) {
+    rows.push(`<div class="grow-row"><span class="grow"><b>Calibration</b><span class="muted">${plur(c.n, 'match évaluable', 'matchs évaluables')} · favori confirmé ${fmtPct1(c.taux)} · Brier ${fmtBrier(c.brier)} · écart moyen ${ppText(c.ecart_moyen_pct)}</span>${calibrationBucketsHtml(c)}</span></div>`);
+  }
+  return `${head}
+    <p class="note">Même lecture que l’écran Cotes : mouvement moyen entre l’ouverture et le dernier relevé, marge gardée par le bookmaker, dispersion entre bookmakers, puis calibration (probabilité annoncée comparée à ce qui est arrivé). La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
+    <div class="card-list">${rows.join('')}</div>
+    <p class="note"><a href="#/cotes">Voir tous les marchés sur l’écran Cotes</a></p>
+  </section>`;
 }
 
 export function renderOdds(data) {
@@ -1749,14 +1889,14 @@ export function renderOdds(data) {
   const marketKeys = ODDS_MARKET_ORDER.filter((k) => byMarket[k]);
   const marketRows = marketKeys.map((key) => {
     const m = byMarket[key];
-    return `<div class="grow-row">
+    return `<a class="grow-row" href="${marketHref(key)}">
       <span class="grow"><b>${esc(marketLabel(key))}</b>
         <span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · ouverture connue ${fmtPct1(m.ouverture_pct)} · mouvement moyen ${ppText(m.mouvement_abs_moyen_pp)}</span>
         <span class="muted">Marge moyenne ${fmtPct1(m.marge_moyenne_pct)} · bookmakers ${isNumSafe(m.bookmakers_moyens) ? fmt1(m.bookmakers_moyens) : '—'} · dispersion ${ppText(m.dispersion_moyenne_pp)}</span>
         <span class="muted">${m.hausse_pct != null ? `Favori en hausse ${fmtPct1(m.hausse_pct)} · en baisse ${fmtPct1(m.baisse_pct)}` : 'Mouvement non mesurable : ouverture absente'}</span>
       </span>
       <span class="mrow-metric"><b>${ppText(m.mouvement_abs_moyen_pp)}</b><small class="muted">mouvement</small></span>
-    </div>`;
+    </a>`;
   }).join('');
   const leagueMarket = ODDS_MARKET_ORDER.includes(state.oddsLeagueMarket) ? state.oddsLeagueMarket : '1x2';
   const leagueRowsByMarket = (cotes.par_ligue_marche || []).filter((r) => r.marche === leagueMarket);
@@ -1769,11 +1909,13 @@ export function renderOdds(data) {
     : '<p class="empty">Aucune ligue n’atteint 20 matchs observés pour le moment.</p>';
   const calibMarketRows = ODDS_MARKET_ORDER.filter((k) => calib.par_marche?.[k]).map((key) => {
     const c = calib.par_marche[key];
-    return `<div class="gloss-row">
-      <b>${esc(marketLabel(key))}</b>
-      <p class="muted">${plur(c.n, 'match évaluable', 'matchs évaluables')} · favori confirmé ${fmtPct1(c.taux)} · Brier ${fmtBrier(c.brier)} · écart moyen ${ppText(c.ecart_moyen_pct)}</p>
-      ${calibrationBucketsHtml(c)}
-    </div>`;
+    return `<a class="grow-row" href="${marketHref(key)}">
+      <span class="grow"><b>${esc(marketLabel(key))}</b>
+        <span class="muted">${plur(c.n, 'match évaluable', 'matchs évaluables')} · favori confirmé ${fmtPct1(c.taux)} · Brier ${fmtBrier(c.brier)} · écart moyen ${ppText(c.ecart_moyen_pct)}</span>
+        ${calibrationBucketsHtml(c)}
+      </span>
+      <span class="mrow-metric"><span class="muted">Voir le marché →</span></span>
+    </a>`;
   }).join('');
   const calibLeaguesByMarket = (calib.par_ligue_marche || []).filter((r) => r.marche === leagueMarket);
   const calibLeagues = calibLeaguesByMarket.length || leagueMarket !== '1x2' ? calibLeaguesByMarket : (calib.par_ligue || []);
@@ -1821,6 +1963,47 @@ export function renderOdds(data) {
 
 /* ---------- Détecteur de schémas (direct) ---------- */
 
+// Pages dédiées : une URL par schéma détecté et par motif de l’Accueil.
+// Les identifiants sont encodés dans le chemin (le décodage est fait par
+// parseRoute), jamais dans un état local.
+export const detectorHref = (id) => `#/detecteur/${enc(id)}`;
+export const motifId = (m) => `${m?.code || ''}||${m?.bande || ''}||${m?.mouvement || ''}`;
+export const motifHref = (m) => `#/motif/${enc(motifId(m))}`;
+const detectorIdFromMotif = (m) => (m.bande ? `cfg-band||${m.code}||${m.bande}`
+  : m.mouvement ? `cfg-mouv||${m.code}||${m.mouvement}` : `cfg||${m.code}`);
+
+const DETECTOR_FAMILY = Object.freeze({
+  cfg: 'Configuration',
+  'cfg-band': 'Configuration × bande du favori',
+  'cfg-mouv': 'Configuration × mouvement du favori',
+  'ligue-marche': 'Ligue × marché',
+});
+const BAND_TEXT = Object.freeze({ F1: 'moins de 45 %', F2: 'de 45 % à 60 %', F3: 'plus de 60 %' });
+const ppSigned = (v) => (isNumSafe(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)} pt${Math.abs(+v) >= 2 ? 's' : ''}` : '—');
+
+function detectorStatusBadge(s) {
+  return s === 'valide' ? '<span class="badge good">Validé</span>'
+    : s === 'validation' ? '<span class="badge warn">En validation</span>'
+    : s === 'declin' ? '<span class="badge bad">En déclin</span>'
+    : '<span class="badge muted">Émergent</span>';
+}
+
+export function detectorTitle(c) {
+  if (!c) return 'Schéma';
+  return c.famille === 'ligue-marche'
+    ? `${c.ligue} · ${marketLabel(c.marche)}`
+    : `${signatureLabel(c.code)}${c.bande ? ` · bande ${c.bande}` : ''}${c.mouvement ? ` · ${MOVE_LABELS[c.mouvement] || c.mouvement}` : ''}`;
+}
+
+export function motifTitle(m) {
+  if (!m) return 'Motif';
+  return `${signatureLabel(m.code)}${m.bande ? ` · bande ${m.bande}` : ''}${m.mouvement ? ` · ${MOVE_LABELS[m.mouvement] || m.mouvement}` : ''}`;
+}
+
+function detectorFollow(scope) {
+  return followHeadButtons(scope);
+}
+
 export function renderDetector(_data) {
   if (isDelayedAccess()) {
     return `${pageHead('Détecteur', 'La détection en direct est réservée aux abonnés Pro.')}
@@ -1828,29 +2011,172 @@ export function renderDetector(_data) {
   <p class="foot">${FOOT}</p>`;
   }
   const d = state.detector;
-  const rows = Array.isArray(d?.candidats) ? d.candidats.slice(0, 20) : [];
-  const statutBadge = (s) => (s === 'valide'
-    ? '<span class="badge good">Validé</span>'
-    : s === 'validation' ? '<span class="badge warn">En validation</span>'
-    : s === 'declin' ? '<span class="badge bad">En déclin</span>'
-    : '<span class="badge muted">Émergent</span>');
-  const titre = (c) => (c.famille === 'ligue-marche'
-    ? `${esc(c.ligue)} · ${esc(marketLabel(c.marche))}`
-    : `${esc(signatureLabel(c.code))}${c.bande ? ` · bande ${esc(c.bande)}` : ''}${c.mouvement ? ` · ${esc(MOVE_LABELS[c.mouvement] || c.mouvement)}` : ''}`);
-  const lien = (c) => (c.famille === 'ligue-marche' ? marcheLigueHref(c.ligue, c.marche) : c.code ? configHref(c.code) : '#/detecteur');
-  const rowHtml = (c) => `<a class="grow-row" href="${lien(c)}">
-      <span class="grow"><b>${titre(c)}</b><span class="muted">${plur(c.n, 'joué', 'joués')} · taux découverte ${fmtPct(c.tauxDecouverte)} · validation ${fmtPct(c.tauxValidation)} (${c.nValidation}) · écart calibration ${c.ecartCalibrationValidationPct != null ? `${c.ecartCalibrationValidationPct > 0 ? '+' : ''}${fmt1(c.ecartCalibrationValidationPct)} pts` : '—'} · cote moy. ${c.coteMoyenneValidation != null ? fmt1(c.coteMoyenneValidation) : '—'}</span>${serieSparkHtml(c.serie, 'Taux par semaine')}</span>
-      <span class="mrow-metric"><b class="${c.roiValidationBorneBassePct > 0 ? 'good' : ''}">${fmtRoi(c.roiValidationPct)}</b>${statutBadge(c.statut)}${c.qValue != null ? `<span class="badge muted">${fmtQ(c.qValue)}</span>` : ''}</span>
+  const all = Array.isArray(d?.candidats) ? d.candidats : [];
+  const rows = all.slice(0, 20);
+  const rest = all.slice(20);
+  const rowHtml = (c) => `<a class="grow-row" href="${detectorHref(c.id)}">
+      <span class="grow"><b>${esc(detectorTitle(c))}</b><span class="muted">${plur(c.n, 'joué', 'joués')} · taux découverte ${fmtPct(c.tauxDecouverte)} · validation ${fmtPct(c.tauxValidation)} (${c.nValidation}) · écart calibration ${c.ecartCalibrationValidationPct != null ? `${c.ecartCalibrationValidationPct > 0 ? '+' : ''}${fmt1(c.ecartCalibrationValidationPct)} pts` : '—'} · cote moy. ${c.coteMoyenneValidation != null ? fmt1(c.coteMoyenneValidation) : '—'}</span>${serieSparkHtml(c.serie, 'Taux par semaine')}</span>
+      <span class="mrow-metric"><b class="${c.roiValidationBorneBassePct > 0 ? 'good' : ''}">${fmtRoi(c.roiValidationPct)}</b>${detectorStatusBadge(c.statut)}${c.qValue != null ? `<span class="badge muted">${fmtQ(c.qValue)}</span>` : ''}</span>
     </a>`;
-  return `${pageHead('Détecteur', 'Schémas détectés en direct dans les données collectées, scorés sur leur fenêtre de validation (40 % les plus récents, aux cotes relevées à la collecte). « Émergent » est provisoire : seul un statut Validé a passé la validation temporelle, la correction FDR et un ROI prudent positif.')}
-  ${d ? `<p class="note">${rows.length} schéma(s) affiché(s) sur ${d.testsExplored ?? '—'} testé(s)${d.avertissement ? ` · ${esc(d.avertissement)}` : ''}</p>` : ''}
+  return `${pageHead('Détecteur', 'Schémas détectés en direct dans les données collectées, scorés sur leur fenêtre de validation (40 % les plus récents, aux cotes relevées à la collecte). « Émergent » est provisoire : seul un statut Validé a passé la validation temporelle, la correction FDR et un ROI prudent positif. Touchez un schéma pour ouvrir sa page dédiée.')}
+  ${d ? `<p class="note">${all.length} schéma(s) affiché(s) sur ${d.testsExplored ?? '—'} testé(s)${d.avertissement ? ` · ${esc(d.avertissement)}` : ''}</p>` : ''}
   ${!d
     ? (state.detectorError
       ? `<p class="empty">Le détecteur n’a pas pu être chargé.</p><button type="button" class="btn" data-action="detector-retry">Réessayer</button>`
       : '<p class="empty">Chargement des schémas détectés…</p>')
     : rows.length
-      ? `<div class="card-list">${rows.map(rowHtml).join('')}</div>`
+      ? `<div class="card-list">${rows.map(rowHtml).join('')}</div>
+        ${rest.length ? `<details class="small-sample"><summary>${esc(t('Voir les {n} autres schémas', { n: fmtInt(rest.length) }))}</summary><div class="card-list">${rest.map(rowHtml).join('')}</div></details>` : ''}`
       : '<p class="empty">Aucun schéma détecté pour le moment : les échantillons sont encore trop petits (minimum 30 matchs par schéma). La détection tourne en continu avec la collecte.</p>'}
+  <p class="foot">${FOOT}</p>`;
+}
+
+// Page dédiée d’un schéma détecté : tous ses chiffres (découverte, validation,
+// calibration, série hebdomadaire) et les liens vers ses parents logiques
+// (configuration ou croisement Marché × Ligue). Aucun calcul nouveau.
+export function renderDetectorDetail(_data, id) {
+  if (isDelayedAccess()) {
+    return `${pageHead('Détecteur', 'La détection en direct est réservée aux abonnés Pro.')}
+  ${proBlockHtml('Schémas détectés en direct, ROI de validation et nouveautés des matchs suivis.')}
+  <p class="foot">${FOOT}</p>`;
+  }
+  const d = state.detector;
+  if (!d) {
+    return `${backLink('#/detecteur')}
+    ${state.detectorError
+      ? '<div class="empty" role="status"><p>Le détecteur n’a pas pu être chargé.</p><p><button type="button" class="btn btn-primary" data-action="detector-retry">Réessayer</button></p></div>'
+      : '<div class="empty" role="status" aria-live="polite"><p>Chargement des schémas détectés…</p></div>'}
+    <p class="foot">${FOOT}</p>`;
+  }
+  const c = (d.candidats || []).find((x) => String(x.id) === String(id));
+  if (!c) {
+    return `${backLink('#/detecteur')}
+    ${pageHead('Schéma introuvable', 'Ce schéma n’est plus dans la liste du détecteur : la détection suit les données collectées.')}
+    <p><a class="btn" href="#/detecteur">← Voir le détecteur</a></p>
+    <p class="foot">${FOOT}</p>`;
+  }
+  const isLm = c.famille === 'ligue-marche';
+  const market = marketLabel(c.marche);
+  const family = DETECTOR_FAMILY[c.famille] || 'Schéma';
+  const band = BAND_TEXT[c.bande] || c.bande;
+  const moveLabel = MOVE_LABELS[c.mouvement] || c.mouvement || '';
+  const sub = c.famille === 'cfg-band'
+    ? `Cette configuration, limitée aux matchs où le favori ${market} avait une probabilité de ${band}.`
+    : c.famille === 'cfg-mouv'
+      ? `Cette configuration, limitée aux matchs où le favori ${market} était en mouvement ${String(moveLabel).toLowerCase()} entre l’ouverture et le dernier relevé.`
+      : isLm
+        ? `Matchs de la ligue ${c.ligue} pour le marché ${market}.`
+        : 'Matchs qui partagent cette configuration (Résultat 1X2, BTTS, mi-temps, profil de buts).';
+  const keySentence = c.statut === 'valide'
+    ? `Schéma validé : sur les ${plur(c.nValidation, 'match de validation', 'matchs de validation')}, le favori ${market} s’est imposé ${fmtPct(c.tauxValidation)} du temps (découverte ${fmtPct(c.tauxDecouverte)}).`
+    : c.statut === 'declin'
+      ? `Schéma en déclin : le taux de validation (${fmtPct(c.tauxValidation)}) est nettement plus bas que celui de la découverte (${fmtPct(c.tauxDecouverte)}).`
+      : c.statut === 'validation'
+        ? `Schéma en validation : le taux passe de ${fmtPct(c.tauxDecouverte)} (découverte) à ${fmtPct(c.tauxValidation)} (validation, ${plur(c.nValidation, 'match', 'matchs')}).`
+        : `Schéma émergent : la validation repose encore sur ${plur(c.nValidation, 'match', 'matchs')} seulement. Statut provisoire.`;
+  const roiBorne = isNumSafe(c.roiValidationBorneBassePct) ? fmtRoi(c.roiValidationBorneBassePct) : '—';
+  const kpis = `<div class="kpi-strip">
+    <section><span class="kpi-label">Taux de validation</span><span class="kpi-value">${fmtPct(c.tauxValidation)}</span><span class="muted">${plur(c.nValidation, 'match récent', 'matchs récents')}</span></section>
+    <section><span class="kpi-label">Taux de découverte</span><span class="kpi-value">${fmtPct(c.tauxDecouverte)}</span><span class="muted">${plur(c.nDecouverte, 'match ancien', 'matchs anciens')}</span></section>
+    <section><span class="kpi-label">ROI de validation</span><span class="kpi-value">${fmtRoi(c.roiValidationPct)}</span><span class="muted">borne basse IC95 ${roiBorne}</span></section>
+    <section><span class="kpi-label">Matchs joués</span><span class="kpi-value">${fmtInt(c.n)}</span><span class="muted">${isNumSafe(c.hits) ? fmtInt(c.hits) : '—'} confirmations du favori ${esc(market)}</span></section>
+  </div>`;
+  const decVal = `<section class="section">
+    <h2>Découverte et validation</h2>
+    <p class="note">Les matchs sont triés par date : les 60 % les plus anciens servent à découvrir le schéma, les 40 % les plus récents à le vérifier. ${glossaryLink('Comprendre la validation', 'validation-temporelle')}</p>
+    <div class="card-list">
+      <div class="grow-row"><span class="grow"><b>Découverte</b><span class="muted">60 % les plus anciens · ${plur(c.nDecouverte, 'match', 'matchs')}</span></span><span class="mrow-metric"><b>${fmtPct(c.tauxDecouverte)}</b><span class="muted">ROI ${fmtRoi(c.roiDecouvertePct)}</span></span></div>
+      <div class="grow-row"><span class="grow"><b>Validation</b><span class="muted">40 % les plus récents · ${plur(c.nValidation, 'match', 'matchs')}</span></span><span class="mrow-metric"><b>${fmtPct(c.tauxValidation)}</b><span class="muted">ROI ${fmtRoi(c.roiValidationPct)} · borne basse ${roiBorne}</span></span></div>
+      <div class="grow-row"><span class="grow"><b>Calibration (validation)</b><span class="muted">Probabilité annoncée ${fmtPct(c.probaAnnonceeValidationPct)} · observé ${fmtPct(c.tauxValidation)}</span></span><span class="mrow-metric"><b>${ppSigned(c.ecartCalibrationValidationPct)}</b><span class="muted">cote moy. ${isNumSafe(c.coteMoyenneValidation) ? fmt1(c.coteMoyenneValidation) : '—'}</span></span></div>
+    </div>
+  </section>`;
+  const weeks = (c.serie || []).filter((b) => b && isNumSafe(b.taux));
+  const weekRows = weeks.map((b) => `<div class="grow-row"><span class="grow"><b>Semaine du ${esc(isoDayLabel(b.debut))}</b><span class="muted">${plur(b.n, 'match', 'matchs')}${isNumSafe(b.hits) ? ` · ${fmtInt(b.hits)} confirmation${b.hits > 1 ? 's' : ''}` : ''}</span></span><span class="mrow-metric"><b>${fmtPct(b.taux)}</b></span></div>`).join('');
+  const links = [];
+  if (isLm) {
+    links.push([marcheLigueHref(c.marche, c.ligue), `${c.ligue} · ${market}`, 'Croisement Marché × Ligue']);
+    links.push([marketHref(c.marche), market, 'Fiche du marché']);
+    links.push([leagueHref(c.ligue), c.ligue, 'Fiche de la ligue']);
+  } else {
+    if (c.code) links.push([configHref(c.code), signatureLabel(c.code), 'Fiche de la configuration']);
+    links.push([marketHref(c.marche), market, 'Fiche du marché']);
+  }
+  links.push(['#/detecteur', 'Tous les schémas', 'Détecteur']);
+  const linksHtml = `<div class="card-list">${links.map(([href, label, detail]) => `<a class="grow-row" href="${href}"><span class="grow"><b>${esc(label)}</b><span class="muted">${esc(detail)}</span></span><span class="mrow-metric"><span class="muted">Ouvrir →</span></span></a>`).join('')}</div>`;
+  return `${backLink('#/detecteur')}
+  <div class="detail-head">
+    <div>
+      <p class="eyebrow">Détecteur · ${esc(family)}</p>
+      <h1 tabindex="-1"${isLm ? '' : ' class="cfg-title"'}>${isLm ? `${esc(c.ligue)} · ${esc(market)}` : signatureBlocksHtml(c.code)}</h1>
+      <p class="page-sub">${esc(sub)}</p>
+      <p>${detectorStatusBadge(c.statut)} ${sampleBadge(c.n)}${c.qValue != null ? ` <span class="badge muted">${fmtQ(c.qValue)}</span>` : ''}</p>
+      ${isLm ? '' : signatureLegendHtml()}
+    </div>
+    ${detectorFollow(isLm ? { mk: c.marche, lg: c.ligue } : { cfg: c.code })}
+  </div>
+  <p class="match-key">${esc(keySentence)}</p>
+  ${kpis}
+  ${serieSparkHtml(c.serie, 'Taux par semaine')}
+  ${periodNote(_data)}
+  ${decVal}
+  ${weeks.length ? `<details class="comptages"><summary>Détail par semaine (${weeks.length})</summary><div class="card-list">${weekRows}</div></details>` : ''}
+  <section class="section"><h2>Voir aussi</h2>${linksHtml}</section>
+  <p class="note">${esc(d.avertissement || 'Détection en direct : ROI calculé sur la fenêtre de validation (40 % les plus récents), pas aux cotes de clôture. Statut « émergent » = provisoire.')} ${glossaryLink('Comprendre les schémas', 'schema-detecte')}</p>
+  <p class="foot">${FOOT}</p>`;
+}
+
+// Page dédiée d’un motif de l’Accueil : significativité (q, FDR), taux de
+// référence, validation temporelle et accès à la configuration et au
+// schéma correspondant du Détecteur. Données déjà chargées (patterns).
+export function renderMotifDetail(data, id) {
+  const p = data?.patterns || {};
+  const motif = (p.motifs || []).find((m) => motifId(m) === String(id));
+  if (!motif) {
+    return `${backLink('#/')}
+    ${pageHead('Motif introuvable', 'Ce motif n’est plus dans les données chargées ou n’a jamais été observé.')}
+    <p><a class="btn" href="#/">← Retour à l’accueil</a></p>
+    <p class="foot">${FOOT}</p>`;
+  }
+  const band = BAND_TEXT[motif.bande] || motif.bande;
+  const moveLabel = MOVE_LABELS[motif.mouvement] || motif.mouvement || '';
+  const sub = motif.bande
+    ? `Configuration limitée aux matchs où le favori Résultat (1X2) avait une probabilité de ${band}.`
+    : motif.mouvement
+      ? `Configuration limitée aux matchs où le favori Résultat (1X2) était en mouvement ${String(moveLabel).toLowerCase()} entre l’ouverture et le dernier relevé.`
+      : 'Matchs qui partagent cette configuration (Résultat 1X2, BTTS, mi-temps, profil de buts).';
+  const ref = p.referenceTauxPct;
+  const keySentence = motif.significant
+    ? `Ce motif s’écarte du reste des matchs au-delà du hasard après correction FDR (${fmtQ(motif.qValue)}).`
+    : `Ce motif n’est pas retenu : l’écart au reste des matchs peut être un simple hasard (${fmtQ(motif.qValue)}).`;
+  const kpis = `<div class="kpi-strip">
+    <section><span class="kpi-label">Taux de confirmation</span><span class="kpi-value">${fmtPct(motif.taux)}</span><span class="muted">${plur(motif.n, 'match joué', 'matchs joués')} · ${isNumSafe(motif.hits) ? fmtInt(motif.hits) : '—'} confirmation${motif.hits > 1 ? 's' : ''}</span></section>
+    <section><span class="kpi-label">Taux de référence (tous matchs)</span><span class="kpi-value">${isNumSafe(ref) ? fmtPct(ref) : '—'}</span><span class="muted">1X2, tous matchs confondus</span></section>
+    <section><span class="kpi-label">Validation</span><span class="kpi-value">${fmtPct(motif.tauxValidation)}</span><span class="muted">${plur(motif.nValidation, 'match récent', 'matchs récents')} · découverte ${fmtPct(motif.tauxDecouverte)} (${plur(motif.nDecouverte, 'match', 'matchs')})</span></section>
+    <section><span class="kpi-label">q (FDR)</span><span class="kpi-value">${fmtQ(motif.qValue)}</span><span class="muted">${motif.significant ? 'Écart au-delà du hasard' : 'Écart non établi au-delà du hasard'}</span></section>
+  </div>`;
+  const links = [
+    [configHref(motif.code), signatureLabel(motif.code), 'Fiche de la configuration'],
+    [detectorHref(detectorIdFromMotif(motif)), 'Schéma en direct', 'Détecteur de schémas'],
+    ['#/', 'Accueil', 'Résultats vérifiés'],
+  ];
+  const linksHtml = `<div class="card-list">${links.map(([href, label, detail]) => `<a class="grow-row" href="${href}"><span class="grow"><b>${esc(label)}</b><span class="muted">${esc(detail)}</span></span><span class="mrow-metric"><span class="muted">Ouvrir →</span></span></a>`).join('')}</div>`;
+  return `${backLink('#/')}
+  <div class="detail-head">
+    <div>
+      <p class="eyebrow">Motif · Configuration${motif.bande ? ' × bande du favori' : motif.mouvement ? ' × mouvement du favori' : ''}</p>
+      <h1 tabindex="-1" class="cfg-title">${signatureBlocksHtml(motif.code)}</h1>
+      <p class="page-sub">${esc(sub)}</p>
+      <p>${motif.significant ? '<span class="badge good">Motif significatif</span>' : '<span class="badge muted">Motif non retenu</span>'} ${sampleBadge(motif.n)} <span class="badge muted">${fmtQ(motif.qValue)}</span></p>
+      ${signatureLegendHtml()}
+    </div>
+    ${followHeadButtons({ cfg: motif.code })}
+  </div>
+  <p class="match-key">${esc(keySentence)}</p>
+  ${kpis}
+  <p class="note">Un motif = une configuration dont le taux de confirmation s’écarte du reste des matchs au-delà du hasard, après correction des comparaisons multiples (FDR). Minimum 100 matchs évaluables. ${glossaryLink('Comprendre les motifs', 'motif')}</p>
+  ${periodNote(data)}
+  <section class="section"><h2>Voir aussi</h2>${linksHtml}</section>
+  <p class="note">Un motif décrit des résultats passés. Ce n’est pas une promesse de gain futur.</p>
   <p class="foot">${FOOT}</p>`;
 }
 
@@ -1873,12 +2199,17 @@ export function glossaryHtml() {
     ['Relevé (snapshot)', 'État des cotes d’un match à un passage de collecte. L’historique des relevés permet de suivre l’évolution des probabilités entre l’ouverture et la clôture (onglet Mouvements).'],
     ['Convergences', 'Sur un match, nombre de marchés où tous les bookmakers désignent le même favori (lecture des marchés, fiche match).'],
     ['Cote d’ouverture', 'Première cote relevée pour un match. La « clôture » affichée est le dernier relevé collecté, pas une clôture réelle.'],
+    ['Probabilité implicite', 'Probabilité d’une issue déduite des cotes du marché (100 divisé par la cote), marge du bookmaker incluse. Sur la fiche match, elle est lue au dernier relevé.'],
     ['Mouvement', 'Écart, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé. Un mouvement de 2 points veut dire que cette probabilité a changé de 2 points, dans un sens ou dans l’autre.'],
     ['Marge bookmaker', 'Ce que le bookmaker garde : somme des probabilités implicites de toutes les issues, moins 100. Une marge de 5 % veut dire que la somme des cotes vaut 105 %.'],
     ['Dispersion', 'Écart, en points de %, entre la probabilité la plus haute et la plus basse donnée par les bookmakers sur une même issue. Plus elle est haute, plus les bookmakers ne sont pas d’accord.'],
     ['Calibration', 'Compare la probabilité annoncée par le marché à la fréquence réelle : quand le marché dit 70 %, le favori s’impose-t-il 70 % du temps ? L’écart moyen résume cette différence en points.'],
     ['Zone', 'Regroupement géographique des ligues par préfixe avant « : » (ex. « FRANCE » pour « FRANCE: Ligue 1 »). Une ligue sans préfixe est sa propre zone.'],
     ['Motif', 'Configuration dont le taux de confirmation s’écarte du reste des matchs au-delà du hasard, après correction des comparaisons multiples (FDR). Minimum 100 matchs évaluables.'],
+    ['Schéma détecté', 'Piste détectée en direct dans les données : une configuration, une configuration limitée à une bande ou à un mouvement du favori, ou un marché d’une ligue. Chaque schéma a sa page dédiée avec ses chiffres de découverte et de validation.'],
+    ['Validation temporelle', 'Découpage des matchs d’un schéma en deux : découverte sur les 60 % les plus anciens, validation sur les 40 % les plus récents. Un schéma n’est retenu que si le taux de validation confirme celui de la découverte.'],
+    ['Bande du favori (F1–F3)', 'Force du favori Résultat (1X2) selon sa probabilité : F1 moins de 45 %, F2 de 45 % à 60 %, F3 plus de 60 %.'],
+    ['Statut d’un schéma', 'Émergent : échantillon de validation encore trop petit (statut provisoire). En validation : assez de matchs de validation, conditions pas toutes réunies. Validé : validation temporelle, correction FDR et ROI prudent positif. En déclin : taux de validation en baisse de plus de 20 points face à la découverte.'],
     ['Petit échantillon', 'Moins de 20 matchs joués évaluables : le taux peut varier fortement d’un match à l’autre. À interpréter avec prudence.'],
     ['Tendance à confirmer', 'De 20 à 99 matchs joués évaluables : au-dessus du petit échantillon, sous le seuil exploitable — un signal à confirmer, pas une recommandation.'],
     ['Échantillon exploitable', 'Au moins 100 matchs joués évaluables : les classements peuvent être lus comme des tendances établies, toujours sans garantie de gain.'],

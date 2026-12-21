@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Truevalue — Système de design (aperçu local)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800&family=Barlow:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/style.css?v=12">
+<style>
+  body { padding: 0; }
+  .dp-wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  .dp-sec { margin-top: 40px; }
+  .dp-sec > h2 { margin: 0 0 12px; }
+  .dp-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .dp-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .dp-swatch { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--card); }
+  .dp-swatch i { display: block; height: 44px; }
+  .dp-swatch span { display: block; padding: 6px 8px; font: 500 .78rem var(--sans); color: var(--muted); }
+  .dp-space { display: grid; gap: 8px; }
+  .dp-space div { display: flex; align-items: center; gap: 12px; font: 500 .82rem var(--sans); color: var(--muted); }
+  .dp-space b { display: block; height: 12px; background: var(--accent-soft); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="dp-wrap">
+  <span class="kick">Aperçu local · non publié</span>
+  <h1>Système de design</h1>
+  <p class="page-sub">Jetons et composants de base de Truevalue. Sobre, beaucoup d'air, un seul accent bleu, chiffres alignés. Aucune donnée réelle ici : les exemples sont fictifs.</p>
+
+  <section class="dp-sec">
+    <h2>Couleurs</h2>
+    <div class="dp-swatches">
+      <div class="dp-swatch"><i style="background:var(--bg)"></i><span>Fond · bg</span></div>
+      <div class="dp-swatch"><i style="background:var(--card)"></i><span>Surface · card</span></div>
+      <div class="dp-swatch"><i style="background:var(--ink)"></i><span>Texte · ink</span></div>
+      <div class="dp-swatch"><i style="background:var(--muted)"></i><span>Texte doux · muted</span></div>
+      <div class="dp-swatch"><i style="background:var(--accent)"></i><span>Accent unique · accent</span></div>
+      <div class="dp-swatch"><i style="background:var(--accent-soft)"></i><span>Accent clair · accent-soft</span></div>
+      <div class="dp-swatch"><i style="background:var(--good-text)"></i><span>Positif · good-text</span></div>
+      <div class="dp-swatch"><i style="background:var(--bad-text)"></i><span>Négatif · bad-text</span></div>
+      <div class="dp-swatch"><i style="background:var(--warn-text)"></i><span>Attention · warn-text</span></div>
+      <div class="dp-swatch"><i style="background:var(--line)"></i><span>Bordure · line</span></div>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Typographie</h2>
+    <h1>Ce qui a vraiment tenu</h1>
+    <p class="page-sub">Titre de page, sous-titre lisible, sans italique ni capitales forcées.</p>
+    <h2>Section de niveau 2</h2>
+    <p>Texte courant : 16 px, interligne 1,6. Les chiffres utilisent une chasse fixe pour rester alignés : <span class="mono">62,4 %</span>, <span class="mono">1 316</span>, <span class="mono">+3,2 pts</span>.</p>
+    <p class="note">Note : une information à lire avant de conclure.</p>
+    <p class="muted">Texte secondaire : période, échantillon, précision.</p>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Espacements</h2>
+    <div class="dp-space">
+      <div><b style="width:4px"></b>space-1 · 4 px</div>
+      <div><b style="width:8px"></b>space-2 · 8 px</div>
+      <div><b style="width:12px"></b>space-3 · 12 px</div>
+      <div><b style="width:16px"></b>space-4 · 16 px</div>
+      <div><b style="width:24px"></b>space-5 · 24 px</div>
+      <div><b style="width:32px"></b>space-6 · 32 px</div>
+      <div><b style="width:48px"></b>space-7 · 48 px</div>
+      <div><b style="width:64px"></b>space-8 · 64 px</div>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Boutons et pastilles</h2>
+    <div class="dp-row">
+      <button type="button" class="btn btn-primary">Action principale</button>
+      <button type="button" class="btn">Action secondaire</button>
+      <button type="button" class="btn btn-on">✓ Suivi</button>
+      <button type="button" class="btn btn-danger">Supprimer</button>
+    </div>
+    <div class="dp-row" style="margin-top:12px">
+      <span class="badge good">Échantillon exploitable</span>
+      <span class="badge warn">Tendance à confirmer</span>
+      <span class="badge">À venir</span>
+      <span class="badge muted">Non évaluable</span>
+      <span class="tag">Non disponible</span>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Onglets internes</h2>
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab on" role="tab" aria-selected="true">Aperçu</button>
+      <button type="button" class="tab" role="tab" aria-selected="false">Marchés</button>
+      <button type="button" class="tab" role="tab" aria-selected="false">Mouvements</button>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Carte de match</h2>
+    <div class="card-stack">
+      <a class="match-card" href="#">
+        <span class="match-card-head"><span>FRANCE: Ligue 1 · sam. 20 déc. · 21:00</span><span>À venir</span></span>
+        <span class="match-teams">Paris – Marseille</span>
+        <span class="match-card-meta">
+          <span class="badge">Favori Résultat (1X2) : 1</span>
+          <span class="mono">58,0 %</span>
+          <span>· 8 / 8 marchés couverts</span>
+        </span>
+      </a>
+      <a class="match-card" href="#">
+        <span class="match-card-head"><span>ESPAGNE: LaLiga · dim. 14 déc.</span><span>Terminé</span></span>
+        <span class="match-teams">Seville – Valence</span>
+        <span class="match-card-meta">
+          <span class="mono">2 – 0</span>
+          <span class="badge good">Favori confirmé</span>
+          <span>Signature 1 | Oui | 1 | G2</span>
+        </span>
+      </a>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>Statistiques comparées</h2>
+    <div class="card stat-grid">
+      <div class="stat-compare">
+        <div class="stat-compare-head">
+          <b>58,0 %</b><span class="stat-label">Favori Résultat (1X2) <button type="button" class="help-btn" aria-label="Définition : Favori"></button></span><b>42,0 %</b>
+        </div>
+        <div class="compare-track" aria-hidden="true"><span class="compare-fill is-value" style="width:58%"></span><span class="compare-fill" style="width:42%"></span></div>
+      </div>
+      <div class="stat-compare">
+        <div class="stat-compare-head">
+          <b>3</b><span class="stat-label">Marchés en convergence</span><b>1</b>
+        </div>
+        <div class="compare-track" aria-hidden="true"><span class="compare-fill is-value" style="width:75%"></span><span class="compare-fill" style="width:25%"></span></div>
+        <div class="compare-meta"><span>Paris</span><span>Période : 20 nov. – 20 déc.</span></div>
+      </div>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Taux de confirmation · 1X2</span>
+      <span class="stat-value is-good">62,4 %</span>
+      <span class="stat-meta">132 joués · 20 nov. – 20 déc. · IC95 54,1–70,1 %</span>
+    </div>
+  </section>
+
+  <section class="dp-sec">
+    <h2>États</h2>
+    <div class="card-stack">
+      <div class="skeleton" style="height:72px" aria-hidden="true"></div>
+      <div class="state state-empty">
+        <span class="state-title">Aucun match à venir</span>
+        <p class="state-text">La collecte n'a pas encore relevé de match à venir pour ce filtre. Revenez plus tard.</p>
+      </div>
+      <div class="state state-error">
+        <span class="state-title">Chargement impossible</span>
+        <p class="state-text">Le réseau ou le serveur n'a pas répondu. Ce n'est pas un résultat vide.</p>
+        <button type="button" class="btn">Réessayer</button>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>
