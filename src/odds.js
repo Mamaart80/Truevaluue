@@ -185,7 +185,7 @@ function extractCalibrationRecords(obs) {
 }
 
 function calibrationEntry(rows, options) {
-  const metrics = marketMetrics(rows, options);
+  const metrics = marketMetrics(rows, { ...options, serie: false });
   const buckets = (metrics.calibration || []).map((b) => ({
     tranche: b.tranche,
     n: b.n,

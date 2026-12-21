@@ -215,6 +215,11 @@ test('weeklySeriesFromOutcomes : buckets du lundi, tri, dates invalides ignorée
   assert.equal(serie[0].taux, 50);
   assert.equal(serie[1].taux, 100);
   assert.deepEqual(weeklySeriesFromOutcomes([]), []);
+  const skipped = marketMetrics(
+    [{ market: '1x2', league: 'L', date: '2026-11-18', probPct: 60, favoriteLabel: '1', outcome: '1' }],
+    { serie: false }
+  );
+  assert.deepEqual(skipped.serie, [], 'serie:false saute le calcul (chemins qui ne l’affichent pas)');
 });
 
 test('kickoffFromDate / hoursBeforeKickoff : horodatage complet exigé', () => {

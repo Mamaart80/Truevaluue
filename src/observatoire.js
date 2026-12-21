@@ -436,13 +436,19 @@ export function twoProportionPValue(k1, n1, k2, n2) {
 /** Série hebdomadaire (lundi) des taux, dernières 26 semaines présentes. */
 export function weeklySeriesFromOutcomes(rows = []) {
   const byWeek = new Map();
+  const weekOf = new Map();
   for (const r of rows || []) {
     const day = String(r?.date || '').slice(0, 10);
-    const t = Date.parse(`${day}T00:00:00Z`);
-    if (!Number.isFinite(t)) continue;
-    const d = new Date(t);
-    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
-    const debut = d.toISOString().slice(0, 10);
+    let debut = weekOf.get(day);
+    if (debut === undefined) {
+      const t = Date.parse(`${day}T00:00:00Z`);
+      if (!Number.isFinite(t)) { weekOf.set(day, null); continue; }
+      const d = new Date(t);
+      d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+      debut = d.toISOString().slice(0, 10);
+      weekOf.set(day, debut);
+    }
+    if (!debut) continue;
     const cur = byWeek.get(debut) || { debut, n: 0, hits: 0 };
     cur.n += 1;
     if (r.hit) cur.hits += 1;
@@ -559,7 +565,7 @@ export function marketMetrics(records = [], options = {}) {
       return vals.length ? round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     })(),
     intensity: intensitySplit(list, o),
-    serie: weeklySeriesFromOutcomes(list.map((r) => ({ date: r.date, hit: hitOf(r) }))),
+    serie: o.serie === false ? [] : weeklySeriesFromOutcomes(list.map((r) => ({ date: r.date, hit: hitOf(r) }))),
   };
 }
 
@@ -596,7 +602,7 @@ export function performanceByMarketAndLeague(records = [], options = {}) {
   const globalRate = globalMetrics.taux;
   const globalN = globalMetrics.n;
   const globalHits = globalMetrics.hits;
-  const cellOptions = { ...o, priorRate: globalRate !== null ? globalRate / 100 : 0.5 };
+  const cellOptions = { ...o, priorRate: globalRate !== null ? globalRate / 100 : 0.5, serie: false };
   const cells = [...byKey.entries()].map(([key, rows]) => {
     const [market, league] = key.split('||');
     const metrics = marketMetrics(rows, cellOptions);

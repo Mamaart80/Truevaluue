@@ -931,7 +931,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       if (!rows.length) continue;
       const roi = simulatedRoi(rows, labOptions);
       roiParMarche[key] = roi.roiPct;
-      marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate }), roi_indicatif: roi };
+      marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate, ...(key === '1x2' ? {} : { serie: false }) }), roi_indicatif: roi };
     }
     const couvertureMarches = {};
     for (const key of LAB_MARKETS) {
@@ -968,7 +968,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         for (const key of LAB_MARKETS) {
           const rows = records.filter((r) => r.league === lg && r.market === key);
           if (!rows.length) continue;
-          const mm = marketMetrics(rows, { ...labOptions, priorRate });
+          const mm = marketMetrics(rows, { ...labOptions, priorRate, serie: false });
           const roi = simulatedRoi(rows, labOptions);
           parLigueMarche[lg][key] = {
             n: mm.n,
@@ -1473,7 +1473,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         }
       }, delayed);
       const base = records.filter((r) => r.market === '1x2');
-      const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
+      const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN, serie: false }).taux ?? null;
       const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
       const evaluableOf = (items) => items.filter(
         (o) => Number.isFinite(o.results?.homeScore) && Number.isFinite(o.results?.awayScore) && o.results?.resultVerified !== false && favoriteOf(o.markets?.['1x2'] || [])

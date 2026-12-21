@@ -2032,7 +2032,7 @@ export function createApp(sourcesOrCfg = null) {
           if (!rows.length) continue;
           const roi = simulatedRoi(rows, labOptions);
           roiParMarche[key] = roi.roiPct;
-          marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate }), roi_indicatif: roi };
+          marches[key] = { ...marketMetrics(rows, { ...labOptions, priorRate, ...(key === '1x2' ? {} : { serie: false }) }), roi_indicatif: roi };
         }
         // Couverture des six marchés Lab de la configuration : une
         // observation « complète » au sens de la signature peut manquer
@@ -2056,7 +2056,7 @@ export function createApp(sourcesOrCfg = null) {
             for (const key of LAB_MARKETS) {
               const rows = records.filter((r) => r.league === lg && r.market === key);
               if (!rows.length) continue;
-              const mm = marketMetrics(rows, { ...labOptions, priorRate });
+              const mm = marketMetrics(rows, { ...labOptions, priorRate, serie: false });
               const roi = simulatedRoi(rows, labOptions);
               parLigueMarche[lg][key] = {
                 n: mm.n,
@@ -2388,7 +2388,7 @@ export function createApp(sourcesOrCfg = null) {
     // comptait les six marchés, ce qui divisait la variance par ~6 et
     // fabriquait de la significativité. `null` si pas assez de données : rien inventé.
     const base = records.filter((r) => r.market === '1x2');
-    const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN }).taux ?? null;
+    const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN, serie: false }).taux ?? null;
     const byCode = new Map();
     for (const o of obsList) {
       if (!o.signature?.code) continue;
