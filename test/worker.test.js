@@ -247,6 +247,11 @@ test('worker lecture : configurations, performance et patterns exposent les agr�
   const patterns = await call(app, '/api/observatoire/patterns');
   assert.equal(patterns.status, 200);
   assert.equal(typeof patterns.json.testsExplored, 'number');
+
+  const detector = await call(app, '/api/observatoire/detector');
+  assert.equal(detector.status, 200);
+  assert.ok(Array.isArray(detector.json.candidats));
+  assert.equal(typeof detector.json.testsExplored, 'number');
 });
 
 test('worker anciennes routes Écarts : 410 avec en-tête successor-version', async () => {

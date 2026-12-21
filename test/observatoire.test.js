@@ -26,6 +26,7 @@ import {
   weeklySeriesFromOutcomes,
   wilsonInterval,
 } from '../src/observatoire.js';
+import { detectSchemas } from '../src/detecteur.js';
 
 test('normalisation des cotes : méthodes proportionnelle, Shin et puissance', () => {
   const odds = [2, 3.5, 4];
@@ -229,6 +230,41 @@ test('kickoffFromDate / hoursBeforeKickoff : horodatage complet exigé', () => {
   assert.equal(hoursBeforeKickoff('2026-11-20T20:00:00.000Z', '2026-11-20T08:00:00.000Z'), 12);
   assert.equal(hoursBeforeKickoff('2026-11-20T20:00:00.000Z', '2026-11-20'), 20);
   assert.equal(hoursBeforeKickoff(null, '2026-11-20'), null);
+});
+
+test('detectSchemas : candidats par famille, ROI et écart sur la validation', () => {
+  const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book', rawPct: 100 / odds, openingOdds: odds });
+  const detObs = (index, won, code = '1 | Oui | 1 | G2') => ({
+    fixtureId: index,
+    date: '2026-11-20',
+    league: 'Ligue A',
+    home: 'H', away: 'A',
+    results: { homeScore: won ? 2 : 0, awayScore: won ? 0 : 2, homeHt: 1, awayHt: 0 },
+    markets: { '1x2': [side('1', 70, 2.0), side('X', 20, 3.5), side('2', 10, 6)] },
+    snapshots: [
+      { at: '2026-11-19', phase: 'opening', market: '1x2', side: '1', probPct: 65 },
+      { at: '2026-11-20', phase: 'close', market: '1x2', side: '1', probPct: 70 },
+    ],
+    signature: { code, complet: true, coherent: true, flags: {}, version: 'test' },
+  });
+  const rows = [
+    ...Array.from({ length: 40 }, (_, i) => detObs(i, i < 38)),
+    ...Array.from({ length: 100 }, (_, i) => detObs(100 + i, i < 50, '2 | Non | 2 | G1')),
+  ];
+  const out = detectSchemas(rows, {});
+  assert.ok(out.testsExplored >= 3, 'familles cfg, bande, mouvement, ligue testées');
+  const band = out.candidats.find((c) => c.famille === 'cfg-band' && c.bande === 'F3');
+  assert.ok(band, 'candidat bande F3 (favori à 70 %)');
+  assert.equal(band.n, 40);
+  assert.equal(band.tauxValidation, 87.5);
+  assert.equal(band.roiValidationPct, 75, '14 gagnants à cote 2.0, 2 perdants sur la validation');
+  assert.equal(band.probaAnnonceeValidationPct, 70);
+  assert.equal(band.ecartCalibrationValidationPct, 17.5);
+  assert.equal(band.statut, 'emergent', 'validation < 30 matchs : provisoire, jamais validé');
+  const mouv = out.candidats.find((c) => c.famille === 'cfg-mouv');
+  assert.ok(mouv && mouv.mouvement === 'hausse_forte', 'candidat par état de mouvement');
+  const ligue = out.candidats.find((c) => c.famille === 'ligue-marche' && c.marche === '1x2');
+  assert.ok(ligue && ligue.ligue === 'Ligue A' && ligue.n === 140, 'ligue × marché inclut le groupe de contrôle');
 });
 
 test('variation : au moins deux snapshots, jamais une trajectoire intraday', () => {

@@ -119,11 +119,11 @@ try {
   await page.getByRole('heading', { name: 'Motifs statistiquement solides' }).waitFor({ timeout: 15000 });
 
   check('marque Truevalue visible', ci(await page.locator('.brand').innerText(), 'Truevalue'));
-  check('navigation à 3 onglets', (await page.locator('#nav a').count()) === 3);
+  check('navigation à 4 onglets', (await page.locator('#nav a').count()) === 4);
   check('icône Profil en haut à droite', (await page.locator('#profile-btn').count()) === 1 && await page.locator('#profile-btn').getAttribute('href') === '#/espace');
   check('icône Alertes (cloche) en haut à droite', (await page.locator('#alerts-btn').count()) === 1 && await page.locator('#alerts-btn').getAttribute('href') === '#/alertes');
   const navText = await page.locator('#nav').innerText();
-  check('navigation Accueil / Cotes / Explorer', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && !ci(navText, 'Suivis') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
+  check('navigation Accueil / Cotes / Explorer / Détecteur', ci(navText, 'Accueil') && ci(navText, 'Cotes') && ci(navText, 'Explorer') && ci(navText, 'Détecteur') && !ci(navText, 'Profil') && !ci(navText, 'Observatoire'));
 
   const home = await text();
   check('accueil : plus de héros « Meilleure configuration »', !ci(home, 'Meilleure configuration'));
@@ -150,6 +150,9 @@ try {
   check('Cotes : sous-onglet Calibration (sans les mouvements)', ci(await text(), 'Calibration par marché') && !ci(await text(), 'Mouvements et marges par marché') && (await page.locator('[data-action="odds-tab"][data-value="calib"][aria-pressed="true"]').count()) === 1);
   await page.locator('[data-action="odds-tab"][data-value="cotes"]').click(); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, 'truevalue-cotes.png'), fullPage: true });
+
+  await navTo('#/detecteur', 'Détecteur');
+  check('Détecteur : écran dédié, état vide honnête sur petit échantillon', ci(await text(), 'Aucun schéma détecté'));
 
   await navTo('#/explorer', 'Explorer');
   const expText = await text();

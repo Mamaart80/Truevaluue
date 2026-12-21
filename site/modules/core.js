@@ -501,6 +501,15 @@ export async function loadOdds() {
   return payload;
 }
 
+// Détecteur de schémas : chargé à la demande par l'écran Détecteur.
+export async function loadDetector() {
+  const payload = await api.detector();
+  if (!payload || payload.ok === false) throw new Error(payload?.error || 'Détecteur indisponible.');
+  state.detector = payload;
+  state.detectorLoadedAt = Date.now();
+  return payload;
+}
+
 // Fraîcheur des données d'écran : au-delà de ce délai, un chargement
 // non forcé (navigation, retour au premier plan, intervalle) refetch
 // réellement au lieu de resservir le premier instantané de session.

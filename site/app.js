@@ -5,27 +5,28 @@
 import { state, saveFollows, savePrefs, applyTheme, isDelayedAccess } from './modules/state.js';
 import { api, authenticateTelegram, getAdminToken, getToken } from './modules/api.js';
 import {
-  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, loadOdds, marketLabel, followTitle,
+  loadObservatoire, saveFollowDraft, syncFollows, loadMatchesPage, loadFollowPage, loadMarges, loadOdds, loadDetector, marketLabel, followTitle,
   crossMatchesParams, crossPageKey, importServerFollows, DATA_TTL_MS,
 } from './modules/core.js';
 import { toast, openDialog, closeDialog, dialogOpen, initKeyboard } from './modules/ui.js';
 import { currentLang, locale, setLang, translateHtml, translateText, t } from './modules/i18n.js';
 import {
   renderHome, renderConfigurationDetail, renderMarginalDetail, renderCrossDetail, renderMarketDetail, renderLeagueDetail,
-  renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail, renderOdds,
+  renderMatchDetail, renderEspace, renderAlerts, renderExplorer, renderZoneDetail, renderOdds, renderDetector,
   publicDelayBannerHtml, renderAdminPage, TELEGRAM_APP_URL, TELEGRAM_BOT_ALERTS_URL,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
   explorerListHtml, followDialogHtml,
 } from './modules/views.js';
 
-// Trois onglets : Accueil (résultats), Cotes (ce que dit le marché) et
-// Explorer (registre complet). Les suivis et alertes (#/alertes) sont
-// accessibles par la cloche en haut à droite, le Profil (#/espace) par
-// l'icône profil.
+// Quatre onglets : Accueil (résultats), Cotes (ce que dit le marché),
+// Explorer (registre complet) et Détecteur (schémas en direct). Les suivis
+// et alertes (#/alertes) restent accessibles par la cloche en haut à
+// droite, le Profil (#/espace) par l'icône profil.
 const NAV = Object.freeze([
   ['home', 'Accueil', '#/', '<path d="M9 3h6M10 3v6L4 19a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 7h6a1.5 1.5 0 0 1 1.5 1.5V12"/>'],
   ['cotes', 'Cotes', '#/cotes', '<path d="M4 19V5M4 19h16M8 15l4-5 3 3 4-6"/>'],
   ['explorer', 'Explorer', '#/explorer', '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5-2z"/>'],
+  ['detecteur', 'Détecteur', '#/detecteur', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 12 16.5 7.5"/>'],
 ]);
 
 const TITLES = {
@@ -33,6 +34,7 @@ const TITLES = {
   espace: 'Profil — Observatoire',
   alertes: 'Alertes — Observatoire',
   cotes: 'Cotes — Observatoire',
+  detecteur: 'Détecteur — Observatoire',
   explorer: 'Explorer — Observatoire',
   zone: 'Zone — Observatoire',
   configuration: 'Configuration — Observatoire',
@@ -90,7 +92,7 @@ function parseRoute() {
   // suivis, reglages) restent acceptées comme alias des trois ecrans.
   const aliases = {
     '': 'home', configuration: 'configuration', marge: 'marge', marche: 'marche', ligue: 'ligue',
-    cotes: 'cotes', match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
+    cotes: 'cotes', detecteur: 'detecteur', match: 'match', espace: 'espace', alertes: 'alertes', explorer: 'explorer', matchs: 'home', zone: 'zone',
     admin: 'admin',
     configurations: 'explorer', marches: 'explorer', ligues: 'explorer',
     suivis: 'espace', reglages: 'espace',
@@ -482,6 +484,7 @@ function renderPage(preserveScroll = false) {
   else {
     const data = state.data;
     if (name === 'cotes') ensureOdds();
+    if (name === 'detecteur') ensureDetector();
     // Marges hors démarrage : uniquement les écrans qui les lisent.
     if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
     if (name === 'marge') ensureMarges();
@@ -504,6 +507,7 @@ function renderPage(preserveScroll = false) {
       case 'match': html = param ? renderMatchDetail(data, param) : notFoundHtml('Ce match'); break;
       case 'explorer': html = renderExplorer(data); break;
       case 'cotes': html = renderOdds(data); break;
+      case 'detecteur': html = renderDetector(data); break;
       case 'espace': html = renderEspace(data); break;
       case 'alertes': html = renderAlerts(data); break;
       case 'introuvable': html = notFoundHtml('Cette page'); break;
@@ -684,6 +688,20 @@ async function ensureData(force = false) {
 // Cotes et calibration : même chargement à la demande que les marges.
 // Une lecture périmée (TTL écoulé) est relue au retour sur l'écran ; un
 // échec n'est pas retenté en boucle (bouton « Réessayer »).
+async function ensureDetector() {
+  const stale = !state.detector || !state.detectorLoadedAt || Date.now() - state.detectorLoadedAt >= DATA_TTL_MS;
+  if (!stale || state.detectorLoading || state.detectorError) return;
+  state.detectorLoading = true;
+  try {
+    await loadDetector();
+  } catch {
+    state.detectorError = true;
+  } finally {
+    state.detectorLoading = false;
+  }
+  if (state.route.name === 'detecteur') renderPage(true);
+}
+
 async function ensureOdds() {
   const stale = !state.odds || !state.oddsLoadedAt || Date.now() - state.oddsLoadedAt >= DATA_TTL_MS;
   if (!stale || state.oddsLoading || state.oddsError) return;
@@ -955,6 +973,12 @@ document.addEventListener('click', async (e) => {
   }
   if (action === 'lang') { setLang(value); return renderPage(true); }
   if (action === 'odds-league-market') { state.oddsLeagueMarket = value; return renderPage(true); }
+  if (action === 'detector-retry') {
+    state.detectorError = false;
+    state.detectorLoadedAt = null;
+    ensureDetector();
+    return;
+  }
   if (action === 'odds-retry') {
     state.oddsError = false;
     state.oddsLoadedAt = null;

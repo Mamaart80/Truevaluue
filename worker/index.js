@@ -32,6 +32,7 @@ import {
   wilsonInterval,
 } from '../src/observatoire.js';
 import { createOddsAggregator } from '../src/odds.js';
+import { detectSchemas } from '../src/detecteur.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -1591,6 +1592,22 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
+  async function handleDetector(delayed = false) {
+    const now = Date.now();
+    const scope = delayed ? 'delayed' : 'full';
+    return cachedLab(`detector:${scope}`, async () => {
+      const observations = [];
+      await forEachDayLight((items) => { observations.push(...items); }, delayed);
+      return {
+        ok: true,
+        version: configurationVersion(labOptions),
+        avertissement: 'Détection en direct : ROI calculé sur la fenêtre de validation (40 % les plus récents) aux cotes relevées à la collecte, pas aux cotes de clôture. Statut « émergent » = provisoire.',
+        ...detectSchemas(observations, {}),
+        ...(delayed ? { retard: delayedMeta(now) } : {}),
+      };
+    });
+  }
+
   function handleConvergences(delayed = false) {
     const now = Date.now();
     return cachedLab(`convergences:${delayed ? 'delayed' : 'full'}`, () => {
@@ -2036,6 +2053,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         || routePath === '/api/lab/v2/performance'
         || routePath === '/api/lab/v2/patterns'
         || routePath === '/api/lab/v2/odds'
+        || routePath === '/api/lab/v2/detector'
       );
       if (!skipFullLoad) {
         try {
@@ -2056,6 +2074,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth, delayed));
     if (method === 'GET' && routePath === '/api/lab/v2/patterns') return edgeCachedJson(ctx, routePath, q, () => handlePatterns(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/odds') return edgeCachedJson(ctx, routePath, q, () => handleOdds(delayed), delayed);
+    if (method === 'GET' && routePath === '/api/lab/v2/detector') return edgeCachedJson(ctx, routePath, q, () => handleDetector(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/movements') return edgeCachedJson(ctx, routePath, q, () => handleMovements(q, delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/convergences') return edgeCachedJson(ctx, routePath, q, () => handleConvergences(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/contradictions') return edgeCachedJson(ctx, routePath, q, () => handleContradictions(delayed), delayed);

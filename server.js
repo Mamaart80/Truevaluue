@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import express from 'express';
 
 import { createFlashscoreClient } from './src/flashscore.js';
+import { detectSchemas } from './src/detecteur.js';
 import {
   balancedFlag,
   catalogue72,
@@ -2291,6 +2292,16 @@ export function createApp(sourcesOrCfg = null) {
       ok: true,
       version: sources.lab.version,
       ...summarizeOdds(visibleObservations(req), labOptions),
+    }));
+    return sendJson(req, res, 200, withDelayMeta(req, payload));
+  });
+
+  app.get('/api/lab/v2/detector', (req, res) => {
+    const payload = cachedLab(`${scopeKey(req)}:detector`, () => ({
+      ok: true,
+      version: sources.lab.version,
+      avertissement: 'Détection en direct : ROI calculé sur la fenêtre de validation (40 % les plus récents) aux cotes relevées à la collecte, pas aux cotes de clôture. Statut « émergent » = provisoire.',
+      ...detectSchemas(visibleObservations(req), {}),
     }));
     return sendJson(req, res, 200, withDelayMeta(req, payload));
   });

@@ -1819,6 +1819,41 @@ export function renderOdds(data) {
   <p class="foot">${FOOT}</p>`;
 }
 
+/* ---------- Détecteur de schémas (direct) ---------- */
+
+export function renderDetector(_data) {
+  if (isDelayedAccess()) {
+    return `${pageHead('Détecteur', 'La détection en direct est réservée aux abonnés Pro.')}
+  ${proBlockHtml('Schémas détectés en direct, ROI de validation et nouveautés des matchs suivis.')}
+  <p class="foot">${FOOT}</p>`;
+  }
+  const d = state.detector;
+  const rows = Array.isArray(d?.candidats) ? d.candidats.slice(0, 20) : [];
+  const statutBadge = (s) => (s === 'valide'
+    ? '<span class="badge good">Validé</span>'
+    : s === 'validation' ? '<span class="badge warn">En validation</span>'
+    : s === 'declin' ? '<span class="badge bad">En déclin</span>'
+    : '<span class="badge muted">Émergent</span>');
+  const titre = (c) => (c.famille === 'ligue-marche'
+    ? `${esc(c.ligue)} · ${esc(marketLabel(c.marche))}`
+    : `${esc(signatureLabel(c.code))}${c.bande ? ` · bande ${esc(c.bande)}` : ''}${c.mouvement ? ` · ${esc(MOVE_LABELS[c.mouvement] || c.mouvement)}` : ''}`);
+  const lien = (c) => (c.famille === 'ligue-marche' ? marcheLigueHref(c.ligue, c.marche) : c.code ? configHref(c.code) : '#/detecteur');
+  const rowHtml = (c) => `<a class="grow-row" href="${lien(c)}">
+      <span class="grow"><b>${titre(c)}</b><span class="muted">${plur(c.n, 'joué', 'joués')} · taux découverte ${fmtPct(c.tauxDecouverte)} · validation ${fmtPct(c.tauxValidation)} (${c.nValidation}) · écart calibration ${c.ecartCalibrationValidationPct != null ? `${c.ecartCalibrationValidationPct > 0 ? '+' : ''}${fmt1(c.ecartCalibrationValidationPct)} pts` : '—'} · cote moy. ${c.coteMoyenneValidation != null ? fmt1(c.coteMoyenneValidation) : '—'}</span>${serieSparkHtml(c.serie, 'Taux par semaine')}</span>
+      <span class="mrow-metric"><b class="${c.roiValidationBorneBassePct > 0 ? 'good' : ''}">${fmtRoi(c.roiValidationPct)}</b>${statutBadge(c.statut)}${c.qValue != null ? `<span class="badge muted">${fmtQ(c.qValue)}</span>` : ''}</span>
+    </a>`;
+  return `${pageHead('Détecteur', 'Schémas détectés en direct dans les données collectées, scorés sur leur fenêtre de validation (40 % les plus récents, aux cotes relevées à la collecte). « Émergent » est provisoire : seul un statut Validé a passé la validation temporelle, la correction FDR et un ROI prudent positif.')}
+  ${d ? `<p class="note">${rows.length} schéma(s) affiché(s) sur ${d.testsExplored ?? '—'} testé(s)${d.avertissement ? ` · ${esc(d.avertissement)}` : ''}</p>` : ''}
+  ${!d
+    ? (state.detectorError
+      ? `<p class="empty">Le détecteur n’a pas pu être chargé.</p><button type="button" class="btn" data-action="detector-retry">Réessayer</button>`
+      : '<p class="empty">Chargement des schémas détectés…</p>')
+    : rows.length
+      ? `<div class="card-list">${rows.map(rowHtml).join('')}</div>`
+      : '<p class="empty">Aucun schéma détecté pour le moment : les échantillons sont encore trop petits (minimum 30 matchs par schéma). La détection tourne en continu avec la collecte.</p>'}
+  <p class="foot">${FOOT}</p>`;
+}
+
 /* ---------- Réglages ---------- */
 
 export function glossaryHtml() {

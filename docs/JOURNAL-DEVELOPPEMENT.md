@@ -119,3 +119,23 @@ ce journal garde la trace des sessions et des arbitrages.
   la page reste accessible par la cloche (titre « Suivis et alertes »
   conservé, il décrit le contenu). Les sous-onglets Cotes/Calibration et
   le repli des regroupements avancés sont conservés.
+
+## 2026-12-21 — Détecteur de schémas en direct (v1)
+
+- Arbitrages utilisateur : double score (ROI espéré prudent **et** écart
+  de calibration affichés côte à côte) et affichage immédiat en direct
+  plutôt qu'attente d'un forward test — avec statuts de maturité
+  (émergent / en validation / validé / en déclin) pour ne jamais présenter
+  du provisoire comme du prouvé.
+- Moteur pur `src/detecteur.js` : candidats dérivés à la lecture
+  (configuration, × bande du favori, × état de mouvement, ligue × marché),
+  découverte/validation 60/40, ROI de validation et sa borne basse
+  normale, écart annoncé/observé, FDR sur la famille complète, série
+  hebdomadaire par candidat.
+- Endpoints `/detector` serveur Express et Worker (lecture seule, cache
+  par version de données), écran « Détecteur » et 4e onglet de navigation
+  (distinct de la cloche : liste de schémas scorés en direct).
+- Vérifications : tests unitaires du moteur, route serveur, parité Worker,
+  `verify:ui` (écran + état vide), `audit:ui` — verts. Aperçu local sur
+  données réelles du jour via tunnel temporaire ; déploiement en attente
+  d'un go explicite.

@@ -146,6 +146,7 @@ export const api = {
   configurations: (params = {}) => requestLab(`/configurations?${new URLSearchParams(params)}`),
   performance: (params = {}) => requestLab(`/performance?${new URLSearchParams(params)}`),
   odds: () => requestLab('/odds'),
+  detector: () => requestLab('/detector'),
   matches: (params = {}) => requestLab(`/matches?${new URLSearchParams(params)}`),
   patterns: () => requestLab('/patterns'),
   movements: (params = {}) => requestLab(`/movements?${new URLSearchParams(params)}`),

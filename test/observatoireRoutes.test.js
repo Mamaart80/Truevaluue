@@ -278,6 +278,27 @@ test('Lab v2 : mouvements détail toutes issues et délai avant coup d’envoi',
   });
 });
 
+test('Lab v2 : détecteur en direct, familles et ROI de validation', async () => {
+  await withApp(async (base) => {
+    const r = await get(base, '/api/lab/v2/detector');
+    assert.equal(r.status, 200);
+    assert.ok(Array.isArray(r.body.candidats));
+    assert.ok(r.body.avertissement.includes('validation'));
+    const band = r.body.candidats.find((c) => c.famille === 'cfg-band' && c.bande === 'F2');
+    assert.ok(band, 'candidat bande F2 (favori à 60 %)');
+    assert.equal(band.n, 40);
+    assert.ok(Math.abs(band.roiValidationPct - 48.8) < 0.15, `14 gagnants à 1.7, 2 perdants sur la validation : ${band.roiValidationPct}`);
+    assert.equal(band.statut, 'emergent');
+  }, (sources) => {
+    sources.labStore.observations = Array.from({ length: 40 }, (_, i) => observation(i, {
+      fixtureId: 6000 + i,
+      results: i < 38
+        ? { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0 }
+        : { homeScore: 0, awayScore: 2, homeHt: 0, awayHt: 1 },
+    }));
+  });
+});
+
 test('Lab v2 : vue app et parties séparées allègent la réponse sans changer les valeurs', async () => {
   await withApp(async (base) => {
     // Vue app : champs lus conservés, analytiques non lus absents.
