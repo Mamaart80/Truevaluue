@@ -5,7 +5,7 @@
 
 import { LAB_MARKETS } from './collect.js';
 import { PUBLIC_DELAY_MS } from '../src/publicDelay.js';
-import { UPCOMING_GRACE_MS, variationFromSnapshots, hoursBeforeKickoff, kickoffFromDate } from '../src/observatoire.js';
+import { UPCOMING_GRACE_MS, variationFromSnapshots, hoursBeforeKickoff, kickoffFromDate, favoriteOf, balancedFlag, goalsProfile } from '../src/observatoire.js';
 
 const VISIBILITY = `(CASE WHEN date LIKE '%T%' THEN date ELSE date_day || 'T23:59:59.999Z' END) <= ?`;
 
@@ -197,6 +197,101 @@ export async function matchesFromD1(db, q, { delayed = false, now = Date.now() }
     source: sourceFilter,
     matchs: (pageRes?.results || []).map(toSummary),
   };
+}
+
+// Reconstruit les observations légères (forme lightObservation) depuis les
+// tables normalisées, pour alimenter les agrégations JS existantes
+// (configurations, performance, patterns, détecteur) sans les réécrire en
+// SQL. withSnapshots ne charge que les points du marché Résultat (les
+// familles mouvement/bandes n'en lisent pas d'autres).
+export async function fetchLightObservations(db, { delayed = false, now = Date.now(), withSnapshots = false } = {}) {
+  const cutoffIso = new Date(now - PUBLIC_DELAY_MS).toISOString();
+  const where = delayed ? ` WHERE (CASE WHEN m.date LIKE '%T%' THEN m.date ELSE m.date_day || 'T23:59:59.999Z' END) <= ?` : '';
+  const matchesRes = await db.prepare(`SELECT * FROM matches m${where} ORDER BY m.date_day, m.fixture_id`).bind(...(delayed ? [cutoffIso] : [])).all();
+  const sidesRes = await db.prepare('SELECT * FROM sides').bind().all();
+  const snapRes = withSnapshots
+    ? await db.prepare(`SELECT * FROM snapshots WHERE market = '1x2' ORDER BY fixture_id, date_day, side, at`).bind().all()
+    : null;
+
+  const medianOfBooks = (map) => {
+    const values = Object.values(map || {}).filter((v) => Number.isFinite(v) && v > 1).sort((a, b) => a - b);
+    if (!values.length) return null;
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  };
+
+  const byKey = new Map();
+  for (const m of matchesRes?.results || []) {
+    byKey.set(`${m.fixture_id}|${m.date_day}`, {
+      fixtureId: m.fixture_id,
+      date: m.date,
+      kickoffAt: m.kickoff_at || null,
+      league: m.league || '?',
+      home: m.home || null,
+      away: m.away || null,
+      results: {
+        homeScore: m.home_score ?? null, awayScore: m.away_score ?? null,
+        homeHt: m.home_ht ?? null, awayHt: m.away_ht ?? null,
+        resultVerified: m.result_verified == null ? null : m.result_verified === 1,
+      },
+      signature: { code: m.signature_code || null, complet: m.signature_complet === 1, coherent: m.signature_coherent !== 0, flags: {} },
+      intensity: m.intensity || null,
+      concordance: {
+        convergences: Number(m.conv_convergences) || 0,
+        neutrals: Number(m.conv_neutrals) || 0,
+        contradictions: Number(m.conv_contradictions) || 0,
+      },
+      markets: {},
+      snapshots: [],
+      source: 'flashscore',
+      capturedAt: m.captured_at || null,
+      firstCapturedAt: m.first_captured_at || m.captured_at || null,
+    });
+  }
+  for (const s of sidesRes?.results || []) {
+    const obs = byKey.get(`${s.fixture_id}|${s.date_day}`);
+    if (!obs) continue;
+    let books = {};
+    try { books = JSON.parse(s.odds_by_bookmaker || '{}'); } catch { books = {}; }
+    const median = medianOfBooks(books);
+    const consensusOdds = s.consensus_odds ?? median;
+    if (!obs.markets[s.market]) obs.markets[s.market] = [];
+    obs.markets[s.market].push({
+      label: s.side,
+      probPct: s.prob_pct ?? null,
+      rawPct: s.raw_pct ?? null,
+      openingOdds: s.opening_odds ?? null,
+      odds: consensusOdds != null ? [consensusOdds] : [],
+      consensusOdds: consensusOdds ?? null,
+      recordedOdds: s.recorded_odds ?? median ?? null,
+      oddsByBookmaker: books,
+    });
+  }
+  for (const obs of byKey.values()) {
+    const blockFor = (keyName) => {
+      const sides = obs.markets[keyName] || [];
+      const fav = favoriteOf(sides);
+      return fav ? { ...fav, balanced: balancedFlag(sides) } : null;
+    };
+    const lines = [1.5, 2.5, 3.5].map((line) => {
+      const sides = obs.markets[`over-under-${String(line).replace('.', '-')}`] || [];
+      const fav = favoriteOf(sides);
+      return { line, issue: fav?.label ?? null, probPct: fav?.probPct ?? null };
+    });
+    const goals = goalsProfile(lines, {});
+    obs.signature.flags = {
+      ft: blockFor('1x2')?.balanced ?? null,
+      btts: blockFor('btts')?.balanced ?? null,
+      ht: blockFor('half-time')?.balanced ?? null,
+      goals: goals?.balanced ?? null,
+    };
+  }
+  for (const s of snapRes?.results || []) {
+    const obs = byKey.get(`${s.fixture_id}|${s.date_day}`);
+    if (!obs) continue;
+    obs.snapshots.push({ at: s.at, phase: s.phase, market: s.market, side: s.side, probPct: s.prob_pct });
+  }
+  return [...byKey.values()];
 }
 
 // Mouvements depuis les snapshots normalisés.

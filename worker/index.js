@@ -33,7 +33,7 @@ import {
 } from '../src/observatoire.js';
 import { createOddsAggregator } from '../src/odds.js';
 import { detectSchemas } from '../src/detecteur.js';
-import { overviewFromD1, matchesFromD1, movementsFromD1 } from './d1-reads.js';
+import { overviewFromD1, matchesFromD1, movementsFromD1, fetchLightObservations } from './d1-reads.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -1112,7 +1112,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     return cachedLab(`configurations:${scope}:${minN}:${balanced ?? ''}:${intensity}:${market}:${sourceFilter}:${parts}:${view}`, async () => {
       const byCode = new Map();
       const eligible = [];
-      await forEachDayLight((items) => {
+      const consumeCfg = (items) => {
         for (const obs of items) {
           if (sourceFilter !== 'all' && (obs.source || 'flashscore') !== sourceFilter) continue;
           if (intensity !== 'all' && obs.intensity !== intensity) continue;
@@ -1126,7 +1126,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           byCode.get(code).push(obs);
           eligible.push(obs);
         }
-      }, delayed);
+      };
+      let sqlObs = null;
+      if (env.LAB_DB && (sourceFilter === 'flashscore' || sourceFilter === 'all')) {
+        try { sqlObs = await fetchLightObservations(env.LAB_DB, { delayed, now, withSnapshots: false }); }
+        catch (err) { console.error('[worker] configurations SQL D1 impossible, repli blob:', err?.message || err); }
+      }
+      if (sqlObs) consumeCfg(sqlObs);
+      else await forEachDayLight(consumeCfg, delayed);
       const configurations = wantConfigurations
         ? [...byCode.entries()]
           .filter(([, items]) => items.length >= minN)
@@ -1180,7 +1187,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const minN = perfMinN;
       const records = [];
       const obsByLeague = {};
-      await forEachDayLight((items) => {
+      const consumePerf = (items) => {
         for (const o of items) {
           records.push(...computeLabRecords([o]));
           if (perfLeague !== 'all' && (o.league || '?') !== perfLeague) continue;
@@ -1188,7 +1195,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
           if (!obsByLeague[lgName]) obsByLeague[lgName] = [];
           obsByLeague[lgName].push(o);
         }
-      }, delayed);
+      };
+      let sqlObs = null;
+      if (env.LAB_DB) {
+        try { sqlObs = await fetchLightObservations(env.LAB_DB, { delayed, now, withSnapshots: false }); }
+        catch (err) { console.error('[worker] performance SQL D1 impossible, repli blob:', err?.message || err); }
+      }
+      if (sqlObs) consumePerf(sqlObs);
+      else await forEachDayLight(consumePerf, delayed);
       const market = perfMarket;
       const league = perfLeague;
       const filtered = records.filter((r) => (market === 'all' || r.market === market) && (league === 'all' || r.league === league));
@@ -1505,7 +1519,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const byCode = new Map();
       const byBand = new Map();
       const byMovement = new Map();
-      await forEachDayLight((items) => {
+      const consumePatterns = (items) => {
         for (const o of items) {
           records.push(...computeLabRecords([o]));
           if (!o.signature?.code) continue;
@@ -1527,7 +1541,14 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
             }
           }
         }
-      }, delayed);
+      };
+      let sqlObs = null;
+      if (env.LAB_DB) {
+        try { sqlObs = await fetchLightObservations(env.LAB_DB, { delayed, now, withSnapshots: true }); }
+        catch (err) { console.error('[worker] patterns SQL D1 impossible, repli blob:', err?.message || err); }
+      }
+      if (sqlObs) consumePatterns(sqlObs);
+      else await forEachDayLight(consumePatterns, delayed);
       const base = records.filter((r) => r.market === '1x2');
       const globalRate = marketMetrics(base, { ...labOptions, minLeagueN: labOptions.minSignatureN, serie: false }).taux ?? null;
       const baseHits = base.filter((r) => r.outcome === r.favoriteLabel).length;
@@ -1660,8 +1681,15 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const now = Date.now();
     const scope = delayed ? 'delayed' : 'full';
     return cachedLab(`detector:${scope}`, async () => {
-      const observations = [];
-      await forEachDayLight((items) => { observations.push(...items); }, delayed);
+      let observations = null;
+      if (env.LAB_DB) {
+        try { observations = await fetchLightObservations(env.LAB_DB, { delayed, now, withSnapshots: true }); }
+        catch (err) { console.error('[worker] detector SQL D1 impossible, repli blob:', err?.message || err); }
+      }
+      if (!observations) {
+        observations = [];
+        await forEachDayLight((items) => { observations.push(...items); }, delayed);
+      }
       return {
         ok: true,
         version: configurationVersion(labOptions),

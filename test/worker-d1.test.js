@@ -545,6 +545,42 @@ test('movementsFromD1 : détail toutes issues, liste filtrée par code, repli sa
   assert.equal(sansFiltre, null, 'liste sans filtre : repli blob (scan évité)');
 });
 
+test('Worker D1 : configurations, performance, patterns et détecteur servis par SQL', async () => {
+  const db = sqliteD1();
+  const obs = Array.from({ length: 40 }, (_, i) => matchObs(`H${i}`, {
+    date: '2026-11-20T20:00:00.000Z',
+    hs: i < 38 ? 2 : 0,
+    as: i < 38 ? 0 : 2,
+    ht: 1,
+  }));
+  await writeNormalizedObs(db, obs);
+  const app = createWorkerApp({
+    env: { ...ENV, LAB_DB: db },
+    fetchImpl: async () => { throw new Error('réseau interdit en test'); },
+  });
+
+  const cfgRes = await call(app, '/api/lab/v2/configurations?minN=1&parts=configurations&view=app');
+  assert.equal(cfgRes.status, 200);
+  const entry = cfgRes.json.configurations.find((c) => c.code === '1 | Oui | 1 | G2');
+  assert.ok(entry, 'configuration reconstruite depuis SQL');
+  assert.equal(entry.marches['1x2'].n, 40);
+
+  const perfRes = await call(app, '/api/lab/v2/performance?view=app');
+  assert.equal(perfRes.status, 200);
+  assert.equal(perfRes.json.par_marche['1x2'].n, 40);
+
+  const patRes = await call(app, '/api/lab/v2/patterns');
+  assert.equal(patRes.status, 200);
+  assert.equal(typeof patRes.json.testsExplored, 'number');
+
+  const detRes = await call(app, '/api/lab/v2/detector');
+  assert.equal(detRes.status, 200);
+  const band = detRes.json.candidats.find((c) => c.famille === 'cfg-band' && c.bande === 'F2');
+  assert.ok(band, 'candidat détecteur reconstruit depuis SQL');
+  assert.equal(band.n, 40);
+  assert.ok(Math.abs(band.roiValidationPct - 57.5) < 0.15, `roiVal=${band.roiValidationPct}`);
+});
+
 test('Worker D1 : /matches servi par SQL quand les tables sont alimentées', async () => {
   const db = await seededMatchesDb();
   const app = createWorkerApp({
