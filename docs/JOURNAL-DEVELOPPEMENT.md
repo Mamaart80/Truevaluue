@@ -396,3 +396,33 @@ dossier `marketing/`, hors périmètre).
   Worker après période d'observation ; la couverture « score exact »
   publique suit la collecte D1 des ticks (observations du 21/12 entrant
   dans la fenêtre publique >48 h).
+
+## 2026-12-22 — D1 phase 2a : tables normalisées et double écriture
+
+- Schéma `worker/d1-normalized-schema.sql` appliqué en distant :
+  `matches` (PK fixture+jour, index jour/ligue/code/coup d'envoi),
+  `sides` (PK fixture+jour+marché+issue), `snapshots` (PK + phase +
+  horodatage). Le blob `kv_chunks` reste la source lue.
+- Writer `worker/d1-normalized.js` : upserts idempotents (matchs/côtés) et
+  snapshots en `INSERT OR IGNORE` sur clé naturelle — un re-passage ne
+  réécrit que les points nouveaux. Branché en double écriture tolérante
+  (échec loggé, jamais bloquant) dans tous les chemins de collecte du
+  Worker : lots de cotes (mode jours et legacy), ticks résultats
+  (jour + inter-jours), suppressions de jours purgés.
+- Backfill depuis le backup du 21/12 : 1 316 matchs, 19 197 issues,
+  35 809 snapshots **élagués à l'import** (ouverture + dernier point par
+  issue, pour tenir le quota d'écritures du jour ; les re-collectes
+  suivantes ré-appendent les points intermédiaires au fil de l'eau).
+  Comptes distants vérifiés égaux aux attendus.
+- Tests : `test/worker-d1.test.js` étendu (conversion `obsToRows`,
+  idempotence, suppression par jour sur faux D1 mémoire) ; suite complète
+  286/286, `verify:ui`/`audit:ui` verts.
+- Déployé : version Worker `86ecf549-297f-4bfb-abfe-764fb919f310`.
+  Vérifié en post-déploiement : tick « terminé » sans erreur de double
+  écriture dans les logs, +1 002 snapshots écrits par un tick (re-collectes),
+  lectures toujours servies par le blob (aucun changement visible).
+- Reste à faire : bascule des lectures route par route (overview/compteurs,
+  matchs, mouvements, configurations/performance, patterns/détecteur) avec
+  comparaisons avant/après, agrégats incrémentaux si les scans SQL
+  menacent le quota de lectures, puis arrêt de la double écriture blob et
+  retrait des secrets Supabase.
