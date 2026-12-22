@@ -273,8 +273,9 @@ export async function movementsFromD1(db, q, { delayed = false, now = Date.now()
     const openPct = r.open_phase_pct ?? r.first_pct;
     const closePct = r.last_pct;
     if (openPct == null || closePct == null) continue;
-    const deltaPp = round1(closePct - openPct);
-    const amplitudePct = openPct > 0 ? round1((deltaPp / openPct) * 100) : null;
+    const round2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+    const deltaPp = round2(closePct - openPct);
+    const amplitudePct = openPct > 0 ? round2((deltaPp / openPct) * 100) : null;
     let state = 'stable';
     if (Math.abs(amplitudePct ?? 0) >= 5 && Math.abs(deltaPp) >= 2) state = deltaPp > 0 ? 'hausse_forte' : 'baisse_forte';
     else if (Math.abs(amplitudePct ?? 0) >= 1.5) state = deltaPp > 0 ? 'hausse_faible' : 'baisse_faible';
@@ -283,7 +284,7 @@ export async function movementsFromD1(db, q, { delayed = false, now = Date.now()
       code: r.signature_code || null, market: r.market, side: r.side,
       state, openPct, closePct, deltaPp, amplitudePct,
       basis: 'ouverture_derniere_collecte', snapshots: Number(r.npoints) || 0,
-      points: [], amplitudePp: round1(r.max_pct - r.min_pct), volatilitePp: null, renversement: null,
+      points: [], amplitudePp: round2(r.max_pct - r.min_pct), volatilitePp: null, renversement: null,
       delaiAvantCoupEnvoiH: hoursBeforeKickoff(r.kickoff_at || kickoffFromDate(r.date), r.last_at),
     };
     const k = `${it.fixtureId}|${it.market}`;
