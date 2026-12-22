@@ -267,7 +267,6 @@ export async function movementsFromD1(db, q, { delayed = false, now = Date.now()
     GROUP BY s.fixture_id, s.date_day, s.market, s.side
     HAVING COUNT(*) >= 2`;
   const aggRes = await db.prepare(aggSql).bind(...params).all();
-  const round1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
   const byPair = new Map();
   for (const r of aggRes?.results || []) {
     const openPct = r.open_phase_pct ?? r.first_pct;
