@@ -452,3 +452,31 @@ dossier `marketing/`, hors périmètre).
   mouvements, configurations/performance, patterns/détecteur), agrégats
   incrémentaux si les scans SQL menacent le quota de lectures, puis arrêt
   de la double écriture blob et retrait des secrets Supabase.
+
+## 2026-12-22 — D1 phase 2b : lecture SQL de la liste des matchs
+
+- Colonnes générées `sig0`–`sig3` (migration `d1-normalized-schema-v2.sql`
+  appliquée en distant, découpage vérifié sur lignes réelles) pour les
+  filtres signature positionnels en SQL.
+- `matchesFromD1` (`worker/d1-reads.js`) : même sémantique que le handler
+  blob — filtres date/ligue/fixture/signature/marché/zone, phase
+  à-venir/passé (`matchPhase` : score présent ou coup d'envoi + grâce 3 h),
+  comptes sur la base pré-phase (évaluables, hits, Brier du favori 1X2),
+  tri date+fixture, pagination, lignes au format `toMatchSummary`
+  (favori 1X2 et du marché filtré par sous-requête max). Source autre que
+  flashscore → repli blob ; toute erreur SQL → repli blob journalisé.
+- Tests sur vrai SQLite en mémoire (schémas réels appliqués) : comptes,
+  phases, filtres ligue/signature/marché (mi-temps manquante exclue sur
+  match joué), pagination, fenêtre publique 48 h ; bout-en-bout Worker.
+  Suite complète 291/291, `verify:ui`/`audit:ui` verts.
+- Parité prod avant/après déploiement sur 4 requêtes : mi-temps (905
+  total, mêmes comptes) et signature (87) identiques au chiffre près ;
+  défaut/passés +15 observations non évaluables apparues entre les deux
+  captures pendant les ticks (évaluables/hits/Brier et premières pages
+  identiques).
+- Déployé : version Worker `07100334-9177-41ab-8e4f-ab0e1b6d13f8`.
+  Vérifié en prod : `/matches` 200 pendant un tail, aucun repli SQL loggé.
+- Reste à faire : mouvements, configurations/performance,
+  patterns/détecteur en SQL (agrégats incrémentaux si les scans menacent
+  le quota de lectures), puis arrêt de la double écriture blob et retrait
+  des secrets Supabase.
