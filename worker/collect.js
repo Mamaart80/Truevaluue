@@ -277,7 +277,7 @@ function capSnapshots(snapshots) {
   return out;
 }
 
-export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365, daysMode = false, changedDay = null, dayObservations = null, dayIndexMutations = null, extraDayWrites = null } = {}) {
+export function persistLab(store, labStore, metaUpdates, { observationsChanged = true, retentionDays = 365, daysMode = false, changedDay = null, dayObservations = null, dayIndexMutations = null, extraDayWrites = null, skipDayWrites = false } = {}) {
   if (daysMode) {
     // Mode jours : seul le jour touche est reecrit ; l'index des compteurs
     // en meta fait foi pour l'overview et les comptes de /matches. La meta
@@ -291,7 +291,9 @@ export function persistLab(store, labStore, metaUpdates, { observationsChanged =
     if (changedDay && dayObservations) {
       if (dayObservations.length) {
         dayIndex[changedDay] = computeDayCounters(dayObservations);
-        store.setJson(dayKeyOf(changedDay), dayObservations);
+        // Phase 2 terminée : les jours vivent dans les tables normalisées
+        // (double écriture du tick) — plus de réécriture blob des fichiers-jours.
+        if (!skipDayWrites) store.setJson(dayKeyOf(changedDay), dayObservations);
       } else if (!(dayIndex[changedDay]?.n > 0)) {
         // Passage à vide : ne pas effacer un jour déjà indexé (ses
         // observations peuvent vivre dans la mémoire d'autres
@@ -306,7 +308,7 @@ export function persistLab(store, labStore, metaUpdates, { observationsChanged =
       for (const [d, list] of Object.entries(extraDayWrites)) {
         if (!list?.length) continue;
         dayIndex[d] = computeDayCounters(list);
-        store.setJson(dayKeyOf(d), list);
+        if (!skipDayWrites) store.setJson(dayKeyOf(d), list);
       }
     }
     meta.dayIndex = dayIndex;
@@ -525,6 +527,7 @@ async function collectOneDateDays({ client, store, labStore, date, offset, limit
     dayIndexMutations: mutations,
     extraDayWrites: Object.keys(extraDayWrites).length ? extraDayWrites : null,
     retentionDays,
+    skipDayWrites: Boolean(normalizedDb),
   });
   await dualWriteNormalized(normalizedDb, [...built, ...updatedAll]);
   for (const d of deletedDays) await dualDeleteNormalizedDay(normalizedDb, d);
@@ -634,7 +637,7 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
           resultUpdatedAt: new Date().toISOString(),
           resultCalls: report.calls,
           resultsAttempts: nextAttempts,
-        }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays, extraDayWrites });
+        }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays, extraDayWrites, skipDayWrites: Boolean(normalizedDb) });
         await dualWriteNormalized(normalizedDb, resultsUpdatedAll);
         if (pruneCandidate) await dualDeleteNormalizedDay(normalizedDb, pruneCandidate);
         return { kind: 'results', date, updated: applied.updated + prevUpdated, calls: report.calls };
