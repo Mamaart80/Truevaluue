@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { createWorkerApp } from '../worker/index.js';
 import { D1BlobStore, MiniSettings, dayKeyOf } from '../worker/store.js';
+import { obsToRows, writeNormalizedObs, deleteNormalizedDay } from '../worker/d1-normalized.js';
 
 const ENV = {
   ADMIN_PASSCODE: 'admin-pass-test',
@@ -37,6 +38,9 @@ class FakeStmt {
 class FakeD1Database {
   constructor(seed = {}) {
     this.rows = new Map(); // key -> Map(idx -> text)
+    this.matches = new Map();
+    this.sides = new Map();
+    this.snapshots = new Map();
     for (const [key, value] of Object.entries(seed)) {
       this._replace(key, typeof value === 'string' ? value : JSON.stringify(value));
     }
@@ -77,6 +81,31 @@ class FakeD1Database {
   }
 
   _mutate(sql, params) {
+    if (sql.startsWith('INSERT INTO matches')) {
+      this.matches.set(`${params[0]}|${params[1]}`, params);
+      return { success: true };
+    }
+    if (sql.startsWith('INSERT INTO sides')) {
+      this.sides.set(`${params[0]}|${params[1]}|${params[2]}|${params[3]}`, params);
+      return { success: true };
+    }
+    if (sql.startsWith('INSERT OR IGNORE INTO snapshots')) {
+      const k = params.slice(0, 6).join('|');
+      if (!this.snapshots.has(k)) this.snapshots.set(k, params);
+      return { success: true };
+    }
+    if (sql.startsWith('DELETE FROM snapshots WHERE date_day = ?')) {
+      for (const [k, v] of [...this.snapshots]) if (v[1] === params[0]) this.snapshots.delete(k);
+      return { success: true };
+    }
+    if (sql.startsWith('DELETE FROM sides WHERE date_day = ?')) {
+      for (const [k, v] of [...this.sides]) if (v[1] === params[0]) this.sides.delete(k);
+      return { success: true };
+    }
+    if (sql.startsWith('DELETE FROM matches WHERE date_day = ?')) {
+      for (const [k, v] of [...this.matches]) if (v[1] === params[0]) this.matches.delete(k);
+      return { success: true };
+    }
     if (sql.startsWith('DELETE FROM kv_chunks WHERE key = ?')) {
       this.rows.delete(params[0]);
       return { success: true };
@@ -264,4 +293,37 @@ test('D1 : erreur d’écriture remontée au statut de persistance', async () =>
   const res = await settings.flush();
   assert.ok(res.errors?.length);
   assert.equal(settings.getPersistenceStatus().etat, 'degrade');
+});
+
+test('D1 normalisé : obsToRows, écritures idempotentes et suppression par jour', async () => {
+  const db = new FakeD1Database({});
+  const obs = {
+    ...seedObservation(0),
+    kickoffAt: '2026-12-20T20:00:00.000Z',
+    snapshots: [
+      { at: '2026-12-20T18:00:00.000Z', phase: 'opening', market: '1x2', side: '1', probPct: 50 },
+      { at: '2026-12-20T19:00:00.000Z', phase: 'close', market: '1x2', side: '1', probPct: 55 },
+    ],
+  };
+  const rows = obsToRows(obs);
+  assert.equal(rows.match[4], 'ENGLAND: Premier League');
+  assert.equal(rows.match[5], 'ENGLAND', 'zone = préfixe avant :');
+  assert.equal(rows.sides.length, 14);
+  assert.equal(rows.snapshots.length, 2);
+
+  await writeNormalizedObs(db, [obs]);
+  assert.equal(db.matches.size, 1);
+  assert.equal(db.sides.size, 14);
+  assert.equal(db.snapshots.size, 2);
+
+  // Réécriture de la même observation : upserts + INSERT OR IGNORE, rien ne se dédouble.
+  await writeNormalizedObs(db, [obs]);
+  assert.equal(db.matches.size, 1);
+  assert.equal(db.sides.size, 14);
+  assert.equal(db.snapshots.size, 2);
+
+  await deleteNormalizedDay(db, rows.match[1]);
+  assert.equal(db.matches.size, 0);
+  assert.equal(db.sides.size, 0);
+  assert.equal(db.snapshots.size, 0);
 });

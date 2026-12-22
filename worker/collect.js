@@ -14,6 +14,28 @@ import {
   rankSides,
 } from '../src/observatoire.js';
 import { dayKeyOf } from './store.js';
+import { writeNormalizedObs, deleteNormalizedDay } from './d1-normalized.js';
+
+// Double écriture normalisée D1 (phase 2a) : tolérante aux erreurs — un
+// échec ici ne doit jamais casser la collecte ni le tick (le blob reste
+// la source de vérité lue tant que les routes ne sont pas basculées).
+async function dualWriteNormalized(normalizedDb, observations) {
+  if (!normalizedDb || !observations?.length) return;
+  try {
+    await writeNormalizedObs(normalizedDb, observations);
+  } catch (err) {
+    console.error('[worker] double écriture D1 normalisée impossible:', err?.message || err);
+  }
+}
+
+async function dualDeleteNormalizedDay(normalizedDb, dateDay) {
+  if (!normalizedDb || !dateDay) return;
+  try {
+    await deleteNormalizedDay(normalizedDb, dateDay);
+  } catch (err) {
+    console.error('[worker] suppression D1 normalisée impossible:', err?.message || err);
+  }
+}
 
 export const LAB_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
 const LAB_INTENSITY_THRESHOLDS = [4, 12, 24, 40];
@@ -209,6 +231,7 @@ export function buildLabObservation(odds, fixturesById, resultsById, options, so
 export function applyLabResultData(observations, resultData = [], date = null) {
   const byId = new Map(resultData.map((f) => [String(f.id), f]));
   let updated = 0;
+  const updatedObservations = [];
   const next = observations.map((obs) => {
     if (date && String(obs.date || '').slice(0, 10) !== date) return obs;
     const result = byId.get(String(obs.fixtureId));
@@ -229,9 +252,11 @@ export function applyLabResultData(observations, resultData = [], date = null) {
       return obs;
     }
     updated += 1;
-    return { ...obs, results: { homeScore, awayScore, homeHt, awayHt, resultVerified: scoreVerified } };
+    const changed = { ...obs, results: { homeScore, awayScore, homeHt, awayHt, resultVerified: scoreVerified } };
+    updatedObservations.push(changed);
+    return changed;
   });
-  return { observations: updated ? next : observations, updated };
+  return { observations: updated ? next : observations, updated, updatedObservations };
 }
 
 function capSnapshots(snapshots) {
@@ -428,7 +453,7 @@ function collectSummary(report, built, withResults, total, noOdds) {
   };
 }
 
-async function collectOneDate({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365 }) {
+async function collectOneDate({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365, normalizedDb = null }) {
   const report = await client.collectDaily(date, { offset, limit });
   const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
   const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
@@ -437,6 +462,7 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
   const { metaUpdates, noOdds } = finalizeCollectMeta(labStore, report, date, labOptions);
   labStore.observations = withResults.observations;
   persistLab(store, labStore, metaUpdates, { observationsChanged: built.length > 0 || withResults.updated > 0, retentionDays });
+  await dualWriteNormalized(normalizedDb, [...built, ...(withResults.updatedObservations || [])]);
   return { date, ...collectSummary(report, built, withResults, withResults.observations.length, noOdds) };
 }
 
@@ -445,7 +471,7 @@ async function collectOneDate({ client, store, labStore, date, offset, limit, la
 // dans le fichier du jour de collecte) : le feed d'un jour peut contenir
 // des matchs de la veille ou du lendemain, et les ranger dans le fichier
 // de collecte creait des doublons inter-jours.
-async function collectOneDateDays({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365, loadDay, pruneDay = null }) {
+async function collectOneDateDays({ client, store, labStore, date, offset, limit, labOptions, retentionDays = 365, loadDay, pruneDay = null, normalizedDb = null }) {
   const report = await client.collectDaily(date, { offset, limit });
   const fixturesById = new Map(report.fixtureData.map((f) => [f.id, f]));
   const resultsById = new Map(report.resultData.map((f) => [f.id, f]));
@@ -463,11 +489,14 @@ async function collectOneDateDays({ client, store, labStore, date, offset, limit
   if (!builtByDay.has(date)) builtByDay.set(date, []);
   const writes = new Map();
   let updatedTotal = 0;
+  const updatedAll = [];
+  const deletedDays = [];
   for (const [d, builtFor] of builtByDay) {
     const dayObs = (await loadDay(d)) || [];
     const withResults = mergeBuiltInto(dayObs, builtFor, report.resultData, d);
     updatedTotal += withResults.updated;
-    if (withResults.observations.length === 0 && dayObs.length > 0 && pruneDay) await pruneDay(d);
+    updatedAll.push(...(withResults.updatedObservations || []));
+    if (withResults.observations.length === 0 && dayObs.length > 0 && pruneDay) { await pruneDay(d); deletedDays.push(d); }
     writes.set(d, applyRetentionToSlice(withResults.observations, retentionDays));
   }
   const mutations = { set: {}, delete: [] };
@@ -497,6 +526,9 @@ async function collectOneDateDays({ client, store, labStore, date, offset, limit
     extraDayWrites: Object.keys(extraDayWrites).length ? extraDayWrites : null,
     retentionDays,
   });
+  await dualWriteNormalized(normalizedDb, [...built, ...updatedAll]);
+  for (const d of deletedDays) await dualDeleteNormalizedDay(normalizedDb, d);
+  if (pruneCandidate) await dualDeleteNormalizedDay(normalizedDb, pruneCandidate);
   return { date, ...collectSummary(report, built, { observations: retained, updated: updatedTotal }, totalAll, noOdds) };
 }
 
@@ -504,7 +536,7 @@ async function collectOneDateDays({ client, store, labStore, date, offset, limit
 // ancienne manquante, sinon aujourd'hui), soit — un tick sur cinq — le
 // rafraîchissement des scores d'une date. Budget visé (tier gratuit) :
 // ~15 subrequests externes, aucun calcul global dans l'invocation.
-export async function runCollectTick({ client, store, labStore, labOptions, batchSize = 6, windowDays = 3, retentionDays = 365, forcedDate = null, daysMode = false, loadDay = null, pruneDay = null }) {
+export async function runCollectTick({ client, store, labStore, labOptions, batchSize = 6, windowDays = 3, retentionDays = 365, forcedDate = null, daysMode = false, loadDay = null, pruneDay = null, normalizedDb = null }) {
   if (daysMode && typeof loadDay !== 'function') throw new Error('Mode jours sans chargeur de jour (loadDay).');
   const meta = labStore.meta || {};
   const tick = (Number(meta.workerTick) || 0) + 1;
@@ -574,6 +606,7 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
         // source) — appliquer aussi à la tranche précédente.
         let extraDayWrites = null;
         let prevUpdated = 0;
+        const resultsUpdatedAll = [...(applied.updatedObservations || [])];
         // Pas de garde sur le compteur up de la veille : depuis la
         // définition par phase, une veille entièrement « passée » peut
         // encore contenir des scores à appliquer depuis le feed du jour.
@@ -583,6 +616,7 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
             const prevApplied = applyLabResultData(prevObs, report.resultData, null);
             if (prevApplied.updated > 0) {
               prevUpdated = prevApplied.updated;
+              resultsUpdatedAll.push(...(prevApplied.updatedObservations || []));
               extraDayWrites = { [prevDay]: applyRetentionToSlice(prevApplied.observations, retentionDays) };
             }
           }
@@ -601,6 +635,8 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
           resultCalls: report.calls,
           resultsAttempts: nextAttempts,
         }, { daysMode: true, changedDay: date, dayObservations: retained, dayIndexMutations: mutations, retentionDays, extraDayWrites });
+        await dualWriteNormalized(normalizedDb, resultsUpdatedAll);
+        if (pruneCandidate) await dualDeleteNormalizedDay(normalizedDb, pruneCandidate);
         return { kind: 'results', date, updated: applied.updated + prevUpdated, calls: report.calls };
       } catch (err) {
         persistLab(store, labStore, { workerTick: tick, resultsAttempts: nextAttempts }, { daysMode: true, retentionDays });
@@ -633,6 +669,7 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
         resultCalls: report.calls,
         resultsAttempts: nextAttempts,
       }, { observationsChanged: applied.updated > 0, retentionDays });
+      await dualWriteNormalized(normalizedDb, applied.updatedObservations || []);
       return { kind: 'results', date, updated: applied.updated, calls: report.calls };
     } catch (err) {
       persistLab(store, labStore, { workerTick: tick, resultsAttempts: nextAttempts }, { observationsChanged: false, retentionDays });
@@ -679,9 +716,9 @@ export async function runCollectTick({ client, store, labStore, labOptions, batc
     return { kind: 'odds', date, blocked: true, observations: 0 };
   }
   if (daysMode) {
-    const summary = await collectOneDateDays({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays, loadDay, pruneDay });
+    const summary = await collectOneDateDays({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays, loadDay, pruneDay, normalizedDb });
     return { kind: 'odds', ...summary };
   }
-  const summary = await collectOneDate({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays });
+  const summary = await collectOneDate({ client, store, labStore, date, offset, limit: batchSize, labOptions, retentionDays, normalizedDb });
   return { kind: 'odds', ...summary };
 }

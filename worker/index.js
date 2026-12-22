@@ -1701,6 +1701,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         windowDays: cfg.labBackfillDays,
         retentionDays: cfg.labRetentionDays,
         daysMode,
+        normalizedDb: env.LAB_DB || null,
         ...(daysMode ? dayCallbacks() : {}),
       });
       dataVersion += 1;
@@ -2104,7 +2105,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       if (!client?.enabled) return errRes(503, 'Flashscore désactivé (FLASHSCORE_ENABLED=0).');
       try {
         const { daysMode } = await prepareTick();
-        const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date, daysMode, ...(daysMode ? dayCallbacks() : {}) });
+        const summary = await runCollectTick({ client, store: blobStore, labStore, labOptions, batchSize: cfg.workerBatchSize, windowDays: cfg.labBackfillDays, retentionDays: cfg.labRetentionDays, forcedDate: date, daysMode, normalizedDb: env.LAB_DB || null, ...(daysMode ? dayCallbacks() : {}) });
         if (daysMode) {
           obsLoaded = false; obsLoadPromise = null;
           labStore.observations = [];
