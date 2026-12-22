@@ -191,3 +191,32 @@ redéployer, et repointer webhook Telegram et bouton Mini App.
 100 000/jour), Supabase inchangé, aucun autre service. La seule
 contrainte durable est le budget CPU de 10 ms, géré par les
 optimisations ci-dessus puis la Phase 2.
+
+## Stockage D1 (migration depuis Supabase, décembre 2026)
+
+Le quota d'egress Supabase (5 Go/mois, épuisé sur le cycle du 30/11)
+a mis les routes de données en 503 : chaque tick de cron et chaque
+expiration de cache relisaient jusqu'à ~20 Mo de fichiers-jours. Le
+magasin est donc passé à Cloudflare D1, en mode blob d'abord :
+`D1BlobStore` (`worker/store.js`), table `kv_chunks` (une ligne par
+chunk de 400 000 caractères, schéma dans `worker/d1-schema.sql`),
+même découpage par clé que Supabase (`lab-meta.json`,
+`store-meta.json`, `lab-day-<date>.json`). Le Worker choisit D1 dès
+que `env.LAB_DB` existe, sinon R2 (`LAB_BUCKET`, code conservé en
+repli), sinon Supabase.
+
+Avantages pour ce problème : pas de facturation au Go transféré
+(quotas en lignes lues/écrites par jour — notre régime est ~7 000
+écritures/jour en conception bornée, très loin des 100 000 gratuites),
+flush d'une clé en un batch transactionnel, et base prête pour la
+phase normalisée (voir `PLAN-MIGRATION-D1.md`). Contrepartie : plafond
+de 500 Mo par base en gratuit — tenir la rétention à 90 jours ou
+passer en Workers Paid avant de l'augmenter.
+
+En local : `wrangler dev -c worker/wrangler.toml` simule la base.
+Import initial : génération d'un SQL d'inserts chunkés depuis un
+export `app_state-*.json`, puis
+`npx wrangler d1 execute truevalue-lab --remote --file=<import.sql>`.
+Retrait des secrets `SUPABASE_URL` / `SUPABASE_SECRET_KEY` du Worker
+après vérification post-bascule (ils restent le repli tant que le
+binding D1 n'est pas en place).

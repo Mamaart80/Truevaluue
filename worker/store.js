@@ -27,6 +27,7 @@ export class SupabaseBlobStore {
     this.url = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
     this.key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || null;
     this.fetchImpl = fetchImpl ?? ((...args) => fetch(...args));
+    this.kind = 'supabase';
     this.enabled = Boolean(this.url && this.key);
     this.texts = new Map();
     this.parsed = new Map();
@@ -291,6 +292,465 @@ export class SupabaseBlobStore {
         const detail = await put.text().catch(() => '');
         throw new Error(`Supabase mergeFlush put ${file}: HTTP ${put.status} ${detail.slice(0, 240)}`);
       }
+      this.texts.set(file, text);
+      this.parsed.set(file, merged);
+      this.synced.set(file, digestOf(text));
+      this.dirty.delete(file);
+      return { saved: [file], skipped: [] };
+    } catch (err) {
+      this.lastError = err;
+      return { saved: [], skipped: [], errors: [{ key: file, error: err?.message || String(err) }] };
+    }
+  }
+}
+
+// Magasin Worker sur Cloudflare R2 : meme surface que SupabaseBlobStore,
+// un objet par cle (lab-meta.json, store-meta.json, lab-day-<date>.json,
+// lab-observations.json). Le binding R2 fournit get/put/delete/list ; la
+// coherence est forte et la sortie de donnees n'est pas facturee.
+export class R2BlobStore {
+  constructor(env = {}) {
+    this.bucket = env.LAB_BUCKET || null;
+    this.enabled = Boolean(this.bucket && typeof this.bucket.get === 'function' && typeof this.bucket.put === 'function');
+    this.kind = 'r2';
+    this.texts = new Map();
+    this.parsed = new Map();
+    this.synced = new Map();
+    this.dirty = new Set();
+    this.loaded = null;
+    this.lastError = null;
+  }
+
+  async _getText(file) {
+    if (!this.enabled) return null;
+    const obj = await this.bucket.get(file);
+    if (obj === null || obj === undefined) return null;
+    if (typeof obj === 'string') return obj;
+    if (typeof obj.text === 'function') return obj.text();
+    return null;
+  }
+
+  async _putText(file, text) {
+    await this.bucket.put(file, text);
+  }
+
+  async load() {
+    if (this.loaded) return this.loaded;
+    this.loaded = (async () => {
+      if (!this.enabled) return { loaded: [] };
+      const loaded = [];
+      const accept = (key, text, validate) => {
+        if (typeof text !== 'string' || this.texts.has(key)) return;
+        if (validate) {
+          try {
+            JSON.parse(text);
+          } catch {
+            console.warn(`R2 hydrate: JSON invalide pour ${key}, objet ignoré`);
+            return;
+          }
+        }
+        this.texts.set(key, text);
+        this.synced.set(key, digestOf(text));
+        loaded.push(key);
+      };
+      const coreKeys = ['lab-meta.json', 'store-meta.json'];
+      for (const key of coreKeys) accept(key, await this._getText(key), true);
+      let meta = null;
+      try { meta = JSON.parse(this.texts.get('lab-meta.json') || 'null'); } catch { meta = null; }
+      // Fichier unique legacy seulement sans mode jours.
+      if (!meta?.dayIndex) accept('lab-observations.json', await this._getText('lab-observations.json'), false);
+      return { loaded };
+    })().catch((err) => {
+      this.lastError = err;
+      this.loaded = null;
+      throw err;
+    });
+    return this.loaded;
+  }
+
+  async refreshCore() {
+    if (!this.enabled) return { refreshed: [] };
+    const refreshed = [];
+    for (const key of ['lab-meta.json', 'store-meta.json']) {
+      if (this.dirty.has(key)) continue;
+      const raw = await this._getText(key);
+      if (typeof raw !== 'string') continue;
+      try { JSON.parse(raw); } catch { continue; }
+      if (this.texts.get(key) === raw) continue;
+      this.texts.set(key, raw);
+      this.parsed.delete(key);
+      this.synced.set(key, digestOf(raw));
+      refreshed.push(key);
+    }
+    return { refreshed };
+  }
+
+  async loadDays(days) {
+    if (!this.enabled) return { loaded: [] };
+    const wanted = [...new Set((days || []).map((d) => dayKeyOf(d)))].filter((k) => !this.texts.has(k));
+    const loaded = [];
+    for (const key of wanted) {
+      const raw = await this._getText(key);
+      if (typeof raw !== 'string' || this.texts.has(key)) continue;
+      this.texts.set(key, raw);
+      this.synced.set(key, digestOf(raw));
+      loaded.push(key);
+    }
+    return { loaded };
+  }
+
+  dropText(file) {
+    if (this.dirty.has(file)) return;
+    this.texts.delete(file);
+  }
+
+  releaseDay(file) {
+    if (this.dirty.has(file)) return false;
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    return true;
+  }
+
+  // Lecture brute du distant (fusion d'etat avant flush), meme role que
+  // la requete REST Supabase pour le Worker.
+  async readRemoteRaw(file) {
+    if (!this.enabled) return null;
+    try {
+      const raw = await this._getText(file);
+      return typeof raw === 'string' ? raw : null;
+    } catch (err) {
+      this.lastError = err;
+      return null;
+    }
+  }
+
+  async deleteKey(file) {
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    this.synced.delete(file);
+    this.dirty.delete(file);
+    if (!this.enabled) return { deleted: true };
+    try {
+      await this.bucket.delete(file);
+      return { deleted: true };
+    } catch (err) {
+      this.lastError = err;
+      return { deleted: false, error: err?.message || String(err) };
+    }
+  }
+
+  getJson(file, fallback) {
+    if (this.parsed.has(file)) return this.parsed.get(file);
+    const text = this.texts.get(file);
+    if (text === undefined) return fallback;
+    try {
+      const value = JSON.parse(text);
+      this.parsed.set(file, value);
+      return value;
+    } catch {
+      return fallback;
+    }
+  }
+
+  setJson(file, value) {
+    const text = JSON.stringify(value);
+    this.texts.set(file, text);
+    this.parsed.set(file, value);
+    if (this.synced.get(file) !== digestOf(text)) this.dirty.add(file);
+    else this.dirty.delete(file);
+  }
+
+  async flush() {
+    const saved = [];
+    const skipped = [];
+    const errors = [];
+    if (!this.enabled) return { saved, skipped, reason: 'r2 non configuré' };
+    for (const file of STORE_FILES) if (!this.dirty.has(file)) skipped.push(file);
+    // Meme ordre que Supabase : donnees d'abord, meta en dernier.
+    const ordered = [
+      ...STORE_FILES.filter((f) => this.dirty.has(f) && f !== 'lab-meta.json'),
+      ...[...this.dirty].filter((f) => !STORE_FILES.includes(f)),
+      ...(this.dirty.has('lab-meta.json') ? ['lab-meta.json'] : []),
+    ];
+    for (const file of ordered) {
+      const text = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (text === undefined) {
+        errors.push({ key: file, error: 'contenu absent au flush' });
+        continue;
+      }
+      try {
+        await this._putText(file, text);
+        this.synced.set(file, digestOf(text));
+        this.dirty.delete(file);
+        saved.push(file);
+      } catch (err) {
+        this.lastError = err;
+        errors.push({ key: file, error: err?.message || String(err) });
+      }
+    }
+    return { saved, skipped, ...(errors.length ? { errors } : {}) };
+  }
+
+  async mergeFlush(file, mergeFn) {
+    if (!this.enabled) return { saved: [], skipped: [file], reason: 'r2 non configuré' };
+    try {
+      const remoteRaw = await this._getText(file);
+      let remote = null;
+      if (typeof remoteRaw === 'string') {
+        try { remote = JSON.parse(remoteRaw); } catch { throw new Error(`R2 mergeFlush ${file}: JSON distant invalide`); }
+      }
+      const localText = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (localText === undefined) throw new Error(`R2 mergeFlush ${file}: contenu local absent`);
+      let local;
+      try { local = JSON.parse(localText); } catch { throw new Error(`R2 mergeFlush ${file}: JSON local invalide`); }
+      const merged = mergeFn(remote, local);
+      const text = JSON.stringify(merged);
+      await this._putText(file, text);
+      this.texts.set(file, text);
+      this.parsed.set(file, merged);
+      this.synced.set(file, digestOf(text));
+      this.dirty.delete(file);
+      return { saved: [file], skipped: [] };
+    } catch (err) {
+      this.lastError = err;
+      return { saved: [], skipped: [], errors: [{ key: file, error: err?.message || String(err) }] };
+    }
+  }
+}
+
+// Magasin Worker sur Cloudflare D1 : meme surface que les autres magasins,
+// un fichier = une suite de lignes kv_chunks (key, idx, text) jointes dans
+// l'ordre. Le decoupage borne chaque ligne sous le plafond D1 de 2 Mo
+// (un fichier-jour de pic depasse ce seuil en JSON d'un tenant). Le flush
+// d'une cle est un batch transactionnel (delete + inserts).
+const D1_CHUNK = 400000;
+
+export class D1BlobStore {
+  constructor(env = {}) {
+    this.db = env.LAB_DB || null;
+    this.enabled = Boolean(this.db && typeof this.db.prepare === 'function');
+    this.kind = 'd1';
+    this.texts = new Map();
+    this.parsed = new Map();
+    this.synced = new Map();
+    this.dirty = new Set();
+    this.loaded = null;
+    this.lastError = null;
+  }
+
+  _chunksOf(text) {
+    const chunks = [];
+    if (!text) return [''];
+    for (let i = 0; i < text.length; i += D1_CHUNK) chunks.push(text.slice(i, i + D1_CHUNK));
+    return chunks;
+  }
+
+  async _getText(file) {
+    if (!this.enabled) return null;
+    const { results } = await this.db.prepare('SELECT text FROM kv_chunks WHERE key = ? ORDER BY idx').bind(file).all();
+    if (!results?.length) return null;
+    return results.map((r) => String(r.text ?? '')).join('');
+  }
+
+  async _getTexts(keys) {
+    const out = new Map();
+    if (!this.enabled) return out;
+    const wanted = [...new Set(keys)];
+    for (let i = 0; i < wanted.length; i += 80) {
+      const batch = wanted.slice(i, i + 80);
+      const placeholders = batch.map(() => '?').join(',');
+      const { results } = await this.db.prepare(`SELECT key, idx, text FROM kv_chunks WHERE key IN (${placeholders}) ORDER BY key, idx`).bind(...batch).all();
+      const acc = new Map();
+      for (const row of results || []) {
+        if (!acc.has(row.key)) acc.set(row.key, []);
+        acc.get(row.key).push(String(row.text ?? ''));
+      }
+      for (const [k, parts] of acc) out.set(k, parts.join(''));
+    }
+    return out;
+  }
+
+  async _putText(file, text) {
+    const chunks = this._chunksOf(text);
+    const stmts = [
+      this.db.prepare('DELETE FROM kv_chunks WHERE key = ?').bind(file),
+      ...chunks.map((chunk, idx) => this.db.prepare('INSERT INTO kv_chunks (key, idx, text) VALUES (?, ?, ?)').bind(file, idx, chunk)),
+    ];
+    if (typeof this.db.batch === 'function') await this.db.batch(stmts);
+    else for (const s of stmts) await s.run();
+  }
+
+  async load() {
+    if (this.loaded) return this.loaded;
+    this.loaded = (async () => {
+      if (!this.enabled) return { loaded: [] };
+      const loaded = [];
+      const accept = (key, text, validate) => {
+        if (typeof text !== 'string' || this.texts.has(key)) return;
+        if (validate) {
+          try {
+            JSON.parse(text);
+          } catch {
+            console.warn(`D1 hydrate: JSON invalide pour ${key}, ligne ignorée`);
+            return;
+          }
+        }
+        this.texts.set(key, text);
+        this.synced.set(key, digestOf(text));
+        loaded.push(key);
+      };
+      const coreKeys = ['lab-meta.json', 'store-meta.json'];
+      const coreTexts = await this._getTexts(coreKeys);
+      for (const key of coreKeys) accept(key, coreTexts.get(key), true);
+      let meta = null;
+      try { meta = JSON.parse(this.texts.get('lab-meta.json') || 'null'); } catch { meta = null; }
+      if (!meta?.dayIndex) accept('lab-observations.json', await this._getText('lab-observations.json'), false);
+      return { loaded };
+    })().catch((err) => {
+      this.lastError = err;
+      this.loaded = null;
+      throw err;
+    });
+    return this.loaded;
+  }
+
+  async refreshCore() {
+    if (!this.enabled) return { refreshed: [] };
+    const refreshed = [];
+    const keys = ['lab-meta.json', 'store-meta.json'].filter((k) => !this.dirty.has(k));
+    const raws = await this._getTexts(keys);
+    for (const key of keys) {
+      const raw = raws.get(key);
+      if (typeof raw !== 'string') continue;
+      try { JSON.parse(raw); } catch { continue; }
+      if (this.texts.get(key) === raw) continue;
+      this.texts.set(key, raw);
+      this.parsed.delete(key);
+      this.synced.set(key, digestOf(raw));
+      refreshed.push(key);
+    }
+    return { refreshed };
+  }
+
+  async loadDays(days) {
+    if (!this.enabled) return { loaded: [] };
+    const wanted = [...new Set((days || []).map((d) => dayKeyOf(d)))].filter((k) => !this.texts.has(k));
+    const raws = await this._getTexts(wanted);
+    const loaded = [];
+    for (const key of wanted) {
+      const raw = raws.get(key);
+      if (typeof raw !== 'string' || this.texts.has(key)) continue;
+      this.texts.set(key, raw);
+      this.synced.set(key, digestOf(raw));
+      loaded.push(key);
+    }
+    return { loaded };
+  }
+
+  dropText(file) {
+    if (this.dirty.has(file)) return;
+    this.texts.delete(file);
+  }
+
+  releaseDay(file) {
+    if (this.dirty.has(file)) return false;
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    return true;
+  }
+
+  async readRemoteRaw(file) {
+    if (!this.enabled) return null;
+    try {
+      const raw = await this._getText(file);
+      return typeof raw === 'string' ? raw : null;
+    } catch (err) {
+      this.lastError = err;
+      return null;
+    }
+  }
+
+  async deleteKey(file) {
+    this.texts.delete(file);
+    this.parsed.delete(file);
+    this.synced.delete(file);
+    this.dirty.delete(file);
+    if (!this.enabled) return { deleted: true };
+    try {
+      await this.db.prepare('DELETE FROM kv_chunks WHERE key = ?').bind(file).run();
+      return { deleted: true };
+    } catch (err) {
+      this.lastError = err;
+      return { deleted: false, error: err?.message || String(err) };
+    }
+  }
+
+  getJson(file, fallback) {
+    if (this.parsed.has(file)) return this.parsed.get(file);
+    const text = this.texts.get(file);
+    if (text === undefined) return fallback;
+    try {
+      const value = JSON.parse(text);
+      this.parsed.set(file, value);
+      return value;
+    } catch {
+      return fallback;
+    }
+  }
+
+  setJson(file, value) {
+    const text = JSON.stringify(value);
+    this.texts.set(file, text);
+    this.parsed.set(file, value);
+    if (this.synced.get(file) !== digestOf(text)) this.dirty.add(file);
+    else this.dirty.delete(file);
+  }
+
+  async flush() {
+    const saved = [];
+    const skipped = [];
+    const errors = [];
+    if (!this.enabled) return { saved, skipped, reason: 'd1 non configuré' };
+    for (const file of STORE_FILES) if (!this.dirty.has(file)) skipped.push(file);
+    const ordered = [
+      ...STORE_FILES.filter((f) => this.dirty.has(f) && f !== 'lab-meta.json'),
+      ...[...this.dirty].filter((f) => !STORE_FILES.includes(f)),
+      ...(this.dirty.has('lab-meta.json') ? ['lab-meta.json'] : []),
+    ];
+    for (const file of ordered) {
+      const text = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (text === undefined) {
+        errors.push({ key: file, error: 'contenu absent au flush' });
+        continue;
+      }
+      try {
+        await this._putText(file, text);
+        this.synced.set(file, digestOf(text));
+        this.dirty.delete(file);
+        saved.push(file);
+      } catch (err) {
+        this.lastError = err;
+        errors.push({ key: file, error: err?.message || String(err) });
+      }
+    }
+    return { saved, skipped, ...(errors.length ? { errors } : {}) };
+  }
+
+  async mergeFlush(file, mergeFn) {
+    if (!this.enabled) return { saved: [], skipped: [file], reason: 'd1 non configuré' };
+    try {
+      const remoteRaw = await this._getText(file);
+      let remote = null;
+      if (typeof remoteRaw === 'string') {
+        try { remote = JSON.parse(remoteRaw); } catch { throw new Error(`D1 mergeFlush ${file}: JSON distant invalide`); }
+      }
+      const localText = this.texts.get(file) ?? (this.parsed.has(file) ? JSON.stringify(this.parsed.get(file)) : undefined);
+      if (localText === undefined) throw new Error(`D1 mergeFlush ${file}: contenu local absent`);
+      let local;
+      try { local = JSON.parse(localText); } catch { throw new Error(`D1 mergeFlush ${file}: JSON local invalide`); }
+      const merged = mergeFn(remote, local);
+      const text = JSON.stringify(merged);
+      await this._putText(file, text);
       this.texts.set(file, text);
       this.parsed.set(file, merged);
       this.synced.set(file, digestOf(text));

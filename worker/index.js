@@ -70,7 +70,7 @@ import {
   recordCreditedPaymentPromo,
 } from '../src/promo.js';
 import { renderLegalPage } from '../site/legal.js';
-import { SupabaseBlobStore, MiniSettings, dayKeyOf } from './store.js';
+import { SupabaseBlobStore, R2BlobStore, D1BlobStore, MiniSettings, dayKeyOf } from './store.js';
 import { delayedMeta, isPubliclyVisible, publicCutoff } from '../src/publicDelay.js';
 import { computeDayCounters, labOutcomeFor, runCollectTick } from './collect.js';
 
@@ -261,7 +261,9 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   // Meme piege workerd que dans store.js : ne jamais extraire la reference
   // globale `fetch` pour l'appeler sans son contexte global.
   const doFetch = fetchImpl ?? ((...args) => fetch(...args));
-  const blobStore = store || new SupabaseBlobStore(env, doFetch);
+  // Magasin : binding D1 prioritaire, puis R2, sinon Supabase (repli).
+  const blobStore = store || (env.LAB_DB ? new D1BlobStore(env) : env.LAB_BUCKET ? new R2BlobStore(env) : new SupabaseBlobStore(env, doFetch));
+  const storageKind = blobStore.kind || 'supabase';
   const settings = new MiniSettings(blobStore);
   const alerts = new TelegramAlerts({ cfg, calibration: settings });
   const promo = createPromoService(settings);
@@ -768,15 +770,27 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
   }
 
   async function mergeAlertsStateBeforeFlush() {
-    if (!blobStore.enabled || typeof blobStore.fetchImpl !== 'function' || typeof blobStore.headers !== 'function') return;
+    if (!blobStore.enabled) return;
+    let raw = null;
+    if (typeof blobStore.readRemoteRaw === 'function') {
+      raw = await blobStore.readRemoteRaw('store-meta.json');
+    } else if (typeof blobStore.fetchImpl === 'function' && typeof blobStore.headers === 'function') {
+      try {
+        const res = await blobStore.fetchImpl(`${blobStore.url}/rest/v1/app_state?select=raw&key=eq.store-meta.json`, {
+          headers: blobStore.headers(),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) return;
+        const rows = await res.json().catch(() => null);
+        raw = rows?.[0]?.raw;
+      } catch (err) {
+        console.error('[worker] fusion etat alertes avant flush impossible:', err?.message || err);
+        return;
+      }
+    } else {
+      return;
+    }
     try {
-      const res = await blobStore.fetchImpl(`${blobStore.url}/rest/v1/app_state?select=raw&key=eq.store-meta.json`, {
-        headers: blobStore.headers(),
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) return;
-      const rows = await res.json().catch(() => null);
-      const raw = rows?.[0]?.raw;
       if (typeof raw !== 'string') return;
       const remoteMeta = JSON.parse(raw);
       const remoteAlertsRaw = remoteMeta?.settings?.telegram_alerts_state;
@@ -1991,7 +2005,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     // --- Santé ---
     if (method === 'GET' && routePath === '/api/ready') {
       const problems = [];
-      if (!blobStore.enabled) problems.push('stockage Supabase inactif (configuration manquante)');
+      if (!blobStore.enabled) problems.push(`stockage ${storageKind === 'r2' ? 'R2' : storageKind === 'd1' ? 'D1' : 'Supabase'} inactif (configuration manquante)`);
       const persistence = settings.getPersistenceStatus?.();
       if (persistence && persistence.etat !== 'ok') problems.push('persistance en erreur');
       const inGrace = Date.now() - startedAt < 120_000;
@@ -2002,7 +2016,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       return jsonRes({
         ok: problems.length === 0,
         ...(problems.length ? { problems } : {}),
-        storage: blobStore.enabled ? 'supabase' : 'local',
+        storage: blobStore.enabled ? storageKind : 'local',
         persistence: persistence?.etat || 'unknown',
       }, problems.length ? 503 : 200);
     }

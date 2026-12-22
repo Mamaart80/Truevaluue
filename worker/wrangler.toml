@@ -20,6 +20,14 @@ not_found_handling = "single-page-application"
 [observability]
 enabled = true
 
+# Stockage des donnees (migration Supabase -> D1) : binding prioritaire
+# dans worker/store.js quand LAB_DB est present ; repli R2 (LAB_BUCKET)
+# puis Supabase. La table kv_chunks est creee par worker/d1-schema.sql.
+[[d1_databases]]
+binding = "LAB_DB"
+database_name = "truevalue-lab"
+database_id = "203a31ac-585c-4724-8098-91ca26f52d70"
+
 # Optimisations tier gratuit (voir docs/CLOUDFLARE_MIGRATION.md) :
 # - retention 90 jours : a ~60 observations/jour, le magasin reste
 #   quelques Mo ; a 365 jours il depasserait la memoire d'isolate (128 Mo)
