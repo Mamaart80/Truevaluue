@@ -33,6 +33,7 @@ import {
 } from '../src/observatoire.js';
 import { createOddsAggregator } from '../src/odds.js';
 import { detectSchemas } from '../src/detecteur.js';
+import { overviewFromD1 } from './d1-reads.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -830,6 +831,35 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
 
   async function handleOverview(delayed = false) {
     const now = Date.now();
+    // Phase 2b : lecture SQL des tables normalisées quand le binding D1 est
+    // présent ; tout échec retombe sur les chemins blob ci-dessous.
+    if (env.LAB_DB) {
+      try {
+        await ensureLoaded();
+        const agg = await overviewFromD1(env.LAB_DB, { delayed, now });
+        if (agg) {
+          return {
+            ok: true,
+            version: configurationVersion(labOptions),
+            source: getClient()?.status?.() || { nom: 'flashscore', active: false },
+            observations: agg.observations,
+            couverture: agg.couverture,
+            signatures_completes: agg.signatures_completes,
+            profils_incoherents: agg.profils_incoherents,
+            resultats_verifies: agg.resultats_verifies,
+            resultats_conflicts: agg.resultats_conflicts,
+            resultats_non_verifies: agg.resultats_non_verifies,
+            periode: agg.periode,
+            periode_jouee: agg.periode_jouee,
+            derniere_collecte: labStore.meta?.collectedAt || null,
+            seuils: labOptions,
+            ...(delayed ? { retard: delayedMeta(now, { observations_masquees: agg.masquees }) } : {}),
+          };
+        }
+      } catch (err) {
+        console.error('[worker] overview SQL D1 impossible, repli blob:', err?.message || err);
+      }
+    }
     const dayIndex = labStore.meta?.dayIndex;
     // Tant que les compteurs n'ont pas ete recalcules sur les observations
     // dedupliquees, ne pas servir leurs totaux (ils comptent les doublons).

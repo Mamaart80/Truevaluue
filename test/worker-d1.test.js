@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createWorkerApp } from '../worker/index.js';
 import { D1BlobStore, MiniSettings, dayKeyOf } from '../worker/store.js';
 import { obsToRows, writeNormalizedObs, deleteNormalizedDay } from '../worker/d1-normalized.js';
+import { overviewFromD1 } from '../worker/d1-reads.js';
 
 const ENV = {
   ADMIN_PASSCODE: 'admin-pass-test',
@@ -28,6 +29,10 @@ class FakeStmt {
 
   async all() {
     return { results: this.db._select(this.sql, this.params) };
+  }
+
+  async first() {
+    return (await this.all()).results[0] ?? null;
   }
 
   async run() {
@@ -61,7 +66,51 @@ class FakeD1Database {
     return [...chunks.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t).join('');
   }
 
-  _select(sql, params) {
+  _visible(matchParams, cutoff) {
+    const start = String(matchParams[2] || '').includes('T') ? String(matchParams[2]) : `${matchParams[1]}T23:59:59.999Z`;
+    return start <= cutoff;
+  }
+
+  _select(sqlRaw, params) {
+    const sql = sqlRaw.replace(/\s+/g, ' ').trim();
+    if (sql.startsWith('SELECT COUNT(*) AS n, COALESCE(SUM(signature_complet)')) {
+      const delayed = sql.includes('CASE WHEN date LIKE');
+      const cutoff = delayed ? params[0] : null;
+      const rows = [...this.matches.values()].filter((p) => !delayed || this._visible(p, cutoff));
+      const sum = (fn) => rows.reduce((a, p) => a + fn(p), 0);
+      const played = rows.filter((p) => p[8] != null && p[9] != null && p[12] !== 0);
+      return [{
+        n: rows.length,
+        complet: sum((p) => p[14] || 0),
+        incoherent: sum((p) => (p[15] === 0 ? 1 : 0)),
+        verifies: sum((p) => (p[12] === 1 ? 1 : 0)),
+        conflicts: sum((p) => (p[12] === 0 ? 1 : 0)),
+        non_verifies: sum((p) => (p[12] == null ? 1 : 0)),
+        mn: rows.length ? rows.map((p) => p[1]).sort()[0] : null,
+        mx: rows.length ? rows.map((p) => p[1]).sort().at(-1) : null,
+        pmn: played.length ? played.map((p) => p[1]).sort()[0] : null,
+        pmx: played.length ? played.map((p) => p[1]).sort().at(-1) : null,
+      }];
+    }
+    if (sql === 'SELECT COUNT(*) AS n FROM matches') {
+      return [{ n: this.matches.size }];
+    }
+    if (sql.startsWith('SELECT s.market AS market, COUNT(DISTINCT')) {
+      const delayed = sql.includes("m.date LIKE");
+      const cutoff = delayed ? params[0] : null;
+      const matchByKey = new Map([...this.matches.values()].map((p) => [`${p[0]}|${p[1]}`, p]));
+      const seen = new Map();
+      for (const s of this.sides.values()) {
+        if (s[4] == null) continue;
+        const match = matchByKey.get(`${s[0]}|${s[1]}`);
+        if (!match || (delayed && !this._visible(match, cutoff))) continue;
+        const key = `${s[2]}|${s[0]}|${s[1]}`;
+        if (!seen.has(key)) seen.set(key, s[2]);
+      }
+      const counts = {};
+      for (const market of seen.values()) counts[market] = (counts[market] || 0) + 1;
+      return Object.entries(counts).map(([market, n]) => ({ market, n }));
+    }
     if (sql.startsWith('SELECT text FROM kv_chunks WHERE key = ?')) {
       const chunks = this.rows.get(params[0]);
       if (!chunks) return [];
@@ -293,6 +342,36 @@ test('D1 : erreur d’écriture remontée au statut de persistance', async () =>
   const res = await settings.flush();
   assert.ok(res.errors?.length);
   assert.equal(settings.getPersistenceStatus().etat, 'degrade');
+});
+
+test('D1 lecture : overviewFromD1 agrège les tables normalisées', async () => {
+  const db = new FakeD1Database({});
+  await writeNormalizedObs(db, [seedObservation(0), seedObservation(1)]);
+  const agg = await overviewFromD1(db, { delayed: false, now: Date.now() });
+  assert.ok(agg);
+  assert.equal(agg.observations, 2);
+  assert.equal(agg.couverture['1x2'], 2);
+  assert.equal(agg.signatures_completes, 2);
+  assert.equal(agg.resultats_verifies, 1);
+  assert.equal(agg.resultats_non_verifies, 1);
+  assert.ok(agg.periode?.min && agg.periode_jouee?.min);
+  // Vue retardée : matchs d'hier (date seule) pas encore visibles à 48 h.
+  const delayedAgg = await overviewFromD1(db, { delayed: true, now: Date.now() });
+  assert.equal(delayedAgg, null, 'aucune ligne publique : repli blob côté handler');
+});
+
+test('Worker D1 : /overview servi par SQL quand les tables sont alimentées', async () => {
+  const db = new FakeD1Database({});
+  await writeNormalizedObs(db, [seedObservation(0), seedObservation(1)]);
+  const app = createWorkerApp({
+    env: { ...ENV, LAB_DB: db },
+    fetchImpl: async () => { throw new Error('réseau interdit en test'); },
+  });
+  const overview = await call(app, '/api/lab/v2/overview');
+  assert.equal(overview.status, 200);
+  assert.equal(overview.json.observations, 2);
+  assert.equal(overview.json.couverture['1x2'], 2);
+  assert.equal(overview.json.resultats_verifies, 1);
 });
 
 test('D1 normalisé : obsToRows, écritures idempotentes et suppression par jour', async () => {
