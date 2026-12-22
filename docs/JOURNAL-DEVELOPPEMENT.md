@@ -261,3 +261,106 @@ ce journal garde la trace des sessions et des arbitrages.
   `/api/lab/v2/detector` 200.
 - Commit et push sur la branche `fix/observatoire-finitions` (exclut le
 dossier `marketing/`, hors périmètre).
+
+## 2026-12-21 — Migration du stockage Supabase vers Cloudflare R2 (local)
+
+- Panne constatée en prod : toutes les routes de données renvoient 503
+  « Stockage temporairement indisponible ». Cause : le projet Supabase
+  `edkpnygommpshwwtdjkw` répond 402 `exceed_egress_quota` (quota de sortie
+  dépassé, service restreint côté facturation). Aucun correctif possible
+  côté code tant que Supabase bloque le projet.
+- Solution retenue (gratuite, même compte que le Worker) : stockage sur
+  Cloudflare R2 (10 Go gratuits, pas de coût de sortie). Travail fait en
+  local uniquement, aucun déploiement, aucune clé Supabase retirée.
+- `worker/store.js` : nouvelle classe `R2BlobStore`, même surface que
+  `SupabaseBlobStore` (load, refreshCore, loadDays, dropText, releaseDay,
+  deleteKey, getJson, setJson, flush, mergeFlush, readRemoteRaw), un objet
+  par clé (`lab-meta.json`, `store-meta.json`, `lab-day-<date>.json`,
+  `lab-observations.json`). `kind` vaut `supabase` ou `r2`.
+- `worker/index.js` : binding `env.LAB_BUCKET` prioritaire sur Supabase ;
+  `/api/ready` affiche `storage: "r2"` ; la fusion d'état des alertes
+  avant flush lit le distant via `readRemoteRaw` (R2) ou la requête REST
+  Supabase (inchangé).
+- `worker/wrangler.toml` : binding R2 `LAB_BUCKET` / bucket `truevalue-lab`
+  déclaré (commentaire : créer le bucket distant avant tout déploiement).
+  En local, `wrangler dev` simule le bucket.
+- Vérification avec le vrai backup local
+  (`backups/app_state-2026-12-21T19-25-49-276Z.json`, 29 objets importés
+  dont 26 fichiers-jours) dans un bucket mémoire : `/api/ready` 200
+  (`storage: r2`), `/api/lab/v2/overview` 200 (1 316 observations,
+  8 marchés), `/api/lab/v2/matches` 200, `/api/lab/v2/detector` 200
+  (65 candidats).
+- Tests : `test/worker-r2.test.js` (5 tests : chargement/flush/relecture,
+  fichiers-jours et suppression, mergeFlush, Worker R2 de bout en bout,
+  erreur d'écriture). `npm run build`, `npm run lint`, `npm test`
+  (280/280) verts.
+- Reste à faire : créer le bucket distant, importer les objets du backup,
+  vérifier en préprod, puis déployer et retirer les secrets Supabase du
+  Worker.
+
+## 2026-12-22 — Diagnostic du quota de sortie Supabase et préparation de la refonte SQL
+
+- Constat : 34,39 Go de sortie consommés sur 5 Go (cycle du 30/11 au 30/12),
+  environ 2 à 4 Go par jour récemment. Le projet Supabase répond toujours
+  402 `exceed_egress_quota`.
+- Mesure locale sur le backup du 21/12 (26 jours, 1 653 observations,
+  20,58 Mo de fichiers-jours) et lecture du code `worker/`, `src/`,
+  `server.js`. Aucun accès aux journaux de production ; aucune action sur
+  la base de production.
+- Sources de sortie identifiées :
+  - cron chaque minute (~1,8 Mo/tick, ~2,6 Go/jour) : jours futurs pour les
+    alertes retéléchargés à chaque tick (`loadDays` puis `dropText`,
+    1,22 Mo/tick ≈ 1,76 Go/j) ; `alert_stats_snapshot` périmé toutes les
+    30 min recharge tous les jours (20,58 Mo × 48 ≈ 0,99 Go/j) ;
+    `refreshCore` 48,9 Ko par tick (70 Mo/j) ; `store-meta.json` relu deux
+    fois par tick (59 Mo/j) ; chargements pour la collecte (~30–60 Mo/j).
+  - requêtes HTTP : `refreshCore` 48,9 Ko à chaque requête ; routes
+    `configurations`, `performance`, `patterns`, `odds`, `detector`
+    retéléchargent tous les fichiers-jours (20,58 Mo) à chaque requête
+    même à chaud (`releaseDay` vide le cache) ; `overview`, `matches`,
+    `movements`, `convergences`, `contradictions`, `compare` chargent tous
+    les jours au premier appel d'isolat (le drapeau
+    `dayIndexCrossDayDupes=true` désactive le chemin compteurs).
+- Constat vérifié dans le code : le mouvement du favori est perdu sur le
+  Worker pour les motifs et le Détecteur (`lightObservation` supprime
+  `snapshots` dans `forEachDayLight`, donc `variationFromSnapshots` renvoie
+  toujours `null`). `handleMovements` garde les snapshots complets.
+- Proposé (en attente de validation, aucun code modifié) :
+  - hotfix immédiat sans changement de schéma : cache des jours futurs
+    d'alertes, seuil des stats d'alertes porté à 24 h, écriture
+    `store-meta` seulement si changement (et une seule lecture par tick),
+    `refreshCore` limité à 1×/5 min par isolat, TTL du cache edge des
+    routes lourdes à 1 h et cache edge des routes publiques ; option
+    temporaire : cron toutes les 5 min.
+  - refonte Supabase : tables `matches`, `odds`, `snapshots`,
+    `subscriptions`, `settings`, alertes, paiements, agrégats ; RLS activée
+    partout, accès `service_role` uniquement ; agrégats SQL + `pg_cron`
+    (p-values et FDR gardés en JavaScript sur des totaux compacts) ;
+    pagination côté base ; plan de migration en commits (schéma, import,
+    double écriture, comparaison, bascule route par route, retour arrière).
+- Vérifications : aucune modification de code, aucun commit, aucun
+  déploiement. La migration R2 locale non commitée reste dans l'arbre de
+  travail, séparée de ce travail Supabase.
+- Reste à faire : validation de l'utilisateur, puis hotfix immédiat ;
+  ensuite schéma SQL et taille estimée (90 et 365 jours) à valider avant
+  toute implémentation.
+
+## 2026-12-22 — Étude de migration des données vers Cloudflare D1
+
+- À la demande de l'utilisateur : étude avant tout code (`docs/PLAN-MIGRATION-D1.md`),
+  limites officielles D1/R2 vérifiées le jour même, volumes mesurés sur le
+  backup local (1 316 observations uniques dédupliquées, ~50/jour, 14,2
+  issues et 80,7 snapshots par match, 12,1 Ko de JSON par match).
+- Résultat chiffré : en gratuit, D1 plafonne à 500 Mo/base, 5 M de lectures
+  et 100 000 écritures par jour. Notre régime normalisé borné tiendrait en
+  ~7 000 écritures/jour (pic ~20 000) et ~60–90 Mo à rétention 90 j ;
+  le mode blob tient en ~26 lignes lues par requête lourde. Le vrai risque
+  n'est pas le stockage mais les scans complets en lecture (d'où les
+  agrégats incrémentaux en phase 2) et l'append-all des snapshots les jours
+  de pic.
+- Recommandation de l'étude : phase 1 en mode blob D1 (même interface que
+  le store R2 déjà en place) pour éviter une double migration de support,
+  ou R2 si la priorité est de rouvrir la prod au plus vite ; phase 2 en
+  normalisé + agrégats, bascule route par route, élagage budgété.
+  Arbitrage utilisateur en attente (support de phase 1, rétention
+  90 j vs 365 j/Workers Paid, politique snapshots).
