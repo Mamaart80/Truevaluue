@@ -426,3 +426,29 @@ dossier `marketing/`, hors périmètre).
   comparaisons avant/après, agrégats incrémentaux si les scans SQL
   menacent le quota de lectures, puis arrêt de la double écriture blob et
   retrait des secrets Supabase.
+
+## 2026-12-22 — D1 phase 2b : lecture SQL de l'overview
+
+- `worker/d1-reads.js` : `overviewFromD1` reproduit les définitions du
+  handler blob (compteurs, couverture par marché sur les probabilités
+  présentes, périodes jouées, masquées de la vue retardée) en 2–3 requêtes
+  agrégées indexées sur `matches`/`sides`. Le filtre public 48 h SQL
+  équivaut à `isPubliclyVisible` (date complète si présente, sinon fin du
+  jour UTC).
+- Bascule dans `handleOverview` du Worker : tentative SQL d'abord, tout
+  échec journalisé puis repli automatique sur les chemins blob existants
+  (compteurs `dayIndex` puis chargement complet). Aucun changement visible
+  côté client.
+- Parité vérifiée avant déploiement sur les données réelles : agrégats SQL
+  distants = overview blob (1 204 observations publiques, 1 186 signatures
+  complètes, 829 résultats vérifiés). Tests : unité `overviewFromD1` sur
+  faux D1, bout-en-bout Worker servi par SQL, repli blob inchangé quand les
+  tables sont vides ; suite 289/289, `verify:ui`/`audit:ui` verts.
+- Déployé : version Worker `57159cf0-a859-4ea1-b2a2-59e3bf0e7f09`.
+  Vérifié en prod : overview 200 avec les mêmes comptes, détecteur
+  toujours servi par le blob, aucune erreur « overview SQL » dans les logs
+  pendant un appel réel tracé au tail.
+- Reste à faire : bascule des lectures suivantes route par route (matchs,
+  mouvements, configurations/performance, patterns/détecteur), agrégats
+  incrémentaux si les scans SQL menacent le quota de lectures, puis arrêt
+  de la double écriture blob et retrait des secrets Supabase.
