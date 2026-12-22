@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createWorkerApp } from '../worker/index.js';
 import { D1BlobStore, MiniSettings, dayKeyOf } from '../worker/store.js';
 import { obsToRows, writeNormalizedObs, deleteNormalizedDay } from '../worker/d1-normalized.js';
-import { overviewFromD1, matchesFromD1 } from '../worker/d1-reads.js';
+import { overviewFromD1, matchesFromD1, movementsFromD1 } from '../worker/d1-reads.js';
 
 const ENV = {
   ADMIN_PASSCODE: 'admin-pass-test',
@@ -509,6 +509,40 @@ test('matchesFromD1 : comptes, phases, filtres et pagination sur SQLite réel', 
 
   const sourceAutre = await matchesFromD1(db, q({ source: 'historique' }), { delayed: false, now: MATCH_NOW });
   assert.equal(sourceAutre, null, 'source non flashscore : repli blob');
+});
+
+test('movementsFromD1 : détail toutes issues, liste filtrée par code, repli sans filtre', async () => {
+  const db = sqliteD1();
+  const snap = (side, phase, at, probPct) => ({ at, phase, market: '1x2', side, probPct });
+  const obsA = {
+    ...matchObs('A', { date: '2026-11-20T20:00:00.000Z', code: '1 | Oui | 1 | G2' }),
+    snapshots: [
+      snap('1', 'opening', '2026-11-20T10:00:00.000Z', 50), snap('1', 'close', '2026-11-20T11:00:00.000Z', 60),
+      snap('X', 'opening', '2026-11-20T10:00:00.000Z', 25), snap('X', 'close', '2026-11-20T11:00:00.000Z', 24),
+      snap('2', 'opening', '2026-11-20T10:00:00.000Z', 20), snap('2', 'close', '2026-11-20T11:00:00.000Z', 16),
+    ],
+  };
+  const obsB = {
+    ...matchObs('B', { date: '2026-11-20T18:00:00.000Z', code: '2 | Non | 2 | G1' }),
+    snapshots: [snap('1', 'opening', '2026-11-20T10:00:00.000Z', 40), snap('1', 'close', '2026-11-20T11:00:00.000Z', 70)],
+  };
+  await writeNormalizedObs(db, [obsA, obsB]);
+
+  const detail = await movementsFromD1(db, new URLSearchParams({ fixtureId: 'A', vue: 'detail' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(detail.total, 3);
+  assert.deepEqual(detail.items.map((i) => i.side), ['1', '2', 'X']);
+  assert.equal(detail.items[0].state, 'hausse_forte');
+  assert.equal(detail.items[0].points.length, 2);
+  assert.equal(detail.items[0].delaiAvantCoupEnvoiH, 9, 'coup d’envoi 20:00, dernier relevé 11:00');
+
+  const liste = await movementsFromD1(db, new URLSearchParams({ code: '1 | Oui | * | G2' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(liste.total, 1, 'un match × marché après déduplication, B hors masque');
+  assert.equal(liste.items[0].fixtureId, 'A');
+  assert.equal(liste.items[0].deltaPp, 10);
+  assert.deepEqual(liste.items[0].points, [], 'mode liste : points omis (agrégats)');
+
+  const sansFiltre = await movementsFromD1(db, new URLSearchParams({ limit: '5' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(sansFiltre, null, 'liste sans filtre : repli blob (scan évité)');
 });
 
 test('Worker D1 : /matches servi par SQL quand les tables sont alimentées', async () => {

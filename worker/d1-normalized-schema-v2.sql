@@ -27,3 +27,4 @@ ALTER TABLE matches ADD COLUMN sig3 TEXT GENERATED ALWAYS AS (
                       instr(substr(substr(signature_code || ' | ', instr(signature_code || ' | ', ' | ') + 3),
                                    instr(substr(signature_code || ' | ', instr(signature_code || ' | ', ' | ') + 3), ' | ') + 3), ' | ') + 3), ' | ') - 1)
 ) VIRTUAL;
+CREATE INDEX IF NOT EXISTS idx_matches_sig ON matches(sig0, sig1, sig2, sig3);

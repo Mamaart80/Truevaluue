@@ -5,7 +5,7 @@
 
 import { LAB_MARKETS } from './collect.js';
 import { PUBLIC_DELAY_MS } from '../src/publicDelay.js';
-import { UPCOMING_GRACE_MS } from '../src/observatoire.js';
+import { UPCOMING_GRACE_MS, variationFromSnapshots, hoursBeforeKickoff, kickoffFromDate } from '../src/observatoire.js';
 
 const VISIBILITY = `(CASE WHEN date LIKE '%T%' THEN date ELSE date_day || 'T23:59:59.999Z' END) <= ?`;
 
@@ -197,4 +197,100 @@ export async function matchesFromD1(db, q, { delayed = false, now = Date.now() }
     source: sourceFilter,
     matchs: (pageRes?.results || []).map(toSummary),
   };
+}
+
+// Mouvements depuis les snapshots normalisés.
+// - Détail (fixture + vue=detail) : points complets par issue, variation
+//   calculée par le même moteur pur que le blob — sémantique identique.
+// - Liste avec filtre code : agrégats par issue (ouverture/fermeture/min/max)
+//   puis déduplication plus forte variation côté JS ; volatilité et
+//   renversement non calculables depuis les seuls agrégats (null), points
+//   omis (les listes ne les affichent pas).
+// - Liste sans filtre : retourne null (repli blob) pour éviter un scan
+//   complet des snapshots à chaque exécution.
+export async function movementsFromD1(db, q, { delayed = false, now = Date.now() } = {}) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const codeFilter = String(q.get('code') || '');
+  const fixtureFilter = String(q.get('fixtureId') || '');
+  const detail = String(q.get('vue') || '') === 'detail' && Boolean(fixtureFilter);
+  if (!detail && !codeFilter) return null;
+  const parsedLimit = Number.parseInt(String(q.get('limit')), 10);
+  const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+  const cutoffIso = new Date(now - PUBLIC_DELAY_MS).toISOString();
+  const clauses = [];
+  const params = [];
+  const add = (sql, ...ps) => { clauses.push(sql); params.push(...ps); };
+  if (fixtureFilter) add('m.fixture_id = ?', fixtureFilter);
+  if (codeFilter) {
+    for (const [i, part] of codeFilter.split('|').map((p) => p.trim()).entries()) {
+      if (part && part !== '*' && part !== '?' && i < 4) add(`m.sig${i} = ?`, part);
+    }
+  }
+  if (delayed) add(`(CASE WHEN m.date LIKE '%T%' THEN m.date ELSE m.date_day || 'T23:59:59.999Z' END) <= ?`, cutoffIso);
+  const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+
+  if (detail) {
+    const res = await db.prepare(
+      `SELECT s.market, s.side, s.phase, s.at, s.prob_pct, m.fixture_id, m.home, m.away, m.league, m.date, m.signature_code, m.kickoff_at
+       FROM matches m JOIN snapshots s ON s.fixture_id = m.fixture_id AND s.date_day = m.date_day${where}
+       ORDER BY s.market, s.side, s.at`
+    ).bind(...params).all();
+    const bySide = new Map();
+    for (const r of res?.results || []) {
+      const key = `${r.market}|${r.side}`;
+      if (!bySide.has(key)) bySide.set(key, []);
+      bySide.get(key).push({ at: r.at, phase: r.phase, market: r.market, side: r.side, probPct: r.prob_pct });
+    }
+    const items = [];
+    for (const [key, points] of bySide) {
+      const variation = variationFromSnapshots(points);
+      if (!variation) continue;
+      const [market, side] = key.split('|');
+      const first = res.results.find((r) => r.market === market && r.side === side);
+      items.push({
+        fixtureId: first.fixture_id, home: first.home, away: first.away, league: first.league, date: first.date,
+        code: first.signature_code || null, market, side, ...variation,
+        delaiAvantCoupEnvoiH: hoursBeforeKickoff(first.kickoff_at || kickoffFromDate(first.date), variation.points?.at(-1)?.at),
+      });
+    }
+    items.sort((a, b) => (LAB_MARKETS.indexOf(a.market) - LAB_MARKETS.indexOf(b.market)) || String(a.side).localeCompare(String(b.side)));
+    return { ok: true, total: items.length, items: items.slice(0, limit) };
+  }
+
+  const aggSql = `SELECT m.fixture_id, m.home, m.away, m.league, m.date, m.signature_code, m.kickoff_at, s.market, s.side,
+      COUNT(*) AS npoints, MIN(s.prob_pct) AS min_pct, MAX(s.prob_pct) AS max_pct,
+      (SELECT s2.prob_pct FROM snapshots s2 WHERE s2.fixture_id = s.fixture_id AND s2.date_day = s.date_day AND s2.market = s.market AND s2.side = s.side AND s2.phase = 'opening' ORDER BY s2.at ASC, s2.rowid ASC LIMIT 1) AS open_phase_pct,
+      (SELECT s3.prob_pct FROM snapshots s3 WHERE s3.fixture_id = s.fixture_id AND s3.date_day = s.date_day AND s3.market = s.market AND s3.side = s.side ORDER BY s3.at ASC, s3.rowid ASC LIMIT 1) AS first_pct,
+      (SELECT s4.prob_pct FROM snapshots s4 WHERE s4.fixture_id = s.fixture_id AND s4.date_day = s.date_day AND s4.market = s.market AND s4.side = s.side ORDER BY s4.at DESC, s4.rowid DESC LIMIT 1) AS last_pct,
+      (SELECT s5.at FROM snapshots s5 WHERE s5.fixture_id = s.fixture_id AND s5.date_day = s.date_day AND s5.market = s.market AND s5.side = s.side ORDER BY s5.at DESC, s5.rowid DESC LIMIT 1) AS last_at
+    FROM matches m JOIN snapshots s ON s.fixture_id = m.fixture_id AND s.date_day = m.date_day${where}
+    GROUP BY s.fixture_id, s.date_day, s.market, s.side
+    HAVING COUNT(*) >= 2`;
+  const aggRes = await db.prepare(aggSql).bind(...params).all();
+  const round1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+  const byPair = new Map();
+  for (const r of aggRes?.results || []) {
+    const openPct = r.open_phase_pct ?? r.first_pct;
+    const closePct = r.last_pct;
+    if (openPct == null || closePct == null) continue;
+    const deltaPp = round1(closePct - openPct);
+    const amplitudePct = openPct > 0 ? round1((deltaPp / openPct) * 100) : null;
+    let state = 'stable';
+    if (Math.abs(amplitudePct ?? 0) >= 5 && Math.abs(deltaPp) >= 2) state = deltaPp > 0 ? 'hausse_forte' : 'baisse_forte';
+    else if (Math.abs(amplitudePct ?? 0) >= 1.5) state = deltaPp > 0 ? 'hausse_faible' : 'baisse_faible';
+    const it = {
+      fixtureId: r.fixture_id, home: r.home, away: r.away, league: r.league, date: r.date,
+      code: r.signature_code || null, market: r.market, side: r.side,
+      state, openPct, closePct, deltaPp, amplitudePct,
+      basis: 'ouverture_derniere_collecte', snapshots: Number(r.npoints) || 0,
+      points: [], amplitudePp: round1(r.max_pct - r.min_pct), volatilitePp: null, renversement: null,
+      delaiAvantCoupEnvoiH: hoursBeforeKickoff(r.kickoff_at || kickoffFromDate(r.date), r.last_at),
+    };
+    const k = `${it.fixtureId}|${it.market}`;
+    const cur = byPair.get(k);
+    if (!cur || Math.abs(it.deltaPp || 0) > Math.abs(cur.deltaPp || 0)) byPair.set(k, it);
+  }
+  const filtered = [...byPair.values()]
+    .sort((a, b) => Math.abs(b.deltaPp || 0) - Math.abs(a.deltaPp || 0) || String(b.date || '').localeCompare(String(a.date || '')));
+  return { ok: true, total: filtered.length, items: filtered.slice(0, limit) };
 }

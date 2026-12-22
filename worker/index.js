@@ -33,7 +33,7 @@ import {
 } from '../src/observatoire.js';
 import { createOddsAggregator } from '../src/odds.js';
 import { detectSchemas } from '../src/detecteur.js';
-import { overviewFromD1, matchesFromD1 } from './d1-reads.js';
+import { overviewFromD1, matchesFromD1, movementsFromD1 } from './d1-reads.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -1580,12 +1580,21 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
-  function handleMovements(q, delayed = false) {
+  async function handleMovements(q, delayed = false) {
     const now = Date.now();
     const parsedLimitKey = Number.parseInt(String(q.get('limit')), 10);
     const limitKey = Number.isFinite(parsedLimitKey) ? Math.min(500, Math.max(1, parsedLimitKey)) : 100;
     const scope = delayed ? 'delayed' : 'full';
-    return cachedLab(`movements:${scope}:${q.get('code') || ''}:${q.get('fixtureId') || ''}:${limitKey}:${q.get('vue') || ''}`, () => {
+    return cachedLab(`movements:${scope}:${q.get('code') || ''}:${q.get('fixtureId') || ''}:${limitKey}:${q.get('vue') || ''}`, async () => {
+      if (env.LAB_DB) {
+        try {
+          const sqlRes = await movementsFromD1(env.LAB_DB, q, { delayed, now });
+          if (sqlRes) return { ...sqlRes, ...(delayed ? { retard: delayedMeta(now) } : {}) };
+        } catch (err) {
+          console.error('[worker] movements SQL D1 impossible, repli blob:', err?.message || err);
+        }
+      }
+      await ensureObservationsWithRetry();
       const items = [];
       for (const o of (labStore.observations || []).filter((x) => !delayed || isPubliclyVisible(x, now))) {
         const bySide = new Map();
@@ -1933,7 +1942,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
       const hit = await cacheApi.match(key);
       if (hit) return hit;
     } catch { /* cache indisponible : calcul direct */ }
-    const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance') || routePath.endsWith('/odds');
+    const heavy = routePath.endsWith('/configurations') || routePath.endsWith('/performance') || routePath.endsWith('/odds') || routePath.endsWith('/patterns') || routePath.endsWith('/detector') || routePath.endsWith('/movements');
     let payload;
     try {
       payload = heavy ? await serializedAnalytics(build) : await build();
@@ -2110,6 +2119,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
         || routePath === '/api/lab/v2/patterns'
         || routePath === '/api/lab/v2/odds'
         || routePath === '/api/lab/v2/detector'
+        || routePath === '/api/lab/v2/movements'
       );
       if (!skipFullLoad) {
         try {
