@@ -1,6 +1,13 @@
 # Étude — Migration des données vers Cloudflare D1
 
-Étude du 22 décembre 2026, aucun code modifié. Sources : limites officielles
+Étude du 22 décembre 2026. **Statut au 22/12/2026 : migration terminée** —
+phase 1 blob déployée (`772a1faf`), phase 2a double écriture (`86ecf549`),
+phase 2b lectures SQL overview/matchs/mouvements/configurations/
+performance/patterns/détecteur (`57159cf0` → `5dc8ddc3`), arrêt des
+écritures blob des fichiers-jours et retrait des secrets Supabase du Worker
+vérifiés en prod. Seuls les agrégats incrémentaux restent différés
+(conditionnels à la croissance du trafic ; les lectures mesurées tiennent
+dans le quota gratuit à rétention 90 j). Sources : limites officielles
 Cloudflare D1/R2 (docs vérifiées le 22/12/2026), mesures sur le backup local
 du 21/12 (`backups/app_state-2026-12-21T19-25-49-276Z.json`), code `worker/`.
 

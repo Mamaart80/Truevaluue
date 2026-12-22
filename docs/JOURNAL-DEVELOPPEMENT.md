@@ -518,3 +518,39 @@ dossier `marketing/`, hors périmètre).
 - Reste à faire : configurations/performance/patterns/détecteur en SQL
   (agrégats incrémentaux si le trafic les menace), puis arrêt de la
   double écriture blob et retrait des secrets Supabase.
+
+## 2026-12-22 — D1 phase 2 terminée : lectures lourdes SQL, arrêt du blob, secrets retirés
+
+- Routes lourdes basculées sur les tables normalisées via
+  `fetchLightObservations` (`worker/d1-reads.js`) : reconstruction des
+  observations légères (matchs + issues + snapshots 1X2 pour les familles
+  mouvement) puis **agrégations JS existantes inchangées** — parité par
+  construction, repli blob automatique en cas d'erreur SQL. Configurations,
+  performance, patterns et détecteur lisent désormais D1 normalisé ;
+  meta/réglages restent en `kv_chunks`.
+- Parité prod avant/après (avant déploiement = blob, après = SQL) :
+  configurations (20 entrées, première `1 | Oui | 1 | G3` n=202, taux
+  60,2), performance 1X2 (n=1 160, taux 54,1, Brier 0,2269, ROI −11,72),
+  patterns (6 tests, premier significatif `1 | Oui | X | G3` q=0,0006) —
+  identiques. Détecteur : mêmes 52 tests et premier candidat ; les
+  familles mouvement, inactives en blob (snapshots retirés par la
+  projection légère), restent sans candidat ≥30 à ce jour.
+- Arrêt de la double écriture blob : en mode jours, `persistLab` ne
+  réécrit plus les fichiers-jours quand la double écriture normalisée est
+  active (compteurs `dayIndex` toujours maintenus pour la méta).
+  Vérifié en prod : tick « terminé » avec `stockage: []`, nombre de
+  chunks blob inchangé (411), snapshots normalisés en croissance
+  continue (+1 002 sur un tick observé en phase 2a). Rollback éventuel :
+  redéployer la version précédente (les fichiers-jours blob sont figés au
+  22/12, les tables normalisées restent la donnée à jour).
+- Secrets `SUPABASE_URL` / `SUPABASE_SECRET_KEY` supprimés du Worker
+  (vérifié après coup : `/api/ready` toujours `storage: "d1"`,
+  overview 200). Le code conserve le repli Supabase/R2 si un binding
+  réapparaît, sans effet en l'absence d'env.
+- Suite complète 293/293, `verify:ui`/`audit:ui` verts avant chaque
+  déploiement. Versions déployées : `30463527` (lourdes SQL), `474e9a14`
+  (arrêt blob) — tête `main`=`fix/observatoire-finitions` alignées.
+- Reste à faire (conditionnel, non bloquant) : agrégats incrémentaux si
+  les lectures mesurées approchent le quota gratuit au trafic réel ;
+  politique snapshots bornée déjà en place côté écritures (points complets
+  des re-collectes, élagage historique à l'import).
