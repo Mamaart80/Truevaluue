@@ -364,3 +364,35 @@ dossier `marketing/`, hors périmètre).
   normalisé + agrégats, bascule route par route, élagage budgété.
   Arbitrage utilisateur en attente (support de phase 1, rétention
   90 j vs 365 j/Workers Paid, politique snapshots).
+
+## 2026-12-22 — Bascule du stockage de production vers D1 (blob)
+
+- Décision utilisateur : pas de R2 (activation impossible sans moyen de
+  paiement sur le compte) → phase 1 D1 blob de `PLAN-MIGRATION-D1.md`,
+  rétention 90 j conservée, politique snapshots bornée réservée à la
+  phase normalisée.
+- `D1BlobStore` (`worker/store.js`) : même interface que R2/Supabase,
+  table `kv_chunks` découpée en chunks de 400 000 caractères (plafond D1
+  2 Mo/ligne), flush par clé en batch transactionnel. Binding `LAB_DB`
+  prioritaire, repli R2 puis Supabase. Schéma dans `worker/d1-schema.sql`.
+- Base `truevalue-lab` créée, schéma appliqué, import du backup Supabase
+  du 21/12 (28 clés lab/store-meta/fichiers-jours, 428 chunks, 20,6 Mo ;
+  le fichier legacy `lab-observations.json` n'est pas importé : > plafond
+  de ligne et inutile en mode jours).
+- Tests : `test/worker-d1.test.js` (faux binding mémoire : chargement,
+  découpage gros fichiers, refreshCore, mergeFlush, bout-en-bout Worker,
+  erreur d'écriture) ; suite complète 286/286, `verify:ui`/`audit:ui` verts.
+- Déployé : version Worker `772a1faf-af42-4947-96d5-19c2e8c0b6bb` sur
+  https://truevalue.ratdepromo80.workers.dev. Vérifié après déploiement :
+  `/api/ready` → `storage: "d1"`, overview 200 (1 204 observations
+  publiques), configurations 200, détecteur 200 (52 tests, candidats
+  peuplés), tick cron « terminé » écrivant en D1 (tail). Un premier
+  `/overview` à froid est passé en 503 transitoire puis 200 (assemblage
+  froid déjà connu, sans rapport avec le magasin).
+- Surveillance arrière-plan adaptée à D1 (compteurs `kv_chunks` via
+  wrangler, `storage` attendu à `d1`), mêmes cadence et expiration.
+- Reste à faire : phase 2 normalisée (tables + agrégats, bascule route par
+  route) selon `PLAN-MIGRATION-D1.md` ; retrait des secrets Supabase du
+  Worker après période d'observation ; la couverture « score exact »
+  publique suit la collecte D1 des ticks (observations du 21/12 entrant
+  dans la fenêtre publique >48 h).
