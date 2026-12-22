@@ -33,7 +33,7 @@ import {
 } from '../src/observatoire.js';
 import { createOddsAggregator } from '../src/odds.js';
 import { detectSchemas } from '../src/detecteur.js';
-import { overviewFromD1 } from './d1-reads.js';
+import { overviewFromD1, matchesFromD1 } from './d1-reads.js';
 import { createFlashscoreClient } from '../src/flashscore.js';
 import {
   extractBearerToken,
@@ -1391,12 +1391,23 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     const scope = delayed ? 'delayed' : 'full';
     // Vue publique : le chemin rapide par compteurs ne filtre pas par
     // heure, on repasse par la liste complète filtrée (48 h).
-    const sliced = delayed ? null : await slicedMatches(q);
-    if (!sliced) await ensureObservationsLoaded();
-    const visibleObs = delayed
+    // Phase 2b : lecture SQL des tables normalisées quand le binding D1 est
+    // présent ; tout échec retombe sur les chemins blob ci-dessous.
+    let sqlPayload = null;
+    if (env.LAB_DB) {
+      try {
+        const sqlRes = await matchesFromD1(env.LAB_DB, q, { delayed, now });
+        if (sqlRes) sqlPayload = { ...sqlRes, version: configurationVersion(labOptions) };
+      } catch (err) {
+        console.error('[worker] matches SQL D1 impossible, repli blob:', err?.message || err);
+      }
+    }
+    const sliced = sqlPayload || delayed ? null : await slicedMatches(q);
+    if (!sliced && !sqlPayload) await ensureObservationsLoaded();
+    const visibleObs = sqlPayload ? [] : delayed
       ? (labStore.observations || []).filter((o) => isPubliclyVisible(o, now))
       : (labStore.observations || []);
-    const payload = sliced || cachedLab(`matches:${scope}:${q.get('tri') || ''}:${q.get('date') || 'all'}:${q.get('league') || 'all'}:${q.get('source') || 'flashscore'}:${q.get('limit') || ''}:${q.get('offset') || ''}:${q.get('signature') || ''}:${q.get('fixtureId') || ''}:${q.get('market') || ''}:${q.get('when') || ''}:${q.get('zone') || ''}`, () => {
+    const payload = sqlPayload || sliced || cachedLab(`matches:${scope}:${q.get('tri') || ''}:${q.get('date') || 'all'}:${q.get('league') || 'all'}:${q.get('source') || 'flashscore'}:${q.get('limit') || ''}:${q.get('offset') || ''}:${q.get('signature') || ''}:${q.get('fixtureId') || ''}:${q.get('market') || ''}:${q.get('when') || ''}:${q.get('zone') || ''}`, () => {
       const tri = String(q.get('tri')) === 'date-asc' ? 'date-asc' : 'date-desc';
       const dateFilter = String(q.get('date') || 'all');
       const leagueFilter = String(q.get('league') || 'all');

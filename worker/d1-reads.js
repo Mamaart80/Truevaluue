@@ -5,6 +5,7 @@
 
 import { LAB_MARKETS } from './collect.js';
 import { PUBLIC_DELAY_MS } from '../src/publicDelay.js';
+import { UPCOMING_GRACE_MS } from '../src/observatoire.js';
 
 const VISIBILITY = `(CASE WHEN date LIKE '%T%' THEN date ELSE date_day || 'T23:59:59.999Z' END) <= ?`;
 
@@ -62,5 +63,138 @@ export async function overviewFromD1(db, { delayed = false, now = Date.now() } =
     periode: aggRes.mn ? { min: aggRes.mn, max: aggRes.mx } : null,
     periode_jouee: aggRes.pmn ? { min: aggRes.pmn, max: aggRes.pmx } : null,
     masquees,
+  };
+}
+
+// Liste des matchs depuis les tables normalisées : même sémantique que le
+// handler blob (filtres, phases via matchPhase, comptes sur la base filtrée
+// avant filtre de phase, tri date puis fixture, pagination). Retourne null
+// quand la voie SQL ne s'applique pas (source autre que flashscore) ;
+// toute erreur SQL lève vers l'appelant, qui retombe sur le blob.
+export async function matchesFromD1(db, q, { delayed = false, now = Date.now() } = {}) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const get = (k) => String(q.get(k) || '');
+  const tri = get('tri') === 'date-asc' ? 'date-asc' : 'date-desc';
+  const dateFilter = get('date') || 'all';
+  const leagueFilter = get('league') || 'all';
+  const requestedSource = get('source') || 'observatoire';
+  const sourceFilter = requestedSource === 'observatoire' ? 'flashscore' : requestedSource;
+  if (sourceFilter !== 'all' && sourceFilter !== 'flashscore') return null;
+  const parsedLimit = Number.parseInt(get('limit'), 10);
+  const limit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
+  const parsedOffset = Number.parseInt(get('offset'), 10);
+  const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+  const signatureFilter = get('signature');
+  const fixtureFilter = get('fixtureId');
+  const marketFilter = get('market');
+  const whenFilter = ['up', 'past'].includes(get('when')) ? get('when') : 'all';
+  const zoneFilter = get('zone').trim().toUpperCase();
+
+  const cutoffIso = new Date(now - PUBLIC_DELAY_MS).toISOString();
+  const graceIso = new Date(now - UPCOMING_GRACE_MS).toISOString();
+  const startExpr = `(CASE WHEN m.date LIKE '%T%' THEN m.date ELSE m.date_day || 'T23:59:59.999Z' END)`;
+  const phaseExpr = `(CASE WHEN m.home_score IS NOT NULL AND m.away_score IS NOT NULL THEN 'past' WHEN ${startExpr} >= ? THEN 'up' ELSE 'past' END)`;
+
+  function baseParts() {
+    const clauses = [];
+    const params = [];
+    const add = (sql, ...ps) => { clauses.push(sql); params.push(...ps); };
+    if (delayed) add(`${startExpr} <= ?`, cutoffIso);
+    if (dateFilter !== 'all') add('m.date_day = ?', dateFilter);
+    if (leagueFilter !== 'all') add('m.league = ?', leagueFilter);
+    if (fixtureFilter) add('m.fixture_id = ?', fixtureFilter);
+    if (signatureFilter) {
+      for (const [i, part] of signatureFilter.split('|').map((p) => p.trim()).entries()) {
+        if (part && part !== '*' && part !== '?' && i < 4) add(`m.sig${i} = ?`, part);
+      }
+    }
+    if (marketFilter) {
+      add('EXISTS (SELECT 1 FROM sides sx WHERE sx.fixture_id = m.fixture_id AND sx.date_day = m.date_day AND sx.market = ? AND sx.prob_pct IS NOT NULL)', marketFilter);
+      add(`NOT (m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND COALESCE(m.result_verified, 1) != 0 AND (? = 'half-time' OR ? = 'half-full-time') AND (m.home_ht IS NULL OR m.away_ht IS NULL))`, marketFilter, marketFilter);
+    }
+    if (zoneFilter) add('UPPER(m.zone) = ?', zoneFilter);
+    return { where: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '', params };
+  }
+  const whenClause = whenFilter === 'all' ? '' : ` AND ${phaseExpr} = ?`;
+  const whenParams = whenFilter === 'all' ? [] : [graceIso, whenFilter];
+  const whereWithWhen = (base) => `${base}${whenFilter === 'all' ? '' : base ? whenClause : ` WHERE ${phaseExpr} = ?`}`;
+  const favJoin = (alias, marketExpr) => `LEFT JOIN sides ${alias} ON ${alias}.fixture_id = m.fixture_id AND ${alias}.date_day = m.date_day AND ${alias}.market = ${marketExpr} AND ${alias}.rowid = (SELECT s2.rowid FROM sides s2 WHERE s2.fixture_id = m.fixture_id AND s2.date_day = m.date_day AND s2.market = ${marketExpr} AND s2.prob_pct IS NOT NULL ORDER BY s2.prob_pct DESC, s2.rowid ASC LIMIT 1)`;
+
+  // Comptes sur la base filtrée (avant filtre de phase), comme le handler blob.
+  const cb = baseParts();
+  const outcomeExpr = `(CASE WHEN m.home_score > m.away_score THEN '1' WHEN m.home_score < m.away_score THEN '2' WHEN m.home_score IS NOT NULL THEN 'X' END)`;
+  const evalExpr = `(m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND fav.prob_pct IS NOT NULL)`;
+  const hitExpr = `(fav.side = ${outcomeExpr})`;
+  const countsSql = `SELECT COUNT(*) AS total,
+      COALESCE(SUM(CASE WHEN ${phaseExpr} = 'up' THEN 1 ELSE 0 END), 0) AS up,
+      COALESCE(SUM(CASE WHEN ${phaseExpr} = 'past' THEN 1 ELSE 0 END), 0) AS past,
+      COALESCE(SUM(CASE WHEN ${evalExpr} THEN 1 ELSE 0 END), 0) AS evaluable,
+      COALESCE(SUM(CASE WHEN ${evalExpr} AND ${hitExpr} THEN 1 ELSE 0 END), 0) AS hits,
+      COALESCE(SUM(CASE WHEN ${evalExpr} THEN (fav.prob_pct / 100 - (CASE WHEN ${hitExpr} THEN 1 ELSE 0 END)) * (fav.prob_pct / 100 - (CASE WHEN ${hitExpr} THEN 1 ELSE 0 END)) ELSE 0 END), 0) AS brier_sum
+    FROM matches m ${favJoin('fav', `'1x2'`)}${cb.where}`;
+  const countsRes = await db.prepare(countsSql).bind(graceIso, graceIso, ...cb.params).first();
+  if (!countsRes) return null;
+  const evaluable = Number(countsRes.evaluable) || 0;
+  const counts = {
+    total: Number(countsRes.total) || 0,
+    up: Number(countsRes.up) || 0,
+    past: Number(countsRes.past) || 0,
+    evaluable,
+    hits: Number(countsRes.hits) || 0,
+    brier: evaluable ? Math.round((Number(countsRes.brier_sum) / evaluable) * 1000) / 1000 : null,
+  };
+
+  const dir = tri === 'date-asc' ? 'ASC' : 'DESC';
+  const favmJoin = marketFilter ? ` ${favJoin('favm', '?')}` : '';
+  const pageSql = `SELECT m.fixture_id, m.date_day, m.date, m.league, m.home, m.away,
+      m.home_score, m.away_score, m.home_ht, m.away_ht, m.result_verified,
+      m.signature_code, m.signature_complet, m.signature_coherent, m.intensity,
+      m.conv_convergences, m.conv_neutrals, m.conv_contradictions, m.captured_at,
+      fav.side AS fav_label, fav.prob_pct AS fav_prob
+      ${marketFilter ? `, favm.side AS favm_label, favm.prob_pct AS favm_prob` : ''},
+      (SELECT COUNT(DISTINCT market) FROM sides sx WHERE sx.fixture_id = m.fixture_id AND sx.date_day = m.date_day AND sx.prob_pct IS NOT NULL) AS marches_count
+    FROM matches m ${favJoin('fav', `'1x2'`)}${favmJoin}${whereWithWhen(cb.where)}
+    ORDER BY m.date_day ${dir}, m.fixture_id ${dir} LIMIT ? OFFSET ?`;
+  const pageParams = [...(marketFilter ? [marketFilter, marketFilter] : []), ...cb.params, ...whenParams, limit, offset];
+  const pageRes = await db.prepare(pageSql).bind(...pageParams).all();
+
+  const datesRes = await db.prepare(`SELECT DISTINCT m.date_day AS d FROM matches m${whereWithWhen(cb.where)} ORDER BY m.date_day DESC`).bind(...cb.params, ...whenParams).all();
+  const leaguesRes = await db.prepare(`SELECT DISTINCT m.league AS league FROM matches m${whereWithWhen(cb.where)}`).bind(...cb.params, ...whenParams).all();
+
+  const toSummary = (r) => ({
+    fixtureId: String(r.fixture_id ?? ''),
+    date: String(r.date_day || ''),
+    kickoff: r.date ? String(r.date) : null,
+    league: r.league || '?',
+    home: r.home || null,
+    away: r.away || null,
+    score: r.home_score != null && r.away_score != null ? `${r.home_score}-${r.away_score}` : null,
+    miTemps: r.home_ht != null && r.away_ht != null ? `${r.home_ht}-${r.away_ht}` : null,
+    verified: r.result_verified == null ? null : r.result_verified === 1,
+    favori: r.fav_label ? { label: r.fav_label, probPct: r.fav_prob } : null,
+    ...(marketFilter ? { favoriMarche: r.favm_label ? { label: r.favm_label, probPct: r.favm_prob } : null, marche: marketFilter } : {}),
+    signature: r.signature_code || null,
+    complet: r.signature_complet === 1,
+    coherent: r.signature_coherent !== 0,
+    concordance: {
+      convergences: Number(r.conv_convergences) || 0,
+      neutrals: Number(r.conv_neutrals) || 0,
+      contradictions: Number(r.conv_contradictions) || 0,
+    },
+    intensity: r.intensity || null,
+    marches: Number(r.marches_count) || 0,
+    source: 'flashscore',
+    capturedAt: r.captured_at || null,
+  });
+
+  return {
+    ok: true,
+    total: whenFilter === 'up' ? counts.up : whenFilter === 'past' ? counts.past : counts.total,
+    counts,
+    dates: (datesRes?.results || []).map((r) => r.d),
+    leagues: [...new Set((leaguesRes?.results || []).map((r) => r.league || '?'))].sort((a, b) => a.localeCompare(b, 'fr')),
+    sources: ['flashscore'],
+    source: sourceFilter,
+    matchs: (pageRes?.results || []).map(toSummary),
   };
 }

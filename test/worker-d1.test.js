@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 
 import { createWorkerApp } from '../worker/index.js';
 import { D1BlobStore, MiniSettings, dayKeyOf } from '../worker/store.js';
 import { obsToRows, writeNormalizedObs, deleteNormalizedDay } from '../worker/d1-normalized.js';
-import { overviewFromD1 } from '../worker/d1-reads.js';
+import { overviewFromD1, matchesFromD1 } from '../worker/d1-reads.js';
 
 const ENV = {
   ADMIN_PASSCODE: 'admin-pass-test',
@@ -405,4 +407,119 @@ test('D1 normalisé : obsToRows, écritures idempotentes et suppression par jour
   assert.equal(db.matches.size, 0);
   assert.equal(db.sides.size, 0);
   assert.equal(db.snapshots.size, 0);
+});
+
+// --- Lectures SQL sur vrai SQLite en mémoire (schémas réels appliqués) ---
+
+function sqliteD1() {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec(fs.readFileSync(new URL('../worker/d1-schema.sql', import.meta.url), 'utf8'));
+  raw.exec(fs.readFileSync(new URL('../worker/d1-normalized-schema.sql', import.meta.url), 'utf8'));
+  raw.exec(fs.readFileSync(new URL('../worker/d1-normalized-schema-v2.sql', import.meta.url), 'utf8'));
+  const shim = {
+    prepare(sql) {
+      const stmt = raw.prepare(sql);
+      const bound = {
+        params: [],
+        bind(...p) { this.params = p; return this; },
+        async all() { return { results: stmt.all(...this.params) }; },
+        async first() { return stmt.get(...this.params) ?? null; },
+        async run() { const r = stmt.run(...this.params); return { success: true, meta: { changes: Number(r.changes) } }; },
+      };
+      return bound;
+    },
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+  };
+  return shim;
+}
+
+function matchObs(fixtureId, { date, league = 'Ligue A', hs = null, as = null, ht = null, code = '1 | Oui | 1 | G2', withHtMarket = true } = {}) {
+  const side = (label, probPct, odds) => ({ label, probPct, odds: [odds], consensusOdds: odds, openingOdds: odds, recordedOdds: odds, rawPct: 100 / odds, oddsByBookmaker: { Book: odds } });
+  return {
+    fixtureId,
+    date,
+    kickoffAt: date.includes('T') ? date : null,
+    league,
+    home: 'Home', away: 'Away',
+    results: { homeScore: hs, awayScore: as, homeHt: ht, awayHt: ht != null ? 0 : null, resultVerified: hs != null ? true : null },
+    markets: {
+      '1x2': [side('1', 60, 1.8), side('X', 25, 3.8), side('2', 15, 5)],
+      ...(withHtMarket ? { 'half-time': [side('1', 45, 2.4), side('X', 30, 2.9), side('2', 25, 3.8)] } : {}),
+    },
+    signature: { code, complet: true, coherent: true, flags: { ft: false, btts: false, ht: false, goals: false }, version: 'lab-v2:test' },
+    intensity: 'moderee',
+    concordance: { convergences: 1, neutrals: 1, contradictions: 0, unavailable: 1 },
+    snapshots: [],
+    source: 'flashscore',
+    capturedAt: '2026-11-20T10:00:00.000Z',
+    firstCapturedAt: '2026-11-20T10:00:00.000Z',
+  };
+}
+
+const MATCH_NOW = Date.parse('2026-11-20T12:00:00.000Z');
+
+async function seededMatchesDb() {
+  const db = sqliteD1();
+  const obs = [
+    matchObs('A', { date: '2026-11-18T20:00:00.000Z', hs: 2, as: 0, ht: 1 }),
+    matchObs('B', { date: '2026-11-19', hs: 0, as: 2, ht: 0, code: '1 | Non | 1 | G2' }),
+    matchObs('C', { date: '2026-11-20T20:00:00.000Z', league: 'Ligue B', code: '2 | Oui | 2 | G3' }),
+    matchObs('D', { date: '2026-11-17T18:00:00.000Z', league: 'Ligue B', hs: 0, as: 0, ht: null, code: '1 | Oui | 2 | G1' }),
+    matchObs('E', { date: '2026-11-16T18:00:00.000Z', league: 'Ligue B', hs: 3, as: 1, ht: 1, code: '1 | Oui | 1 | G2' }),
+  ];
+  await writeNormalizedObs(db, obs);
+  return db;
+}
+
+test('matchesFromD1 : comptes, phases, filtres et pagination sur SQLite réel', async () => {
+  const db = await seededMatchesDb();
+  const q = (params) => new URLSearchParams(params);
+
+  const all = await matchesFromD1(db, q({}), { delayed: false, now: MATCH_NOW });
+  assert.equal(all.total, 5);
+  assert.deepEqual(all.counts.total, 5);
+  assert.equal(all.counts.up, 1, 'C à venir');
+  assert.equal(all.counts.past, 4);
+  assert.equal(all.counts.evaluable, 4, 'scores présents : A, B, D, E');
+  assert.equal(all.counts.hits, 2, 'A (2-0) et E (3-1), favori 1');
+  assert.ok(all.counts.brier != null);
+  assert.deepEqual(all.dates, ['2026-11-20', '2026-11-19', '2026-11-18', '2026-11-17', '2026-11-16']);
+  assert.deepEqual(all.leagues, ['Ligue A', 'Ligue B']);
+  assert.equal(all.matchs[0].fixtureId, 'C', 'tri date-desc par défaut');
+  assert.equal(all.matchs[0].favori.label, '1');
+
+  const past = await matchesFromD1(db, q({ when: 'past' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(past.total, 4);
+  const ligueB = await matchesFromD1(db, q({ league: 'Ligue B' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(ligueB.total, 3);
+  const sig = await matchesFromD1(db, q({ signature: '1 | Oui | * | G2' }), { delayed: false, now: MATCH_NOW });
+  assert.deepEqual(sig.matchs.map((m) => m.fixtureId).sort(), ['A', 'E'], 'filtre signature positionnel via colonnes générées');
+  const htMarket = await matchesFromD1(db, q({ market: 'half-time' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(htMarket.total, 4, 'D exclu (score présent, mi-temps manquante), C à venir inclus');
+  assert.ok(!htMarket.matchs.some((m) => m.fixtureId === 'D'));
+  assert.equal(htMarket.matchs.find((m) => m.fixtureId === 'C')?.favoriMarche?.label, '1');
+  const page2 = await matchesFromD1(db, q({ tri: 'date-asc', limit: '2', offset: '1' }), { delayed: false, now: MATCH_NOW });
+  assert.deepEqual(page2.matchs.map((m) => m.fixtureId), ['D', 'A']);
+  const retardee = await matchesFromD1(db, q({}), { delayed: true, now: MATCH_NOW });
+  assert.equal(retardee.total, 2, 'D (17/11 18:00) et E (16/11) sont à plus de 48 h au 20/11 12:00');
+
+  const sourceAutre = await matchesFromD1(db, q({ source: 'historique' }), { delayed: false, now: MATCH_NOW });
+  assert.equal(sourceAutre, null, 'source non flashscore : repli blob');
+});
+
+test('Worker D1 : /matches servi par SQL quand les tables sont alimentées', async () => {
+  const db = await seededMatchesDb();
+  const app = createWorkerApp({
+    env: { ...ENV, LAB_DB: db },
+    fetchImpl: async () => { throw new Error('réseau interdit en test'); },
+  });
+  const res = await call(app, '/api/lab/v2/matches?league=Ligue%20B&limit=2');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.total, 3);
+  assert.equal(res.json.matchs.length, 2);
+  assert.equal(res.json.matchs[0].fixtureId, 'C');
 });
