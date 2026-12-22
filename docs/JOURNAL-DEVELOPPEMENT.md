@@ -554,3 +554,20 @@ dossier `marketing/`, hors périmètre).
   les lectures mesurées approchent le quota gratuit au trafic réel ;
   politique snapshots bornée déjà en place côté écritures (points complets
   des re-collectes, élagage historique à l'import).
+
+## 2026-12-22 — Export des résultats agrégés depuis le début (aperçu local)
+
+- À la demande de l'utilisateur : génération d'un fichier d'**agrégats
+  uniquement** (aucune observation brute) depuis le snapshot local du
+  21/12 (1 316 observations dédupliquées, période jouée 29/11 → 21/12) —
+  résumé/couverture, métriques par marché (taux, Brier multiclasse, ROI
+  simulé, série hebdomadaire), par ligue (1X2, ≥20), motifs FDR avec
+  validation temporelle, candidats du détecteur, cotes/calibration
+  (`summarizeOdds`). Recalculés avec les fonctions de l'app
+  (`marketMetrics`, `simulatedRoi`, `detectSchemas`, `summarizeOdds`).
+- Fichiers servis en téléchargement par le serveur d'aperçu local
+  (tunnel temporaire) : `resultats-depuis-debut.json` (~200 Ko) et
+  `resultats-depuis-debut.md` (résumé lisible) — vérifiés en HTTP 200
+  via le tunnel. Aucun endpoint ajouté en production, aucun commit de
+  données : les fichiers vivent hors dépôt, régénérables par le script
+  d'export local.
