@@ -480,3 +480,41 @@ dossier `marketing/`, hors périmètre).
   patterns/détecteur en SQL (agrégats incrémentaux si les scans menacent
   le quota de lectures), puis arrêt de la double écriture blob et retrait
   des secrets Supabase.
+
+## 2026-12-22 — D1 phase 2b : mouvements SQL et mesures de tenue
+
+- `movementsFromD1` (`worker/d1-reads.js`) : détail par fixture exact
+  (points complets, `variationFromSnapshots` partagé) ; liste filtrée par
+  code en agrégats par issue (ouverture/fermeture/min/max, déduplication
+  plus forte variation côté JS — volatilité/renversement non calculables
+  depuis les agrégats, `points` omis en liste) ; liste sans filtre →
+  repli blob (scan évité). Index `idx_matches_sig` ajouté : la requête
+  liste filtrée passe de 76 050 à 2 271 lignes lues (mesuré en distant).
+- Correctif de parité : les issues sans point d'ouverture perdaient leur
+  variation côté SQL (import élagué ouverture+dernier) — appoints ciblés
+  du premier point (2 874 lignes en `OR IGNORE`) : total liste revenu
+  exactement à la référence blob (252, détail 14 inchangé). Arrondis
+  alignés sur le blob (2 décimales).
+- Basculement dans `handleMovements` (chemin async, repli blob journalisé,
+  chargement blob seulement en repli) ; patterns/détecteur/mouvements au
+  TTL edge 300 s des routes lourdes. Tests sur SQLite réel (détail, liste,
+  repli sans filtre) et bout-en-bout Worker ; suite 292/292.
+- Déployé : versions `ebe5fc54…` puis `5dc8ddc3…` (arrondis). Vérifié en
+  prod : liste code et détail identiques au blob, aucun repli SQL loggé.
+- **Mesures de tenue (méta `rows_read` D1, base réelle du 22/12)** :
+  overview retardée 1 320 lignes/exécution, page de matchs ~374,
+  mouvements liste filtrée 2 271 (détail ~57), blob lourd 411 chunks par
+  rechargement complet. Base : 32,7 Mo au total pour 1 320 matchs /
+  19 457 issues / 40 954 snapshots. Projections à rétention 90 j
+  (~4 600 matchs) : stockage ~130–160 Mo (< 500 Mo/base gratuite),
+  écritures ~15 000/j en double écriture (~15 % du quota gratuit),
+  lectures dominées par le trafic (overview ~4 600 lignes/exécution à
+  90 j → ~1 000 exécutions/jour avant le quota ; les routes lourdes JS
+  restent sur le blob, où le coût est le CPU d'agrégation déjà borné par
+  le cache edge, pas un quota de lignes). Conclusion : l'hybride actuel
+  (SQL pour overview/matchs/mouvements, blob pour les agrégations JS)
+  tient en gratuit à 90 j ; à 365 j le stockage normalisé approcherait
+  le plafond de 500 Mo/base — rester à 90 j ou passer en Workers Paid.
+- Reste à faire : configurations/performance/patterns/détecteur en SQL
+  (agrégats incrémentaux si le trafic les menace), puis arrêt de la
+  double écriture blob et retrait des secrets Supabase.
