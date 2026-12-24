@@ -571,3 +571,308 @@ dossier `marketing/`, hors périmètre).
   via le tunnel. Aucun endpoint ajouté en production, aucun commit de
   données : les fichiers vivent hors dépôt, régénérables par le script
   d'export local.
+
+## 2026-12-23 — Onglet Cotes : mouvements lisibles et reliés aux résultats (prototype)
+
+- Retour utilisateur : dans Cotes, le mouvement ne disait pas ce qu'il
+  mesure ni s'il parle des résultats, et les liens menaient à des pages
+  muettes sur les cotes. Diagnostic vérifié dans le code et en prod :
+  mouvement affiché en valeur absolue seule (le signé existait dans le
+  payload), fiche ligue sans aucune section cotes, section cotes de la
+  fiche marché reléguée en bas, aucun lien mouvement→résultat ni vers les
+  schémas `cfg-mouv` du Détecteur (10 candidats en prod, invisibles
+  depuis Cotes).
+- Décisions grillées (4 rounds, réponses utilisateur) : les trois jobs
+  (lire les mouvements, lien mouvement→résultat, schémas et matchs
+  liés) ; enrichir les fiches existantes ; les deux variantes affichées
+  (« avant coup d'envoi » prédictive / « tous relevés » descriptive) ;
+  migration de la route odds du Worker vers SQL D1 ; exemples de matchs
+  dans l'agrégat ; lot complet, prototype jetable d'abord, aucun
+  déploiement sans feu vert séparé. Glossaire : État de mouvement du
+  favori, Mouvement avant coup d'envoi, Mouvement tous relevés.
+- Moteur (`src/odds.js`) : nouvel agrégat `mouvements_resultat`
+  (par marché et ligue × marché ≥20, par état, par variante : n, hits,
+  taux, probabilités annoncée/ouverture moyennes, jusqu'à 3 exemples de
+  matchs par bucket). Mêmes définitions que l'existant (favori final,
+  seuils de `variationFromSnapshots`) ; la variante avant coup d'envoi
+  garde l'ouverture puis le dernier point au plus tard au coup d'envoi
+  (coup d'envoi = `kickoffAt`, sinon `date` horodatée).
+- Worker : `handleOdds` migré du blob figé vers `fetchLightObservations`
+  SQL (nouvelle option `withAllSnapshots` : tous marchés, trois points
+  par issue — ouverture, dernier pré-coup d'envoi, dernier relevé),
+  repli blob inchangé en cas d'erreur.
+- UI : Cotes affiche le mouvement signé (+ absolu en secondaire), les
+  parts par état sur les lignes marché, et une section « Mouvements et
+  résultats » (sélecteurs variante/marché, exemples cliquables vers les
+  fiches matchs). Fiche marché : section cotes en tête d'aperçu, lignes
+  mouvements→résultats des deux variantes, exemples, et candidats
+  `cfg-mouv` du marché (route `marche` charge aussi le détecteur).
+  Fiche ligue : nouvelle section « Cotes et mouvements » par marché.
+  Libellé de retour « Cotes » ajouté (le retour suivait déjà
+  `_prevHash`). i18n en/es/ru des nouveaux libellés.
+- Verdict prototype (question : l'utilisateur voit-il ce que le
+  mouvement raconte ?) : captures avant/après
+  (`/tmp/opencode/truevalue-cotes.png`, parcours `verify:ui`). Avant :
+  absolu seul, aucune lecture résultat, destination ligue muette.
+  Après : signé, parts par état, annoncé vs confirmé par état avec
+  exemples. Ajustement issu du prototype + mesure prod : défaut de
+  variante passé de « avant coup d'envoi » à « tous relevés » — en prod,
+  283 matchs 1X2 ont un point post-ouverture avant le coup d'envoi
+  contre 1 285 mesurables tous relevés (les `kickoff_at` historiques
+  sont quasi absents, mais `date` est horodatée partout).
+- Vérifications : `npm run build`, `npm run lint`, `npm test`
+  (298/298, dont 3 tests agrégat et 2 tests Worker SQL/odds),
+  `npm run verify:ui` (88 contrôles, dont mouvements signés, section
+  mouvements→résultats, cotes en tête de fiche marché, section ligue),
+  `npm run audit:ui` (0 erreur / 0 avertissement).
+- Déployé : non. Implémentation ramenée en local sur
+  `fix/observatoire-finitions` (branche prototype supprimée après
+  fusion squash), en attente du feu vert utilisateur.
+- Reste à faire : déploiement (go explicite requis) puis mesurer les
+  `rows_read` D1 de la route odds SQL en prod ; la couverture « avant
+  coup d'envoi » croîtra avec les collectes horodatées ; les schémas
+  `cfg-mouv` ne couvrent aujourd'hui que le marché 1X2 (périmètre du
+  Détecteur).
+
+## 2026-12-23 — Retours aperçu Cotes : exemples stylés, onglet conservé, formats de cotes, prochains matchs
+
+- Retour utilisateur sur l'aperçu tunnel du prototype Cotes, quatre points.
+- Exemples de matchs restylés : pastilles `.mouv-ex` (équipes en gras,
+  date, delta coloré vert/rouge) dans un conteneur flexible, au lieu de
+  liens texte enchaînés.
+- Bug d'onglet corrigé (`renderNav`) : la section mémorisée ne retenait
+  que Accueil/Explorer ; depuis Cotes, une fiche retombait sur Accueil.
+  `navSection` couvre désormais les quatre onglets (sessionStorage et
+  repli du bouton retour Telegram alignés).
+- Format des cotes : préférence persistée `oddsFormat` (% défaut,
+  décimal, fractionnel, américain) avec sélecteur sur l'écran Cotes.
+  Conversion depuis les probabilités annoncées (cote équitable
+  100 ÷ probabilité, avant marge — dit dans la note de section) ;
+  appliquée aux annoncés des mouvements→résultats, aux tranches de
+  calibration, au favori des lignes matchs, aux trajectoires de fiche
+  match et aux cotes moyennes du Détecteur.
+- Prochains matchs : section « Prochains matchs » sur l'écran Cotes
+  (réutilise `upcomingHtml` et les matchs à venir déjà chargés au
+  démarrage, avec les mêmes gardes Pro/retard que l'Accueil).
+- Vérifications : build, lint, 298/298 tests, `verify:ui` 91 contrôles
+  (nouveaux : section prochains matchs, conversion décimale 60 % → 1,67,
+  onglet Cotes conservé sur la fiche), `audit:ui` 0/0.
+- Déployé : non. Aperçu tunnel relancé sur la version corrigée, en
+  attente du verdict utilisateur avant tout déploiement.
+- Correctif aperçu (retour « même chose qu'avant ») : le bord
+  Cloudflare du quick tunnel réécrivait le `Cache-Control: no-cache`
+  d'origine des JS/CSS en `public, max-age=14400` — le navigateur
+  resservait les anciens modules. `sendAsset` sert désormais
+  `public, max-age=0, must-revalidate` hors prod (comme le Worker),
+  versions d'entrée bumpées (`app.js?v=12`, `style.css?v=15`), et
+  nouvel aperçu sur une URL de tunnel fraîche (aucun cache client
+  contaminé). Vérifié via le tunnel : en-tête préservé, contenu neuf
+  servi, 298/298 tests.
+
+## 2026-12-23 — Écran Cotes : blocs compacts
+
+- Retour utilisateur sur l'aperçu : « les éléments sont trop gros » sur
+  l'écran Cotes. Choix confirmé : réduire tous les nouveaux blocs de
+  l'écran Cotes, sans toucher au reste de l'application.
+- Changement : `renderOdds` enveloppe l'écran dans `.cotes-screen` et le
+  bloc CSS `ÉCRAN COTES — BLOCS COMPACTS` (fin de `site/style.css`)
+  réduit, sous ce sélecteur uniquement : titre d'écran et de section,
+  notes, sélecteurs `.fcell` (44 px min, libellés plus petits), grille
+  des chiffres clés (2 colonnes sur mobile, 4 sur large), lignes
+  `.grow-row` (padding, titres et textes secondaires), métriques,
+  badges, pastilles d'exemples `.mouv-ex`, barres de calibration et
+  marges internes. Aucune logique ni donnée modifiée. Versions d'entrée
+  bumpées (`app.js?v=13`, `style.css?v=16`).
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui` (91 contrôles, dont tous les contrôles Cotes) ;
+  capture `/tmp/opencode/truevalue-cotes.png` revue à 390 px.
+- Déployé : non. En attente du verdict utilisateur sur le nouvel aperçu.
+
+## 2026-12-23 — Retour à l'ancienne esthétique (« stade »)
+
+- Demande utilisateur après l'aperçu : revenir à l'ancien style graphique
+  du site, celui d'avant la refonte « calme » du 21/12 (titres en
+  italique et capitales, vert volt, en-tête noir, bandes défilantes,
+  bordures encre, angles nets). Choix confirmé : tout le site.
+- Changement : `site/style.css` restauré depuis `7ac19aa` (feuille
+  d'avant la refonte, 1 644 lignes), ce qui retire la couche « SYSTÈME
+  DE DESIGN — étape 2 » et le compactage `.cotes-screen`. Ajout en fin
+  de feuille : le bloc des pastilles d'exemples `.mouv-ex` (adapté au
+  style « stade ») et un bloc de compatibilité pour les 39 classes
+  apparues après la refonte (fiche match `.card`, `.match-hero`,
+  `.odds-grid`, `.stat-compare`, `.tag`, `.help-btn`, blocs Pro, etc.),
+  stylées avec les jetons « stade ». Aucune logique, route ni donnée
+  modifiée. `docs/DESIGN-SYSTEM.md` marqué comme archive. Versions
+  d'entrée bumpées (`app.js?v=14`, `style.css?v=17`).
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui` (91 contrôles), `npm run audit:ui` (0 erreur /
+  0 avertissement). Captures revues à 390 px : Accueil, Explorer, Cotes,
+  fiche marché, fiche match, Profil.
+- Aperçu tunnel relancé (instantané local `backups/preview-data`,
+  serveur local port 3123). Déployé : non, en attente du verdict
+  utilisateur.
+
+## 2026-12-23 — Lisibilité : moins dense, plus aéré (tout le site)
+
+- Retour utilisateur après le retour à l'esthétique « stade » : « mieux
+  organiser, rendre moins dense et fatigant ». Périmètre confirmé :
+  tout le site ; points retenus : notes explicatives, espacement entre
+  blocs, quantité de chiffres.
+- CSS (`site/style.css`, bloc « LISIBILITÉ ») : titres d'écran et de
+  section réduits, sections séparées par un filet encre et une respiration
+  (`section + section` 28 px, h2 avec bordure haute), notes explicatives
+  discrètes (petites, grisées, filet fin), bandeau de chiffres clés
+  compact (2 colonnes sur mobile), lignes de liste plus aérées avec
+  chiffres secondaires plus petits, valeurs `facts` réduites. Couleurs,
+  polices et bordures « stade » conservées.
+- Notes longues repliées (`foldLongNotes` dans `site/app.js` après rendu) :
+  les paragraphes `.note` et `.section-sub` de plus de 220 caractères
+  deviennent un `<details class="note-fold">` résumé « Comment lire ces
+  chiffres » (traductions en/es/ru ajoutées). Les avertissements courts,
+  blocs Pro, alertes, dialogues et notes avec bouton d'action restent
+  visibles tels quels.
+- Cotes (`site/modules/views.js`) : lignes par marché ramenées de 4 à 2
+  lignes (mouvement signé, ouverture, marge, part en hausse/baisse) ;
+  parts par état, bookmakers et dispersion retirés de la ligne (déjà
+  présents dans « Mouvements et résultats » et la fiche marché) ; ligne
+  « Par état » retirée de la fiche marché. Fonction `mouvSharesHtml`
+  supprimée (devenue inutile).
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0/0). Captures Accueil et Cotes
+  revues à 390 px. Versions `app.js?v=15`, `style.css?v=18`.
+- Déployé : non. Aperçu tunnel actif sur le serveur local (port 3123,
+  instantané `backups/preview-data`).
+
+## 2026-12-23 — Navigation verticale (menu + sélecteurs) et équilibre
+
+- Demande utilisateur : rendre la navigation plus verticale dans les
+  différents onglets, pour rendre l'app plus agréable, en équilibrant.
+  Choix confirmé : les deux (menu principal en colonne et sélecteurs
+  internes en listes verticales).
+- CSS (`site/style.css`, bloc « NAVIGATION VERTICALE ») :
+  - Grand écran (≥861 px) : `.app-shell` en grille, barre latérale noire
+    de 240 px collante à gauche (marque, date, menu vertical avec icônes,
+    rafraîchir / cloche / profil en pied), bande défilante et contenu à
+    droite. Listes `.exp-grid` bornées à 560 px et `.seg.detail-selector`
+    à 460 px pour rester lisibles.
+  - Mobile (≤860 px) : en-tête non collant, marque et actions sur une
+    ligne, menu vertical pleine largeur dessous (4 lignes de 44 px avec
+    icônes, onglet actif en vert volt).
+  - Sélecteurs internes : `.exp-grid` / `.exp-grid-4` en une colonne
+    (`.fcell` en ligne label + sous-valeur à droite, 46 px min, repère
+    gauche sur le choix actif) ; onglets de fiches `.seg.detail-selector`
+    en colonne pleine largeur. Les groupes de pastilles (langue, thème,
+    alertes) restent horizontaux.
+  - Aucune logique ni donnée modifiée. Versions `app.js?v=16`,
+    `style.css?v=19`.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0 erreur / 0 avertissement).
+  Captures revues : Accueil et Cotes à 1280 px (barre latérale) et
+  390 px (menu vertical), Explorer à 1280 px, fiche match à 390 px.
+  Aucun débordement horizontal dans ces vues.
+- Déployé : non. Aperçu tunnel actif (serveur local port 3123, instantané
+  `backups/preview-data`).
+
+## 2026-12-23 — Correctif navigation : menu vertical, sélecteurs inchangés
+
+- Précision utilisateur : la demande portait sur la navigation des
+  onglets (Accueil, Cotes, Explorer, Détecteur), pas sur les sélecteurs
+  internes (format des cotes, marchés, filtres, onglets de fiches).
+- Changement : suppression du bloc CSS de verticalisation des sélecteurs
+  (`.exp-grid`, `.exp-grid-4`, `.fcell`, `.seg.detail-selector` et leurs
+  largeurs max sur grand écran). Les sélecteurs reviennent en grille à
+  2 colonnes / barre défilante comme avant. Le menu des onglets reste en
+  colonne : barre latérale noire collante à gauche sur grand écran,
+  menu vertical pleine largeur sous l'en-tête sur mobile.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0 erreur / 0 avertissement).
+  Captures revues : Cotes à 390 px (format des cotes en grille à
+  2 colonnes, menu vertical) et Accueil à 1280 px (barre latérale).
+  Versions `app.js?v=17`, `style.css?v=20`.
+- Déployé : non. Aperçu tunnel actif (serveur local port 3123).
+
+## 2026-12-23 — Retour à la navigation d'avant
+
+- Demande utilisateur : revenir à la navigation telle qu'elle était avant
+  la passe « navigation verticale ».
+- Changement : suppression complète du bloc CSS « NAVIGATION VERTICALE »
+  dans `site/style.css` (barre latérale, menu en colonne, en-tête mobile
+  non collant). Le menu des onglets redevient la barre horizontale en
+  haut, comme avant. La passe lisibilité et le style « stade » restent.
+  Aucune logique ni donnée modifiée. Versions `app.js?v=18`,
+  `style.css?v=21`.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0 erreur / 0 avertissement).
+- Déployé : non. Aperçu tunnel actif (serveur local port 3123).
+
+## 2026-12-24 — Onglet Cotes : aération, format en dialogue, chargement allégé
+
+- Demandes utilisateur : onglet Cotes trop collé ; le format des cotes
+  devient un bouton qui ouvre un dialogue de choix ; impression que les
+  données se chargent mal.
+- Format des cotes (`site/modules/views.js`, `site/app.js`,
+  `site/style.css`) : les 4 boutons `.fcell` sont remplacés par un seul
+  bouton `.odds-format-btn` (« Format des cotes · Probabilité % ▾ ») qui
+  ouvre un dialogue (`.dialog`, liste verticale des 4 formats). Le choix
+  enregistre la préférence, ferme le dialogue et redessine l'écran.
+  Nouvelle chaîne traduite en/es/ru. `verify-ui.mjs` mis à jour.
+- Aération (`site/style.css`, bloc « ONGLET COTES ») : sections distantes
+  de 40 px, titres de section avec filet et 18 px de respiration, notes et
+  grilles espacées (16 px), bandeau KPI aéré, lignes `.grow-row` à 18 px
+  de padding vertical et 6 px entre lignes, exemples `.mouv-ex` espacés.
+  Styles limités à `.cotes-screen` : les autres écrans ne changent pas.
+- Chargement : `/api/lab/v2/odds` renvoyait 668 Ko bruts (116 Ko gzip),
+  dont 527 Ko de `mouvements_resultat.par_ligue_marche` que l'écran Cotes
+  n'utilise pas. Ajout du paramètre `?light=1` (serveur `server.js` et
+  `worker/index.js`, clé de cache edge incluse) : la réponse passe à
+  22 Ko gzip. `api.odds(light)`, `loadOdds(full)`, `ensureOdds(full)` et
+  `state.oddsFull` : l'écran Cotes demande la version légère ; les fiches
+  marché / ligue demandent la version complète (vérifié : `/odds?light=1`
+  puis `/odds` à l'ouverture d'une fiche). Test de route complété.
+  L'ancien lien d'aperçu (localhost.run gratuit, bridé) mettait plus de
+  30 s à servir la réponse ; nouveau tunnel Cloudflare rapide (0,1 s).
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0 erreur / 0 avertissement).
+  Captures revues : Cotes mobile plein écran, dialogue de format mobile,
+  Cotes 1280 px. Conversions et fermeture du dialogue testées dans le
+  navigateur. Versions `app.js?v=19`, `style.css?v=22`.
+- Déployé : non. Aperçu tunnel actif (serveur local port 3123).
+
+## 2026-12-24 — Sélecteurs en bouton + dialogue partout, panneaux repliables explicites
+
+- Demande utilisateur : généraliser à toute l'app ce qui a été fait pour
+  le format des cotes ; rendre évident qu'on peut dérouler ou enrouler.
+- Sélecteurs (3 choix ou plus) transformés en bouton + dialogue, comme
+  le format des cotes (`site/modules/views.js`, `site/app.js`) :
+  - Explorer : Regrouper par (11 groupes, croisements inclus, avec le
+    nombre de groupes), Trier par (5 tris), Échantillon minimum (paliers
+    selon le groupe). L'ancien bouton « Plus de regroupements » disparaît.
+  - Cotes : Marché des mouvements et résultats (8 marchés), Marché des
+    ligues (8 marchés). Variante (2 choix) et Cotes/Calibration (2 choix)
+    restent des boutons directs, comme demandé.
+  - Profil : Langue (5 choix), Apparence (3 choix).
+  - Aides génériques `selectorButtonHtml` / `selectorListDialogHtml` ;
+    le bouton format des cotes utilise désormais les mêmes classes
+    (`.selector-btn`, `.seg.selector-list`). Nouvelles actions
+    `*-dialog` dans `app.js`. Traductions en/es/ru des nouveaux libellés.
+- Panneaux repliables plus clairs (`site/app.js` foldLongNotes,
+  `site/style.css`) :
+  - Notes « Comment lire ces chiffres » : pastille verte à droite
+    « Dérouler ▸ » / « Replier ▾ » (inversée à l'ouverture).
+  - Filtres Explorer : même pastille « Dérouler ▸ » / « Replier ▾ » à
+    côté du résumé, avec le chevron existant.
+  - Tous les autres panneaux repliables (`details` : « Voir les N autres
+    ligues », légende de signature, détails par semaine, etc.) reçoivent
+    un carré chevron volt ▸ / ▾ devant leur résumé.
+- `scripts/verify-ui.mjs` adapté (aide `pickOption` pour ouvrir le
+  dialogue et choisir) ; nouveaux contrôles sur le dialogue Regrouper
+  par (11 groupes), les paliers dédiés, les boutons Apparence/Langue et
+  les pastilles Dérouler/Replier.
+- Vérifications : `npm run build`, `npm run lint`, `npm test` (298/298),
+  `npm run verify:ui`, `npm run audit:ui` (0 erreur / 0 avertissement).
+  Captures et essais navigateur : Explorer mobile + dialogue, Explorer
+  1280 px, Profil mobile + dialogue Langue, Cotes mobile (pastille note,
+  bouton marché des mouvements), panneau repliable « Voir les 8 autres
+  ligues ». Passages Langue EN/FR et tri ROI testés sans erreur JS.
+  Versions `app.js?v=20`, `style.css?v=23`.
+- Déployé : non. Aperçu tunnel actif (serveur local port 3123).

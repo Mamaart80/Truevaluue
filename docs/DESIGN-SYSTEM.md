@@ -1,5 +1,14 @@
 # Système de design — Truevalue
 
+> **Note (2026-12-23) : ce système « calme » n'est plus appliqué.** À la
+> demande de l'utilisateur, le site est revenu à l'esthétique « stade »
+> (fond terrain clair, en-tête noir, vert volt, titres Barlow Condensed
+> italique gras, bordures encre, angles nets). La section « SYSTÈME DE
+> DESIGN — étape 2 » a été retirée de `site/style.css` ; seules les
+> classes ajoutées après la refonte (fiche match, chiffres comparés,
+> état Pro) sont couvertes par un bloc de compatibilité en fin de
+> feuille, dans le style « stade ». Ce document reste comme archive.
+
 Référence de l'étape 2 de la refonte. Le code vit à la fin de
 `site/style.css` (section « SYSTÈME DE DESIGN — étape 2 »), il surcharge les
 règles historiques et se voit dans l'aperçu local `/design`

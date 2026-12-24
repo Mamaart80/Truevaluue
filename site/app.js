@@ -16,7 +16,9 @@ import {
   renderDetectorDetail, renderMotifDetail, detectorTitle, motifId, motifTitle,
   publicDelayBannerHtml, renderAdminPage, TELEGRAM_APP_URL, TELEGRAM_BOT_ALERTS_URL,
   glossaryHtml, loadingHtml, errorHtml, notFoundHtml,
-  explorerListHtml, followDialogHtml,
+  explorerListHtml, followDialogHtml, oddsFormatDialogHtml,
+  expGroupDialogHtml, expSortDialogHtml, expMinDialogHtml,
+  oddsLeagueMarketDialogHtml, oddsMouvMarketDialogHtml, langDialogHtml, themeDialogHtml,
 } from './modules/views.js';
 
 // Quatre onglets : Accueil (résultats), Cotes (ce que dit le marché),
@@ -255,17 +257,17 @@ function renderNav() {
   if (!nav) return;
   const active = state.route.name;
   // Les fiches n'ont pas d'onglet propre : l'onglet actif reste celui de
-  // la section d'ou l'on vient (Accueil ou Explorer). Sans visite
-  // anterieure, marche/ligue/zone tombent sur Explorer et
+  // la section d'ou l'on vient (Accueil, Cotes, Explorer ou Détecteur).
+  // Sans visite anterieure, marche/ligue/zone tombent sur Explorer et
   // configuration/match sur Accueil, comme avant.
-  if (active === 'home' || active === 'explorer') {
+  if (['home', 'explorer', 'cotes', 'detecteur'].includes(active)) {
     state.navSection = active;
     try { sessionStorage.setItem('tv_nav_section', active); } catch { /* session non persistee */ }
   }
   const detailParent = ['marche', 'ligue', 'zone'].includes(active) ? 'explorer' : 'home';
-  const activeTab = ['home', 'explorer'].includes(active) ? active
+  const activeTab = ['home', 'explorer', 'cotes', 'detecteur'].includes(active) ? active
     : ['configuration', 'match', 'marche', 'ligue', 'zone', 'motif'].includes(active)
-      ? (state.navSection === 'explorer' || state.navSection === 'home' ? state.navSection : detailParent)
+      ? (['home', 'explorer', 'cotes', 'detecteur'].includes(state.navSection) ? state.navSection : detailParent)
       : active;
   nav.innerHTML = translateHtml(NAV.map(([id, label, href, icon]) =>
     `<a href="${href}" class="${activeTab === id ? 'on' : ''}" ${activeTab === id ? 'aria-current="page"' : ''}>
@@ -474,6 +476,42 @@ async function ensureFollowPages() {
   if (state.route.name === 'espace') renderPage(true);
 }
 
+// Notes explicatives longues repliées derrière un résumé « Comment lire ces
+// chiffres » : moins de texte au même niveau, les avertissements courts et
+// les blocs Pro/alertes/dialogues restent visibles tels quels.
+function foldLongNotes(root) {
+  if (!root) return;
+  const skip = '.dialog, .pro-lock, .pro-lock-screen, .alert, #sheet-root';
+  for (const p of [...root.querySelectorAll('p.note, p.section-sub')]) {
+    if (p.closest(skip) || p.matches('.pro-note, .period-note, .home-proof')) continue;
+    if (p.textContent.trim().length < 220 || p.querySelector('button:not(.link-btn):not(.help-btn)')) continue;
+    const details = document.createElement('details');
+    details.className = 'note-fold';
+    const summary = document.createElement('summary');
+    const label = document.createElement('span');
+    label.className = 'fold-label';
+    label.textContent = t('Comment lire ces chiffres');
+    const hint = document.createElement('span');
+    hint.className = 'toggle-pill';
+    const closed = document.createElement('span');
+    closed.className = 'toggle-word-open';
+    closed.textContent = t('Dérouler');
+    const open = document.createElement('span');
+    open.className = 'toggle-word-close';
+    open.textContent = t('Replier');
+    const caret = document.createElement('span');
+    caret.className = 'fold-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    hint.append(closed, open, caret);
+    summary.append(label, hint);
+    const body = document.createElement('div');
+    body.className = 'note-fold-body';
+    body.append(...p.childNodes);
+    details.append(summary, body);
+    p.replaceWith(details);
+  }
+}
+
 function renderPage(preserveScroll = false) {
   // Une sheet ouverte appartient à la page qui l'a ouverte : toute
   // navigation (onglet, retour navigateur, lien profond) la referme.
@@ -493,8 +531,9 @@ function renderPage(preserveScroll = false) {
   else if (!state.data && state.error) html = errorHtml(state.error);
   else {
     const data = state.data;
-    if (name === 'cotes' || name === 'marche') ensureOdds();
-    if (name === 'detecteur') ensureDetector();
+    if (name === 'marche' || name === 'ligue') ensureOdds(true);
+    else if (name === 'cotes') ensureOdds(false);
+    if (name === 'detecteur' || name === 'marche') ensureDetector();
     // Marges hors démarrage : uniquement les écrans qui les lisent.
     if (name === 'explorer' && ['cfg1', 'cfg2', 'cfg3'].includes(state.expGroup)) ensureMarges();
     if (name === 'marge') ensureMarges();
@@ -556,6 +595,7 @@ function renderPage(preserveScroll = false) {
     }
   }
   app.innerHTML = translateHtml(html);
+  foldLongNotes(app);
   renderNav();
   document.title = translateHtml(titleFor(name, param, state.data, state.route));
   const routeKey = `${name}:${param || ''}`;
@@ -661,6 +701,7 @@ async function loadProInfo() {
         state.data = null;
         state.loadedAt = null;
         state.odds = null;
+        state.oddsFull = false;
         state.oddsLoadedAt = null;
         state.oddsError = false;
         ensureData(true);
@@ -679,7 +720,7 @@ async function ensureData(force = false) {
   setRefreshBusy(true);
   if (force) state.error = null;
   if (force) state.margesError = false;
-  if (force) { state.odds = null; state.oddsLoadedAt = null; state.oddsError = false; }
+  if (force) { state.odds = null; state.oddsFull = false; state.oddsLoadedAt = null; state.oddsError = false; }
   try {
     state.data = await loadObservatoire(force);
     // loadedAt est posé par loadObservatoire uniquement lors d'un
@@ -710,21 +751,25 @@ async function ensureDetector() {
   } finally {
     state.detectorLoading = false;
   }
-  if (state.route.name === 'detecteur') renderPage(true);
+  if (state.route.name === 'detecteur' || state.route.name === 'marche') renderPage(true);
 }
 
-async function ensureOdds() {
-  const stale = !state.odds || !state.oddsLoadedAt || Date.now() - state.oddsLoadedAt >= DATA_TTL_MS;
-  if (!stale || state.oddsLoading || state.oddsError) return;
+// L'écran Cotes charge la version légère (sans le détail mouvement ×
+// ligue, réservé aux fiches marché / ligue) : le reste arrive seulement
+// quand une fiche en a besoin.
+async function ensureOdds(full = false) {
+  const fresh = state.odds && state.oddsLoadedAt && Date.now() - state.oddsLoadedAt < DATA_TTL_MS;
+  if (fresh && (!full || state.oddsFull === true)) return;
+  if (state.oddsLoading || state.oddsError) return;
   state.oddsLoading = true;
   try {
-    await loadOdds();
+    await loadOdds(full);
   } catch {
     state.oddsError = true;
   } finally {
     state.oddsLoading = false;
   }
-  if (state.route.name === 'cotes' || state.route.name === 'marche') renderPage(true);
+  if (state.route.name === 'cotes' || state.route.name === 'marche' || state.route.name === 'ligue') renderPage(true);
 }
 
 // Les marges (groupes de blocs) ne font pas partie du démarrage : elles
@@ -993,7 +1038,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'odds-retry') {
     state.oddsError = false;
     state.oddsLoadedAt = null;
-    ensureOdds();
+    ensureOdds(state.route.name === 'marche' || state.route.name === 'ligue');
     return;
   }
   if (action === 'close-dialog') return closeDialog();
@@ -1013,6 +1058,17 @@ document.addEventListener('click', async (e) => {
   if (action === 'exp-toggle') { state.expOpen = state.expOpen === false; saveExplorerPrefs(); return renderPage(true); }
   if (action === 'exp-advanced') { state.expAdvancedOpen = state.expAdvancedOpen !== true; return renderPage(true); }
   if (action === 'odds-tab') { state.oddsTab = value === 'calib' ? 'calib' : 'cotes'; return renderPage(true); }
+  if (action === 'odds-mouv-market') { state.oddsMouvMarket = value; return renderPage(true); }
+  if (action === 'odds-mouv-variante') { state.oddsMouvVariante = value === 'tous' ? 'tous' : 'avant'; return renderPage(true); }
+  if (action === 'odds-format-dialog') { openDialog(oddsFormatDialogHtml(), 'Format des cotes'); return; }
+  if (action === 'odds-league-market-dialog') { openDialog(oddsLeagueMarketDialogHtml(), 'Marché des ligues'); return; }
+  if (action === 'odds-mouv-market-dialog') { openDialog(oddsMouvMarketDialogHtml(), 'Marché des mouvements et résultats'); return; }
+  if (action === 'exp-group-dialog') { openDialog(expGroupDialogHtml(state.data), 'Regrouper par'); return; }
+  if (action === 'exp-sort-dialog') { openDialog(expSortDialogHtml(), 'Trier par'); return; }
+  if (action === 'exp-min-dialog') { openDialog(expMinDialogHtml(), 'Échantillon minimum'); return; }
+  if (action === 'lang-dialog') { openDialog(langDialogHtml(), 'Langue'); return; }
+  if (action === 'theme-dialog') { openDialog(themeDialogHtml(), 'Apparence'); return; }
+  if (action === 'odds-format') { state.prefs.oddsFormat = ['decimal', 'fractional', 'american'].includes(value) ? value : 'pct'; savePrefs(); return renderPage(true); }
   if (action === 'exp-reset') {
     state.expGroup = 'mk';
     state.expMin = EXPLORER_DEFAULT_MIN.mk;
@@ -1598,8 +1654,9 @@ async function initTelegram() {
     if (tg.BackButton) {
       telegramBackButton = tg.BackButton;
       tg.BackButton.onClick?.(() => {
-        const sectionFallback = state.navSection === 'explorer' ? '#/explorer' : '#/';
-        const fallbacks = { configuration: sectionFallback, marge: '#/explorer', croisement: '#/explorer', match: sectionFallback, marche: '#/explorer', ligue: '#/explorer', zone: '#/explorer', admin: '#/espace' };
+        const sectionFallback = { home: '#/', explorer: '#/explorer', cotes: '#/cotes', detecteur: '#/detecteur' }[state.navSection] || '#/';
+        const detailFallback = ['home', 'explorer', 'cotes', 'detecteur'].includes(state.navSection) ? sectionFallback : '#/explorer';
+        const fallbacks = { configuration: sectionFallback, marge: '#/explorer', croisement: '#/explorer', match: sectionFallback, marche: detailFallback, ligue: detailFallback, zone: detailFallback, admin: '#/espace' };
         const prev = state._prevHash;
         backInProgress = true;
         window.location.hash = prev && prev !== window.location.hash ? prev : (fallbacks[state.route.name] || '#/');
@@ -1616,7 +1673,7 @@ async function initTelegram() {
 
 initKeyboard();
 try { state._prevHash = sessionStorage.getItem('tv_prev_hash') || null; } catch { state._prevHash = null; }
-try { const ns = sessionStorage.getItem('tv_nav_section'); if (ns === 'home' || ns === 'explorer') state.navSection = ns; } catch { /* valeurs par defaut */ }
+try { const ns = sessionStorage.getItem('tv_nav_section'); if (['home', 'explorer', 'cotes', 'detecteur'].includes(ns)) state.navSection = ns; } catch { /* valeurs par defaut */ }
 loadExplorerPrefs();
 state.route = parseRoute();
 applyRouteState();

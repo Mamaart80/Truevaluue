@@ -42,7 +42,7 @@ const BACK_LABELS = {
   configuration: 'Configuration', marge: 'Configuration marginale', marche: 'Marché', ligue: 'Ligue', zone: 'Zone',
   'config-ligue': 'Croisement', 'config-marche': 'Croisement', 'marche-ligue': 'Croisement', 'zone-marche': 'Croisement',
   match: 'Match', espace: 'Profil', suivis: 'Profil', reglages: 'Profil',
-  detecteur: 'Détecteur', motif: 'Accueil',
+  detecteur: 'Détecteur', motif: 'Accueil', cotes: 'Cotes',
 };
 const backLink = (fallback) => {
   const prevName = String(state._prevHash || '').replace(/^#\/?/, '').split('/')[0].split('?')[0];
@@ -268,12 +268,12 @@ export function matchRow(m, marketKey = null) {
   const favProb = m.marketKey ? (m.marketFavProb ?? m.favProb) : m.favProb;
   const marketRes = m.marketKey ? m.marketRes : m.res;
   const right = m.up
-    ? `<span class="mrow-metric"><span class="muted">${isMarketRow ? 'Favori du marché' : 'Favori'}</span><b>${esc(favLabel || 'Non disponible')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>`
+    ? `<span class="mrow-metric"><span class="muted">${isMarketRow ? 'Favori du marché' : 'Favori'}</span><b>${esc(favLabel || 'Non disponible')}</b><span class="muted">${favProb == null ? '' : fmtProbOdds(favProb)}</span></span>`
     : `<span class="mrow-metric"><b class="score">${esc(m.score || '—')}</b>${
         marketRes === 'c' ? '<span class="badge good">Confirmé</span>'
         : marketRes === 'i' ? '<span class="badge bad">Infirmé</span>'
         : '<span class="badge muted">Non évaluable</span>'
-      }</span>${isMarketRow ? `<span class="mrow-metric-fav"><span class="muted">Favori ${esc(marketLabel(effectiveMarket))}</span><b>${esc(favLabel || '—')}</b><span class="muted">${favProb == null ? '' : `${fmt1(favProb)}\u00a0%`}</span></span>` : ''}`;
+      }</span>${isMarketRow ? `<span class="mrow-metric-fav"><span class="muted">Favori ${esc(marketLabel(effectiveMarket))}</span><b>${esc(favLabel || '—')}</b><span class="muted">${favProb == null ? '' : fmtProbOdds(favProb)}</span></span>` : ''}`;
   return `<a class="mrow" href="${matchHref(m.id)}">
     <span class="mrow-time">${hasClock(m) ? esc(timeLabel(m.at)) : ''}</span>
     <span class="mrow-main">
@@ -1086,7 +1086,7 @@ function configMovementsHtml(data, c) {
   if (!items.length) return '<p class="empty">Aucun mouvement mesurable pour cette configuration : il faut au moins deux relevés de cotes sur un même match.</p>';
   return `<div class="card-list">${items.map((it) => `<a class="grow-row" href="${matchHref(it.fixtureId)}">
     <span class="grow"><b>${esc(it.home)} – ${esc(it.away)}</b><span class="muted">${esc(it.league)} · ${esc(isoDayLabel(it.date))} · ${esc(marketLabel(it.market))} · ${esc(favoriteLabel(it.market, it.side) || it.side)}</span></span>
-    <span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span>
+    <span class="mrow-metric"><b>${fmtProbOdds(it.openPct)} → ${fmtProbOdds(it.closePct)}</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pt)</span></span>
   </a>`).join('')}</div>
   ${st.total > items.length ? `<p class="note">${st.total - items.length} autres mouvements plus faibles existent pour cette configuration.</p>` : ''}`;
 }
@@ -1172,11 +1172,11 @@ export function renderMarketDetail(data, key) {
     `${plur(c.n, 'match évaluable', 'matchs évaluables')}${c.favorite ? ` · favori ${favoriteLabel(key, c.favorite)}` : ''}`,
     c.taux,
   );
-  const overviewBody = `<section class="section"><h2>Ce marché par ligue</h2>
+  const overviewBody = `${marketOddsSectionHtml(key)}<section class="section"><h2>Ce marché par ligue</h2>
     ${leagueCells.length
       ? `<div class="card-list">${leagueCells.slice(0, 12).map(cellRow).join('')}</div>${leagueCells.length > 12 ? `<details class="small-sample"><summary>Voir les ${fmtInt(leagueCells.length - 12)} autres ligues</summary><div class="card-list">${leagueCells.slice(12).map(cellRow).join('')}</div></details>` : ''}`
       : '<p class="empty">Aucune donnée par ligue pour ce marché pour le moment.</p>'}
-  </section>${marketOddsSectionHtml(key)}`;
+  </section>`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Marché</p><h1 tabindex="-1">${esc(m.label || marketLabel(key))}</h1><p class="page-sub">${plur(m.n, 'match évaluable', 'matchs évaluables')} · Favori le plus fréquent : ${esc(favoriteLabel(m.key, m.favorite) || 'Non disponible')}</p></div>${followHeadButtons({ mk: m.key })}</div>
   ${htNote}
@@ -1311,7 +1311,7 @@ export function renderLeagueDetail(data, name) {
     ${leagueCells.length
       ? `<div class="card-list">${leagueCells.map((c) => scopeRowHtml(marketHref(c.market), goalMarketLabel(c.market, c.favorite || null), `${plur(c.n, 'match évaluable', 'matchs évaluables')}${c.favorite ? ` · favori ${favoriteLabel(c.market, c.favorite)}` : ''}`, c.taux)).join('')}</div>`
       : '<p class="empty">Aucune donnée par marché pour cette ligue pour le moment.</p>'}
-  </section>`;
+  </section>${leagueOddsSectionHtml(name)}`;
   return `${backLink('#/explorer')}
   <div class="detail-head"><div><p class="eyebrow">Ligue</p><h1 tabindex="-1">${esc(l.name)}</h1><p class="page-sub">${plur(stats.evaluable, 'joué évaluable', 'joués évaluables')} · ${upcomingCount} à venir${zoneOfLeague(name) !== name ? ` · Zone : <a href="${zoneHref(zoneOfLeague(name))}">${esc(zoneOfLeague(name))}</a>` : ''}</p></div>${followHeadButtons({ lg: l.name })}</div>
   ${statTiles([
@@ -1353,7 +1353,7 @@ function matchMovementsHtml(id) {
   const items = mv?.items || [];
   if (mv?.error && !items.length) return detailErrorHtml('movements-retry');
   if (!items.length) return '<p class="empty">Aucun mouvement mesurable pour ce match (un seul relevé de cotes).</p>';
-  const rowHtml = (it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(favoriteLabel(it.market, it.side) || it.side)}</b><span class="muted">${esc(isoDayLabel(it.date))}${it.amplitudePp != null && it.points?.length > 2 ? ` · amplitude ${fmt1(it.amplitudePp)} pts` : ''}${it.delaiAvantCoupEnvoiH != null ? ` · dernier relevé ${fmt1(it.delaiAvantCoupEnvoiH)} h avant le coup d’envoi` : ''}</span>${trajSvg(it.points)}</span><span class="mrow-metric"><b>${fmt1(it.openPct)}% → ${fmt1(it.closePct)}%</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pts)</span>${it.renversement ? '<span class="badge warn">Renversement</span>' : ''}</span></div>`;
+  const rowHtml = (it) => `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(favoriteLabel(it.market, it.side) || it.side)}</b><span class="muted">${esc(isoDayLabel(it.date))}${it.amplitudePp != null && it.points?.length > 2 ? ` · amplitude ${fmt1(it.amplitudePp)} pts` : ''}${it.delaiAvantCoupEnvoiH != null ? ` · dernier relevé ${fmt1(it.delaiAvantCoupEnvoiH)} h avant le coup d’envoi` : ''}</span>${trajSvg(it.points)}</span><span class="mrow-metric"><b>${fmtProbOdds(it.openPct)} → ${fmtProbOdds(it.closePct)}</b><span class="badge ${it.state?.includes('baisse') ? 'warn' : ''}">${MOVE_LABELS[it.state] || it.state || ''} (${it.deltaPp > 0 ? '+' : ''}${fmt1(it.deltaPp)} pts)</span>${it.renversement ? '<span class="badge warn">Renversement</span>' : ''}</span></div>`;
   const groups = new Map();
   for (const it of items) {
     if (!groups.has(it.market)) groups.set(it.market, []);
@@ -1729,62 +1729,99 @@ function fcell(action, value, label, current, sub = '') {
   return `<button type="button" class="fcell ${on ? 'on' : ''}" data-action="${action}" data-value="${esc(value)}" aria-pressed="${on}"><span class="fcell-label">${esc(label)}</span>${sub ? `<span class="fcell-sub">${esc(sub)}</span>` : ''}</button>`;
 }
 
-function explorerControlsHtml(data, resultCount = null) {
+// Sélecteurs : un bouton compact affiche le choix courant et ouvre un
+// dialogue listant les options (comme le format des cotes). Les petits
+// groupes à deux choix restent des boutons directs.
+function selectorButtonHtml(action, label, currentLabel) {
+  return `<div class="selector-row">
+    <button type="button" class="selector-btn" data-action="${action}" aria-haspopup="dialog">
+      <span class="selector-btn-label">${esc(t(label))}</span>
+      <span class="selector-btn-value">${esc(t(currentLabel))} <span aria-hidden="true">▾</span></span>
+    </button>
+  </div>`;
+}
+
+function selectorListDialogHtml({ title, options, current, action, intro = '' }) {
+  const cur = String(current ?? '');
+  return `<h2>${esc(t(title))}</h2>
+    ${intro ? `<p class="note">${esc(t(intro))}</p>` : ''}
+    <div class="seg selector-list" role="group" aria-label="${esc(t(title))}">
+      ${options.map(([v, l, sub]) => `<button type="button" class="${cur === String(v) ? 'on' : ''}" aria-pressed="${cur === String(v)}" data-action="${action}" data-value="${esc(String(v))}"><span class="selector-opt-label">${esc(t(l))}</span>${sub ? `<small class="selector-opt-sub">${esc(sub)}</small>` : ''}</button>`).join('')}
+    </div>`;
+}
+
+function explorerGroupCounts(data) {
   const counts = {};
   for (const [v] of EXP_GROUPS) {
     try { counts[v] = buildExplorerRows(data, v).length; } catch { counts[v] = 0; }
   }
+  return counts;
+}
+
+function expMinOptions() {
+  return (state.expGroup === 'cfg-lg' || state.expGroup === 'mk-lg')
+    ? [['0', 'Tous'], ['5', '≥ 5 joués'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués']]
+    : [['0', 'Tous'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués'], ['100', '≥ 100 joués']];
+}
+
+function expMinLabel() {
+  const opts = expMinOptions();
+  const hit = opts.find(([v]) => String(v) === String(state.expMin));
+  if (hit) return hit[1];
+  return String(state.expMin) === '0' ? 'Tous' : `≥ ${state.expMin} joués`;
+}
+
+export function expGroupDialogHtml(data) {
+  const counts = explorerGroupCounts(data);
+  const options = [...PRIMARY_GROUPS, ...ADVANCED_GROUPS].map(([v, l]) => [v, l, counts[v] ? `${counts[v]} groupes` : '']);
+  return selectorListDialogHtml({ title: 'Regrouper par', options, current: state.expGroup, action: 'exp-group' });
+}
+
+export function expSortDialogHtml() {
+  return selectorListDialogHtml({
+    title: 'Trier par',
+    options: [['ic', 'Fiabilité IC95'], ['t', 'Taux brut'], ['br', 'Précision'], ['roi', 'ROI'], ['n', 'Volume']],
+    current: state.expSort,
+    action: 'exp-sort',
+  });
+}
+
+export function expMinDialogHtml() {
+  return selectorListDialogHtml({ title: 'Échantillon minimum', options: expMinOptions(), current: state.expMin, action: 'exp-min' });
+}
+
+function explorerControlsHtml(data, resultCount = null) {
   const groupOf = () => (EXP_GROUPS.find(([v]) => v === state.expGroup) || [])[1] || state.expGroup;
   const sortLabels = { ic: 'Fiabilité (IC95 bas)', t: 'Taux brut', br: 'Précision', roi: 'ROI', n: 'Volume' };
   const defaultMin = EXPLORER_DEFAULT_MIN[state.expGroup] || '20';
   const defaultSort = EXPLORER_DEFAULT_SORT[state.expGroup] || 'ic';
   const isDefault = state.expSort === defaultSort && String(state.expMin) === defaultMin && !state.expQuery;
-  // Les croisements fins (Config. × Ligue, Marché × Ligue) ont leurs
-  // propres paliers : « Tous » y met en tête des cellules à 1–2 matchs
-  // sans ROI affichable quand aucun pari n’est coté dans la cellule.
-  const minOptions = (state.expGroup === 'cfg-lg' || state.expGroup === 'mk-lg')
-    ? [['0', 'Tous'], ['5', '≥ 5 joués'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués']]
-    : [['0', 'Tous'], ['10', '≥ 10 joués'], ['20', '≥ 20 joués'], ['100', '≥ 100 joués']];
   const summaryParts = [groupOf()];
   if (state.expSort !== 'ic') summaryParts.push(`tri ${sortLabels[state.expSort] || state.expSort}`);
   summaryParts.push(state.expMin === '0' ? 'tous échantillons' : `≥${state.expMin} joués`);
   if (state.expQuery) summaryParts.push(`« ${state.expQuery} »`);
   const panelOpen = state.expOpen !== false;
-  const grpCell = ([v, l]) => fcell('exp-group', v, l, state.expGroup, counts[v] ? `${counts[v]} groupes` : '');
-  const advOpen = state.expAdvancedOpen === true || ADVANCED_GROUPS.some(([v]) => v === state.expGroup);
   return `<div class="exp-panel ${panelOpen ? 'is-open' : 'is-closed'}" aria-label="${esc(t("Filtres de l'Explorer"))}">
     <div class="search exp-searchrow"><input id="exp-search" name="exp-search" type="search" placeholder="${esc(t('Rechercher un code, un marché, une ligue…'))}" aria-label="${esc(t('Rechercher dans les résultats'))}" value="${esc(state.expQuery || '')}" autocomplete="off"></div>
     <div class="exp-summary">
       <button type="button" class="exp-summary-toggle" data-action="exp-toggle" aria-expanded="${panelOpen}" aria-controls="exp-body">
         <span class="exp-summary-text">${resultCount != null ? `<b>${resultCount}</b> résultat${resultCount > 1 ? 's' : ''} · ` : ''}${esc(summaryParts.join(' · '))}</span>
-        <span class="exp-chevron" aria-hidden="true">▾</span>
+        <span class="toggle-pill"><span class="toggle-word-open">${esc(t('Dérouler'))}</span><span class="toggle-word-close">${esc(t('Replier'))}</span><span class="exp-chevron" aria-hidden="true">▾</span></span>
       </button>
       ${isDefault ? '' : `<button type="button" class="exp-reset" data-action="exp-reset">Réinitialiser</button>`}
     </div>
     <div id="exp-body" class="exp-body" ${panelOpen ? '' : 'hidden'}>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>01</span> Regrouper par</h2>
-      <div class="exp-grid" role="group" aria-label="${esc(t('Regrouper par'))}">
-        ${PRIMARY_GROUPS.map(grpCell).join('')}
-      </div>
-      ${advOpen
-        ? `<div class="exp-grid exp-advanced" role="group" aria-label="${esc(t('Combinaisons avancées'))}">
-        ${ADVANCED_GROUPS.map(grpCell).join('')}
-      </div>
-      <button type="button" class="btn btn-small" data-action="exp-advanced" aria-expanded="true">${esc(t('Moins de regroupements'))}</button>`
-        : `<button type="button" class="btn btn-small" data-action="exp-advanced" aria-expanded="false">${esc(t('Plus de regroupements ({n})', { n: ADVANCED_GROUPS.length }))}</button>`}
+      ${selectorButtonHtml('exp-group-dialog', 'Regrouper par', groupOf())}
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>02</span> Trier par</h2>
-      <div class="exp-grid exp-grid-4" role="group" aria-label="${esc(t('Trier par'))}">
-        ${fcell('exp-sort', 'ic', 'Fiabilité IC95', state.expSort)}${fcell('exp-sort', 't', 'Taux brut', state.expSort)}${fcell('exp-sort', 'br', 'Précision', state.expSort)}${fcell('exp-sort', 'roi', 'ROI', state.expSort)}${fcell('exp-sort', 'n', 'Volume', state.expSort)}
-      </div>
+      ${selectorButtonHtml('exp-sort-dialog', 'Trier par', sortLabels[state.expSort] || state.expSort)}
     </section>
     <section class="exp-sec">
       <h2 class="exp-sec-title"><span>03</span> Échantillon minimum</h2>
-      <div class="exp-grid exp-grid-4" role="group" aria-label="${esc(t('Échantillon minimal'))}">
-        ${minOptions.map(([v, l]) => fcell('exp-min', v, l, state.expMin)).join('')}
-      </div>
+      ${selectorButtonHtml('exp-min-dialog', 'Échantillon minimum', expMinLabel())}
       <p class="exp-sec-note">${state.expGroup === 'cfg-lg'
         ? 'Config. × Ligue est un croisement fin : ≥5 joués et tri par volume par défaut. « Tous » montre aussi les cellules à 1–2 matchs, peu conclusives.'
         : state.expGroup === 'mk-lg'
@@ -1813,20 +1850,124 @@ export function renderExplorer(data) {
 /* ---------- Cotes et calibration ---------- */
 
 const ODDS_MARKET_ORDER = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
+// Formats d'affichage des cotes : un seul bouton sur l'écran Cotes ouvre
+// le dialogue de choix (liste des quatre formats).
+const ODDS_FORMAT_OPTIONS = [['pct', 'Probabilité %'], ['decimal', 'Décimale'], ['fractional', 'Fractionnelle'], ['american', 'Américaine']];
+function oddsFormatLabel() {
+  const cur = state.prefs?.oddsFormat || 'pct';
+  return (ODDS_FORMAT_OPTIONS.find(([v]) => v === cur) || ODDS_FORMAT_OPTIONS[0])[1];
+}
+export function oddsFormatDialogHtml() {
+  return selectorListDialogHtml({
+    title: 'Format des cotes',
+    options: ODDS_FORMAT_OPTIONS,
+    current: state.prefs?.oddsFormat || 'pct',
+    action: 'odds-format',
+    intro: 'Choisissez comment afficher les cotes : probabilité en %, cote décimale, fractionnelle ou américaine.',
+  });
+}
+
+export function oddsLeagueMarketDialogHtml() {
+  const current = ODDS_MARKET_ORDER.includes(state.oddsLeagueMarket) ? state.oddsLeagueMarket : '1x2';
+  return selectorListDialogHtml({ title: 'Marché des ligues', options: ODDS_MARKET_ORDER.map((k) => [k, marketLabel(k)]), current, action: 'odds-league-market' });
+}
+
+export function oddsMouvMarketDialogHtml() {
+  const keys = ODDS_MARKET_ORDER.filter((k) => state.odds?.mouvements_resultat?.par_marche?.[k]);
+  const list = keys.length ? keys : ODDS_MARKET_ORDER;
+  const current = list.includes(state.oddsMouvMarket) ? state.oddsMouvMarket : list[0];
+  return selectorListDialogHtml({ title: 'Marché des mouvements et résultats', options: list.map((k) => [k, marketLabel(k)]), current, action: 'odds-mouv-market' });
+}
 const fmtPct1 = (v) => (isNumSafe(v) ? `${fmt1(v)} %` : '—');
 const ppText = (v) => (isNumSafe(v) ? `${fmt1(v)} pt${Math.abs(+v) >= 2 ? 's' : ''}` : '—');
+const ppSignedText = (v) => (isNumSafe(v) ? `${+v > 0 ? '+' : ''}${fmt1(v)} pt${Math.abs(+v) >= 2 ? 's' : ''}` : '—');
+
+// Format d'affichage des cotes : probabilité % (défaut), décimale,
+// fractionnelle ou américaine. La conversion depuis une probabilité
+// utilise la cote équitable (100 ÷ probabilité), avant marge bookmaker.
+function fractionFromDecimal(dec) {
+  const x = +dec - 1;
+  if (!(x > 0)) return '—';
+  let bestP = 0; let bestQ = 1; let bestErr = Infinity;
+  for (let q = 1; q <= 100; q += 1) {
+    const p = Math.round(x * q);
+    const err = Math.abs(p / q - x);
+    if (err < bestErr) { bestErr = err; bestP = p; bestQ = q; }
+  }
+  let a = bestP; let b = bestQ;
+  while (b) { const t = a % b; a = b; b = t; }
+  const g = a || 1;
+  return `${bestP / g}/${bestQ / g}`;
+}
+
+function fmtDecOdds(dec) {
+  if (!isNumSafe(dec) || +dec <= 1) return '—';
+  const f = state.prefs?.oddsFormat || 'pct';
+  if (f === 'decimal') return (+dec).toFixed(2).replace('.', ',');
+  if (f === 'fractional') return fractionFromDecimal(+dec);
+  if (f === 'american') return +dec >= 2 ? `+${Math.round((+dec - 1) * 100)}` : `${Math.round(-100 / (+dec - 1))}`;
+  return fmt1(dec);
+}
+
+function fmtProbOdds(pct) {
+  if (!isNumSafe(pct) || +pct <= 0) return '—';
+  if ((state.prefs?.oddsFormat || 'pct') === 'pct') return fmtPct1(pct);
+  return fmtDecOdds(100 / +pct);
+}
+
+const MOUV_ETAT_LABELS = {
+  hausse_forte: 'Hausse forte', hausse_faible: 'Hausse faible', stable: 'Stable',
+  baisse_faible: 'Baisse faible', baisse_forte: 'Baisse forte',
+};
+const MOUV_ETAT_ORDER = ['hausse_forte', 'hausse_faible', 'stable', 'baisse_faible', 'baisse_forte'];
+
+// « Hausse forte 58,2 % (366) · Stable 49,1 % (171) … » pour une variante.
+function mouvChipsHtml(variant) {
+  if (!variant) return '';
+  return MOUV_ETAT_ORDER.filter((s) => variant[s])
+    .map((s) => `${esc(t(MOUV_ETAT_LABELS[s]))} ${fmtPct1(variant[s].taux)} (${fmtInt(variant[s].n)})`)
+    .join(' · ');
+}
+
+function mouvExempleHtml(ex) {
+  const teams = ex.home && ex.away ? `${esc(ex.home)} – ${esc(ex.away)}` : esc(t('Match'));
+  const date = ex.date ? `<span class="muted">${esc(isoDayLabel(ex.date))}</span>` : '';
+  const delta = isNumSafe(ex.deltaPp)
+    ? `<span class="delta ${+ex.deltaPp > 0 ? 'up' : +ex.deltaPp < 0 ? 'down' : ''}">${+ex.deltaPp > 0 ? '+' : ''}${fmt1(ex.deltaPp)} ${esc(t('pts'))}</span>`
+    : '';
+  const inner = `<span class="ex-teams">${teams}</span>${date}${delta}`;
+  return ex.fixtureId ? `<a class="mouv-ex" href="${matchHref(ex.fixtureId)}">${inner}</a>` : `<span class="mouv-ex">${inner}</span>`;
+}
+
+function mouvExemplesHtml(exemples) {
+  if (!exemples?.length) return '';
+  return `<span class="mouv-exemples">${exemples.map(mouvExempleHtml).join('')}</span>`;
+}
+
+// Lignes par état de mouvement : effectif, probabilité annoncée vs
+// ouverture, taux de confirmation réel, exemples de matchs.
+function mouvResultRowsHtml(variant) {
+  const rows = MOUV_ETAT_ORDER.filter((s) => variant?.[s]).map((s) => {
+    const e = variant[s];
+    return `<div class="grow-row" style="cursor:default"><span class="grow"><b>${esc(t(MOUV_ETAT_LABELS[s]))}</b>`
+      + `<span class="muted">${plur(e.n, 'match joué', 'matchs joués')} · ${t('annoncé')} ${fmtProbOdds(e.proba_annoncee_moyenne_pct)} (${t('ouverture')} ${fmtProbOdds(e.proba_ouverture_moyenne_pct)})</span>`
+      + `${e.exemples?.length ? `<span class="muted">${t('Exemples')}</span>${mouvExemplesHtml(e.exemples)}` : ''}</span>`
+      + `<span class="mrow-metric"><b>${fmtPct1(e.taux)}</b><span class="muted">${t('favori confirmé')}</span></span></div>`;
+  }).join('');
+  return rows || `<p class="empty">${t('Aucun match joué avec un mouvement mesurable pour cette variante.')}</p>`;
+}
 
 function calibrationBucketsHtml(entry) {
   const buckets = entry?.buckets || [];
   if (!buckets.length) return '<p class="muted">Aucune tranche exploitable pour le moment.</p>';
   const width = (v) => (isNumSafe(v) ? Math.max(0, Math.min(100, +v)) : 0);
-  return buckets.map((b) => `<div class="row-between"><span><b>${esc(b.tranche)} %</b> · ${plur(b.n, 'match', 'matchs')}</span><span class="muted">annoncé ${fmtPct1(b.annoncePct)} · observé ${fmtPct1(b.observePct)}</span><span class="calib-bar" aria-hidden="true"><i title="annoncé" style="width:${width(b.annoncePct)}%"></i><em title="observé" style="width:${width(b.observePct)}%"></em></span></div>`).join('');
+  return buckets.map((b) => `<div class="row-between"><span><b>${esc(b.tranche)} %</b> · ${plur(b.n, 'match', 'matchs')}</span><span class="muted">annoncé ${fmtProbOdds(b.annoncePct)} · observé ${fmtPct1(b.observePct)}</span><span class="calib-bar" aria-hidden="true"><i title="annoncé" style="width:${width(b.annoncePct)}%"></i><em title="observé" style="width:${width(b.observePct)}%"></em></span></div>`).join('');
 }
 
 function leagueOddsRows(rows) {
   return rows.map((r) => `<a class="grow-row" href="${leagueHref(r.ligue)}">
     <span class="grow"><b>${esc(r.ligue)}</b>
-      <span class="muted">${plur(r.n, 'match', 'matchs')} · ouverture ${fmtPct1(r.ouverture_pct)} · mouvement ${ppText(r.mouvement_abs_moyen_pp)} · marge ${fmtPct1(r.marge_moyenne_pct)}</span>
+      <span class="muted">${plur(r.n, 'match', 'matchs')} · ouverture ${fmtPct1(r.ouverture_pct)} · mouvement signé ${ppSignedText(r.mouvement_moyen_pp)} · marge ${fmtPct1(r.marge_moyenne_pct)}</span>
       <span class="muted">Bookmakers ${isNumSafe(r.bookmakers_moyens) ? fmt1(r.bookmakers_moyens) : '—'} · dispersion ${ppText(r.dispersion_moyenne_pp)}</span>
     </span></a>`).join('');
 }
@@ -1851,28 +1992,78 @@ function marketOddsSectionHtml(key) {
   if (!o) return `${head}<p class="empty" role="status" aria-live="polite">Chargement des cotes…</p></section>`;
   const m = o.cotes?.par_marche?.[key];
   const c = o.calibration?.par_marche?.[key];
-  if (!m && !c) return `${head}<p class="empty">Aucune cote observée pour ce marché pour le moment.</p></section>`;
+  const mr = o.mouvements_resultat?.par_marche?.[key];
+  if (!m && !c && !mr) return `${head}<p class="empty">Aucune cote observée pour ce marché pour le moment.</p></section>`;
   const rows = [];
   if (m) {
-    rows.push(`<div class="grow-row"><span class="grow"><b>Mouvement moyen</b><span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · ouverture connue ${fmtPct1(m.ouverture_pct)}</span></span><span class="mrow-metric"><b>${ppText(m.mouvement_abs_moyen_pp)}</b><span class="muted">ouverture → dernier relevé</span></span></div>`);
+    rows.push(`<div class="grow-row"><span class="grow"><b>Mouvement moyen</b><span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · ouverture connue ${fmtPct1(m.ouverture_pct)}</span></span><span class="mrow-metric"><b>${ppSignedText(m.mouvement_moyen_pp)}</b><span class="muted">signé · absolu ${ppText(m.mouvement_abs_moyen_pp)}</span></span></div>`);
     rows.push(`<div class="grow-row"><span class="grow"><b>Marge moyenne</b><span class="muted">Bookmakers ${isNumSafe(m.bookmakers_moyens) ? fmt1(m.bookmakers_moyens) : '—'} · dispersion ${ppText(m.dispersion_moyenne_pp)}</span></span><span class="mrow-metric"><b>${fmtPct1(m.marge_moyenne_pct)}</b><span class="muted">ce que garde le bookmaker</span></span></div>`);
     rows.push(`<div class="grow-row"><span class="grow"><b>Favori en hausse</b><span class="muted">Part des matchs où le favori a monté entre l’ouverture et le dernier relevé</span></span><span class="mrow-metric"><b>${m.hausse_pct != null ? fmtPct1(m.hausse_pct) : '—'}</b><span class="muted">en baisse ${m.baisse_pct != null ? fmtPct1(m.baisse_pct) : '—'}</span></span></div>`);
+  }
+  if (mr) {
+    for (const [variantKey, variantLabel] of [['avant_coup_envoi', t('Avant coup d’envoi')], ['tous_releves', t('Tous relevés')]]) {
+      const chips = mouvChipsHtml(mr[variantKey]);
+      if (!chips) continue;
+      const exemples = mouvExemplesHtml([...(mr[variantKey]?.hausse_forte?.exemples || []), ...(mr[variantKey]?.baisse_forte?.exemples || [])].slice(0, 3));
+      rows.push(`<div class="grow-row" style="cursor:default"><span class="grow"><b>Mouvements et résultats — ${esc(variantLabel)}</b><span class="muted">${chips}</span>${exemples ? `<span class="muted">${t('Exemples')}</span>${exemples}` : ''}</span><span class="mrow-metric"><span class="muted">favori confirmé par état</span></span></div>`);
+    }
+  }
+  const schemas = (state.detector?.candidats || [])
+    .filter((x) => x.famille === 'cfg-mouv' && x.marche === key)
+    .sort((a, b) => (b.n || 0) - (a.n || 0)).slice(0, 3);
+  for (const x of schemas) {
+    rows.push(`<a class="grow-row" href="${detectorHref(x.id)}"><span class="grow"><b>${esc(detectorTitle(x))}</b><span class="muted">${plur(x.n, 'match joué', 'matchs joués')} · ${t('validation')} ${fmtPct(x.tauxValidation)} · ${t('annoncé')} ${fmtProbOdds(x.probaAnnonceeValidationPct)}</span></span><span class="mrow-metric">${detectorStatusBadge(x.statut)}</span></a>`);
   }
   if (c) {
     rows.push(`<div class="grow-row"><span class="grow"><b>Calibration</b><span class="muted">${plur(c.n, 'match évaluable', 'matchs évaluables')} · favori confirmé ${fmtPct1(c.taux)} · Brier ${fmtBrier(c.brier)} · écart moyen ${ppText(c.ecart_moyen_pct)}</span>${calibrationBucketsHtml(c)}</span></div>`);
   }
   return `${head}
-    <p class="note">Même lecture que l’écran Cotes : mouvement moyen entre l’ouverture et le dernier relevé, marge gardée par le bookmaker, dispersion entre bookmakers, puis calibration (probabilité annoncée comparée à ce qui est arrivé). La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
+    <p class="note">Même lecture que l’écran Cotes : mouvement signé entre l’ouverture et le dernier relevé, marge gardée par le bookmaker, dispersion entre bookmakers, devenir des états de mouvement sur les matchs joués (avant coup d’envoi = prédictif ; tous relevés = descriptif), schémas du Détecteur stratifiés par mouvement de ce marché, puis calibration. La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
     <div class="card-list">${rows.join('')}</div>
     <p class="note"><a href="#/cotes">Voir tous les marchés sur l’écran Cotes</a></p>
   </section>`;
 }
 
+// Section « Cotes et mouvements » de la fiche ligue : symétrique de la
+// section marché, à partir des mêmes agrégats ligue × marché.
+function leagueOddsSectionHtml(name) {
+  const head = '<section class="section"><h2>Cotes et mouvements</h2>';
+  if (state.oddsError) {
+    return `${head}<p class="empty">Les cotes n’ont pas pu être chargées.</p><button type="button" class="btn" data-action="odds-retry">Réessayer</button></section>`;
+  }
+  const o = state.odds;
+  if (!o) return `${head}<p class="empty" role="status" aria-live="polite">Chargement des cotes…</p></section>`;
+  const byMarket = new Map((o.cotes?.par_ligue_marche || []).filter((r) => r.ligue === name).map((r) => [r.marche, r]));
+  const mrByMarket = new Map((o.mouvements_resultat?.par_ligue_marche || []).filter((r) => r.ligue === name).map((r) => [r.marche, r]));
+  const calibByMarket = new Map((o.calibration?.par_ligue_marche || []).filter((r) => r.ligue === name).map((r) => [r.marche, r]));
+  const markets = ODDS_MARKET_ORDER.filter((k) => byMarket.has(k) || mrByMarket.has(k));
+  if (!markets.length) return `${head}<p class="empty">Aucune cote observée pour cette ligue pour le moment.</p></section>`;
+  const rows = markets.map((k) => {
+    const m = byMarket.get(k);
+    const mr = mrByMarket.get(k);
+    const c = calibByMarket.get(k);
+    const chips = mouvChipsHtml(mr?.avant_coup_envoi);
+    return `<a class="grow-row" href="${marketHref(k)}"><span class="grow"><b>${esc(marketLabel(k))}</b>`
+      + `<span class="muted">${m ? `${plur(m.n, 'match observé', 'matchs observés')} · mouvement signé ${ppSignedText(m.mouvement_moyen_pp)} · marge ${fmtPct1(m.marge_moyenne_pct)}` : ''}${c ? ` · calibration : écart moyen ${ppText(c.ecart_moyen_pct)}` : ''}</span>`
+      + `${chips ? `<span class="muted">${t('Avant coup d’envoi')} : ${chips}</span>` : ''}</span>`
+      + `<span class="mrow-metric"><span class="muted">Voir le marché →</span></span></a>`;
+  }).join('');
+  return `${head}
+    <p class="note">Mêmes indicateurs que l’écran Cotes, pour cette ligue : mouvement signé du favori, marge du bookmaker, calibration et devenir des états de mouvement avant le coup d’envoi sur les matchs joués.</p>
+    <div class="card-list">${rows}</div>
+  </section>`;
+}
+
 export function renderOdds(data) {
+  return `<div class="cotes-screen">${renderOddsBody(data)}</div>`;
+}
+
+function renderOddsBody(data) {
   const o = state.odds;
   const head = `<span class="kick">Cotes · Ce que dit le marché</span>
   ${pageHead('Cotes', 'Ce que les bookmakers annoncent : ouverture, mouvement, marge et dispersion. Puis la calibration : la probabilité annoncée correspond-elle à ce qui arrive ? Outil d’analyse statistique, 18+, aucun gain garanti.')}
-  ${periodNote(data)}`;
+  ${periodNote(data)}
+  ${selectorButtonHtml('odds-format-dialog', 'Format des cotes', oddsFormatLabel())}`;
   if (state.oddsError) {
     return `${head}
     <div class="empty" role="status"><p>Les cotes n’ont pas pu être chargées.</p><p>Le reste de l’Observatoire reste consultable.</p><p><button type="button" class="btn btn-primary" data-action="odds-retry">Réessayer</button></p></div>
@@ -1891,11 +2082,10 @@ export function renderOdds(data) {
     const m = byMarket[key];
     return `<a class="grow-row" href="${marketHref(key)}">
       <span class="grow"><b>${esc(marketLabel(key))}</b>
-        <span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · ouverture connue ${fmtPct1(m.ouverture_pct)} · mouvement moyen ${ppText(m.mouvement_abs_moyen_pp)}</span>
-        <span class="muted">Marge moyenne ${fmtPct1(m.marge_moyenne_pct)} · bookmakers ${isNumSafe(m.bookmakers_moyens) ? fmt1(m.bookmakers_moyens) : '—'} · dispersion ${ppText(m.dispersion_moyenne_pp)}</span>
-        <span class="muted">${m.hausse_pct != null ? `Favori en hausse ${fmtPct1(m.hausse_pct)} · en baisse ${fmtPct1(m.baisse_pct)}` : 'Mouvement non mesurable : ouverture absente'}</span>
+        <span class="muted">${plur(m.n, 'match observé', 'matchs observés')} · mouvement signé ${ppSignedText(m.mouvement_moyen_pp)} (absolu ${ppText(m.mouvement_abs_moyen_pp)}) · ouverture connue ${fmtPct1(m.ouverture_pct)}</span>
+        <span class="muted">Marge moyenne ${fmtPct1(m.marge_moyenne_pct)} · ${m.hausse_pct != null ? `favori en hausse ${fmtPct1(m.hausse_pct)} · en baisse ${fmtPct1(m.baisse_pct)}` : 'mouvement non mesurable : ouverture absente'}</span>
       </span>
-      <span class="mrow-metric"><b>${ppText(m.mouvement_abs_moyen_pp)}</b><small class="muted">mouvement</small></span>
+      <span class="mrow-metric"><b>${ppSignedText(m.mouvement_moyen_pp)}</b><small class="muted">mouvement signé</small></span>
     </a>`;
   }).join('');
   const leagueMarket = ODDS_MARKET_ORDER.includes(state.oddsLeagueMarket) ? state.oddsLeagueMarket : '1x2';
@@ -1928,21 +2118,34 @@ export function renderOdds(data) {
   const kpiStripHtml = `<div class="kpi-strip">
     <section><span class="kpi-label">Marchés observés</span><span class="kpi-value">${fmtInt(marketKeys.length)}</span><span class="muted">sur 8</span></section>
     <section><span class="kpi-label">Ligues ≥20 matchs</span><span class="kpi-value">${fmtInt(leagueRows.length)}</span><span class="muted">en ${esc(marketLabel(leagueMarket))}</span></section>
-    <section><span class="kpi-label">Mouvement moyen 1X2</span><span class="kpi-value">${ppText(m1?.mouvement_abs_moyen_pp)}</span><span class="muted">ouverture → dernier relevé</span></section>
+    <section><span class="kpi-label">Mouvement moyen 1X2</span><span class="kpi-value">${ppSignedText(m1?.mouvement_moyen_pp)}</span><span class="muted">signé · absolu ${ppText(m1?.mouvement_abs_moyen_pp)}</span></section>
     <section><span class="kpi-label">Marge moyenne 1X2</span><span class="kpi-value">${fmtPct1(m1?.marge_moyenne_pct)}</span><span class="muted">ce que garde le bookmaker</span></section>
   </div>`;
+  const mouvMarketKeys = ODDS_MARKET_ORDER.filter((k) => o.mouvements_resultat?.par_marche?.[k]);
+  const mouvMarketKey = mouvMarketKeys.includes(state.oddsMouvMarket) ? state.oddsMouvMarket : (mouvMarketKeys[0] || '1x2');
+  const mouvVarianteKey = state.oddsMouvVariante === 'tous' ? 'tous_releves' : 'avant_coup_envoi';
+  const mouvEntry = o.mouvements_resultat?.par_marche?.[mouvMarketKey];
+  const mouvSectionHtml = `<section class="section">
+    <h2>Mouvements et résultats</h2>
+    <p class="note">Lecture : le favori (issue la plus probable au dernier relevé) est classé selon la variation de sa probabilité entre l’ouverture et le relevé retenu ; le taux affiché est la part des matchs joués et vérifiés où ce favori s’est imposé, comparée à la probabilité moyenne annoncée. « Avant coup d’envoi » ne garde que les relevés avant le coup d’envoi (variante prédictive) ; « Tous relevés » inclut aussi les relevés tardifs des collectes après match (variante descriptive). Touchez un exemple pour ouvrir la fiche du match et sa trajectoire. Les formats décimal, fractionnel et américain convertissent la probabilité annoncée moyenne (100 ÷ probabilité), avant la marge du bookmaker.</p>
+    <div class="exp-grid" role="group" aria-label="${esc(t('Variante de mouvement'))}">${fcell('odds-mouv-variante', 'avant', t('Avant coup d’envoi'), state.oddsMouvVariante === 'tous' ? 'tous' : 'avant')}${fcell('odds-mouv-variante', 'tous', t('Tous relevés'), state.oddsMouvVariante === 'tous' ? 'tous' : 'avant')}</div>
+    ${selectorButtonHtml('odds-mouv-market-dialog', 'Marché des mouvements et résultats', marketLabel(mouvMarketKey))}
+    ${mouvEntry ? `<div class="card-list">${mouvResultRowsHtml(mouvEntry[mouvVarianteKey])}</div>` : '<p class="empty">Aucun résultat lié à un mouvement mesurable pour le moment.</p>'}
+  </section>`;
   return `${head}
   ${kpiStripHtml}
   <div class="exp-grid" role="group" aria-label="${esc(t('Écran Cotes'))}">${fcell('odds-tab', 'cotes', 'Cotes', oddsTab)}${fcell('odds-tab', 'calib', 'Calibration', oddsTab)}</div>
   ${oddsTab === 'cotes' ? `
   <section class="section">
     <h2>Mouvements et marges par marché</h2>
-    <p class="note">Ouverture connue : part des matchs où la cote d’ouverture est disponible. Mouvement moyen : écart moyen, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé. Marge : ce que le bookmaker garde sur la somme des issues. Dispersion : écart entre ses bookmakers sur le favori. La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
+    <p class="note">Ouverture connue : part des matchs où la cote d’ouverture est disponible. Mouvement signé : variation moyenne, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé (positive = le favori a monté en moyenne) ; l’absolu est le même écart sans signe. Marge : ce que le bookmaker garde sur la somme des issues. Dispersion : écart entre ses bookmakers sur le favori. La « clôture » est le dernier relevé collecté, pas une clôture réelle.</p>
     ${marketRows ? `<div class="card-list">${marketRows}</div>` : '<p class="empty">Aucune cote exploitable pour le moment.</p>'}
   </section>
+  ${mouvSectionHtml}
+  ${upcomingHtml(data, t('Prochains matchs'))}
   <section class="section">
     <h2>Par ligue (${esc(marketLabel(leagueMarket))})</h2>
-    <div class="exp-grid" role="group" aria-label="${esc(t('Marché des ligues'))}">${ODDS_MARKET_ORDER.map((k) => fcell('odds-league-market', k, marketLabel(k), leagueMarket)).join('')}</div>
+    ${selectorButtonHtml('odds-league-market-dialog', 'Marché des ligues', marketLabel(leagueMarket))}
     <p class="note">Mêmes indicateurs par marché, pour les ligues d’au moins 20 matchs observés. Touchez une ligue pour ouvrir sa fiche.</p>
     ${leaguesHtml}
   </section>` : ''}
@@ -2015,7 +2218,7 @@ export function renderDetector(_data) {
   const rows = all.slice(0, 20);
   const rest = all.slice(20);
   const rowHtml = (c) => `<a class="grow-row" href="${detectorHref(c.id)}">
-      <span class="grow"><b>${esc(detectorTitle(c))}</b><span class="muted">${plur(c.n, 'joué', 'joués')} · taux découverte ${fmtPct(c.tauxDecouverte)} · validation ${fmtPct(c.tauxValidation)} (${c.nValidation}) · écart calibration ${c.ecartCalibrationValidationPct != null ? `${c.ecartCalibrationValidationPct > 0 ? '+' : ''}${fmt1(c.ecartCalibrationValidationPct)} pts` : '—'} · cote moy. ${c.coteMoyenneValidation != null ? fmt1(c.coteMoyenneValidation) : '—'}</span>${serieSparkHtml(c.serie, 'Taux par semaine')}</span>
+      <span class="grow"><b>${esc(detectorTitle(c))}</b><span class="muted">${plur(c.n, 'joué', 'joués')} · taux découverte ${fmtPct(c.tauxDecouverte)} · validation ${fmtPct(c.tauxValidation)} (${c.nValidation}) · écart calibration ${c.ecartCalibrationValidationPct != null ? `${c.ecartCalibrationValidationPct > 0 ? '+' : ''}${fmt1(c.ecartCalibrationValidationPct)} pts` : '—'} · cote moy. ${c.coteMoyenneValidation != null ? fmtDecOdds(c.coteMoyenneValidation) : '—'}</span>${serieSparkHtml(c.serie, 'Taux par semaine')}</span>
       <span class="mrow-metric"><b class="${c.roiValidationBorneBassePct > 0 ? 'good' : ''}">${fmtRoi(c.roiValidationPct)}</b>${detectorStatusBadge(c.statut)}${c.qValue != null ? `<span class="badge muted">${fmtQ(c.qValue)}</span>` : ''}</span>
     </a>`;
   return `${pageHead('Détecteur', 'Schémas détectés en direct dans les données collectées, scorés sur leur fenêtre de validation (40 % les plus récents, aux cotes relevées à la collecte). « Émergent » est provisoire : seul un statut Validé a passé la validation temporelle, la correction FDR et un ROI prudent positif. Touchez un schéma pour ouvrir sa page dédiée.')}
@@ -2087,7 +2290,7 @@ export function renderDetectorDetail(_data, id) {
     <div class="card-list">
       <div class="grow-row"><span class="grow"><b>Découverte</b><span class="muted">60 % les plus anciens · ${plur(c.nDecouverte, 'match', 'matchs')}</span></span><span class="mrow-metric"><b>${fmtPct(c.tauxDecouverte)}</b><span class="muted">ROI ${fmtRoi(c.roiDecouvertePct)}</span></span></div>
       <div class="grow-row"><span class="grow"><b>Validation</b><span class="muted">40 % les plus récents · ${plur(c.nValidation, 'match', 'matchs')}</span></span><span class="mrow-metric"><b>${fmtPct(c.tauxValidation)}</b><span class="muted">ROI ${fmtRoi(c.roiValidationPct)} · borne basse ${roiBorne}</span></span></div>
-      <div class="grow-row"><span class="grow"><b>Calibration (validation)</b><span class="muted">Probabilité annoncée ${fmtPct(c.probaAnnonceeValidationPct)} · observé ${fmtPct(c.tauxValidation)}</span></span><span class="mrow-metric"><b>${ppSigned(c.ecartCalibrationValidationPct)}</b><span class="muted">cote moy. ${isNumSafe(c.coteMoyenneValidation) ? fmt1(c.coteMoyenneValidation) : '—'}</span></span></div>
+      <div class="grow-row"><span class="grow"><b>Calibration (validation)</b><span class="muted">Probabilité annoncée ${fmtProbOdds(c.probaAnnonceeValidationPct)} · observé ${fmtPct(c.tauxValidation)}</span></span><span class="mrow-metric"><b>${ppSigned(c.ecartCalibrationValidationPct)}</b><span class="muted">cote moy. ${isNumSafe(c.coteMoyenneValidation) ? fmtDecOdds(c.coteMoyenneValidation) : '—'}</span></span></div>
     </div>
   </section>`;
   const weeks = (c.serie || []).filter((b) => b && isNumSafe(b.taux));
@@ -2200,7 +2403,9 @@ export function glossaryHtml() {
     ['Convergences', 'Sur un match, nombre de marchés où tous les bookmakers désignent le même favori (lecture des marchés, fiche match).'],
     ['Cote d’ouverture', 'Première cote relevée pour un match. La « clôture » affichée est le dernier relevé collecté, pas une clôture réelle.'],
     ['Probabilité implicite', 'Probabilité d’une issue déduite des cotes du marché (100 divisé par la cote), marge du bookmaker incluse. Sur la fiche match, elle est lue au dernier relevé.'],
-    ['Mouvement', 'Écart, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé. Un mouvement de 2 points veut dire que cette probabilité a changé de 2 points, dans un sens ou dans l’autre.'],
+    ['Mouvement', 'Écart, en points de %, entre la probabilité d’ouverture du favori et son dernier relevé. Signé : +2 points veut dire que le favori a monté de 2 points en moyenne ; l’absolu est le même écart sans signe.'],
+    ['État de mouvement du favori', 'Classement de cette variation : hausse forte/faible, stable, baisse faible/forte. L’écran Cotes montre, pour chaque état, la part des matchs et le taux réel de confirmation du favori.'],
+    ['Avant coup d’envoi', 'Variante prédictive du mouvement : seuls les relevés situés avant le coup d’envoi sont gardés. La variante « tous relevés » inclut aussi les relevés tardifs des collectes après match (descriptive).'],
     ['Marge bookmaker', 'Ce que le bookmaker garde : somme des probabilités implicites de toutes les issues, moins 100. Une marge de 5 % veut dire que la somme des cotes vaut 105 %.'],
     ['Dispersion', 'Écart, en points de %, entre la probabilité la plus haute et la plus basse donnée par les bookmakers sur une même issue. Plus elle est haute, plus les bookmakers ne sont pas d’accord.'],
     ['Calibration', 'Compare la probabilité annoncée par le marché à la fréquence réelle : quand le marché dit 70 %, le favori s’impose-t-il 70 % du temps ? L’écart moyen résume cette différence en points.'],
@@ -2350,15 +2555,28 @@ export function renderAlerts(data) {
   <p class="foot">${FOOT}</p>`;
 }
 
+const LANG_OPTIONS = [['auto', 'Auto'], ['en', 'English'], ['fr', 'Français'], ['ru', 'Русский'], ['es', 'Español']];
+const THEME_OPTIONS = [['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']];
+const currentOptionLabel = (options, value, fallback) => (options.find(([v]) => v === value) || [fallback, fallback])[1];
+
+export function langDialogHtml() {
+  return selectorListDialogHtml({ title: 'Langue', options: LANG_OPTIONS, current: state.prefs.lang || 'auto', action: 'lang' });
+}
+
+export function themeDialogHtml() {
+  return selectorListDialogHtml({ title: 'Apparence', options: THEME_OPTIONS, current: state.prefs.theme || 'auto', action: 'theme' });
+}
+
 export function renderSettings(embedded = false) {
-  const themeBtn = (v, l) => `<button type="button" class="chip ${state.prefs.theme === v ? 'on' : ''}" data-action="theme" data-value="${v}" aria-pressed="${state.prefs.theme === v}">${l}</button>`;
   return `${embedded ? '' : pageHead('Réglages', 'Apparence et informations.')}
   <section class="sx">
     <h2>Langue</h2><div>
-    <div class="chips">${[['auto', 'Auto'], ['en', 'English'], ['fr', 'Français'], ['ru', 'Русский'], ['es', 'Español']].map(([v, l]) => `<button type="button" class="chip ${(state.prefs.lang || 'auto') === v ? 'on' : ''}" data-action="lang" data-value="${v}" aria-pressed="${(state.prefs.lang || 'auto') === v}">${l}</button>`).join('')}</div>
+    ${selectorButtonHtml('lang-dialog', 'Langue', currentOptionLabel(LANG_OPTIONS, state.prefs.lang || 'auto', 'Auto'))}
     </div></section>
   <section class="sx">
-    <h2>Apparence</h2><div><div class="chips">${themeBtn('auto', 'Automatique')}${themeBtn('light', 'Clair')}${themeBtn('dark', 'Sombre')}</div></div>
+    <h2>Apparence</h2><div>
+    ${selectorButtonHtml('theme-dialog', 'Apparence', currentOptionLabel(THEME_OPTIONS, state.prefs.theme || 'auto', 'Automatique'))}
+    </div>
   </section>
   <section class="sx">
     <h2>Aide et informations</h2><div>

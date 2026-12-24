@@ -494,10 +494,14 @@ export function loadMarges() {
 }
 
 // Cotes et calibration : chargées à la demande par l'écran Cotes.
-export async function loadOdds() {
-  const payload = await api.odds();
+// `full = false` demande la version légère (sans mouvement × ligue),
+// suffisante pour l'écran Cotes ; les fiches marché / ligue demandent
+// la version complète.
+export async function loadOdds(full = true) {
+  const payload = await api.odds(!full);
   if (!payload || payload.ok === false) throw new Error(payload?.error || 'Cotes indisponibles.');
   state.odds = payload;
+  state.oddsFull = full;
   state.oddsLoadedAt = Date.now();
   return payload;
 }

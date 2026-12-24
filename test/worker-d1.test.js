@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createWorkerApp } from '../worker/index.js';
 import { D1BlobStore, MiniSettings, dayKeyOf } from '../worker/store.js';
 import { obsToRows, writeNormalizedObs, deleteNormalizedDay } from '../worker/d1-normalized.js';
-import { overviewFromD1, matchesFromD1, movementsFromD1 } from '../worker/d1-reads.js';
+import { overviewFromD1, matchesFromD1, movementsFromD1, fetchLightObservations } from '../worker/d1-reads.js';
 
 const ENV = {
   ADMIN_PASSCODE: 'admin-pass-test',
@@ -579,6 +579,61 @@ test('Worker D1 : configurations, performance, patterns et détecteur servis par
   assert.ok(band, 'candidat détecteur reconstruit depuis SQL');
   assert.equal(band.n, 40);
   assert.ok(Math.abs(band.roiValidationPct - 57.5) < 0.15, `roiVal=${band.roiValidationPct}`);
+});
+
+test('fetchLightObservations : snapshots tous marchés réduits (ouverture, pré-coup d’envoi, dernier)', async () => {
+  const db = sqliteD1();
+  const snap = (market, side, phase, at, probPct) => ({ at, phase, market, side, probPct });
+  const base = matchObs('S1', { date: '2026-11-20T20:00:00.000Z', hs: 2, as: 0, ht: 1 });
+  const obsS = {
+    ...base,
+    snapshots: [
+      snap('1x2', '1', 'opening', '2026-11-20T10:00:00.000Z', 55),
+      snap('1x2', '1', 'mid', '2026-11-20T12:00:00.000Z', 57),
+      snap('1x2', '1', 'close', '2026-11-20T21:00:00.000Z', 60),
+      snap('1x2', '1', 'close', '2026-11-20T15:00:00.000Z', 58),
+      snap('btts', 'Oui', 'opening', '2026-11-20T10:00:00.000Z', 50),
+      snap('btts', 'Oui', 'close', '2026-11-20T18:00:00.000Z', 56),
+    ],
+  };
+  await writeNormalizedObs(db, [obsS]);
+  const light = await fetchLightObservations(db, { delayed: false, now: MATCH_NOW, withAllSnapshots: true });
+  const got = light.find((o) => o.fixtureId === 'S1');
+  assert.ok(got, 'observation reconstruite');
+  const pts1x2 = got.snapshots.filter((s) => s.market === '1x2' && s.side === '1').map((s) => s.probPct);
+  assert.deepEqual(pts1x2, [55, 58, 60], 'ouverture, dernier pré-coup d’envoi (15:00→58), dernier relevé post-coup d’envoi');
+  const ptsBtts = got.snapshots.filter((s) => s.market === 'btts').map((s) => s.probPct);
+  assert.deepEqual(ptsBtts, [50, 56], 'les autres marchés sont chargés aussi');
+  const lightDet = await fetchLightObservations(db, { delayed: false, now: MATCH_NOW, withSnapshots: true });
+  const det = lightDet.find((o) => o.fixtureId === 'S1');
+  assert.ok(det.snapshots.every((s) => s.market === '1x2'), 'withSnapshots reste limité au 1X2 (détecteur)');
+  assert.equal(det.snapshots.length, 4, 'points bruts 1X2 inchangés pour le détecteur');
+});
+
+test('Worker D1 : /odds servi par SQL (cotes + mouvement → résultat)', async () => {
+  const db = sqliteD1();
+  const snap = (market, side, phase, at, probPct) => ({ at, phase, market, side, probPct });
+  const obsS = {
+    ...matchObs('S1', { date: '2026-11-20T20:00:00.000Z', hs: 2, as: 0, ht: 1 }),
+    snapshots: [
+      snap('1x2', '1', 'opening', '2026-11-20T10:00:00.000Z', 55),
+      snap('1x2', '1', 'close', '2026-11-20T12:00:00.000Z', 60),
+    ],
+  };
+  await writeNormalizedObs(db, [obsS]);
+  const app = createWorkerApp({
+    env: { ...ENV, LAB_DB: db },
+    fetchImpl: async () => { throw new Error('réseau interdit en test'); },
+  });
+  const res = await call(app, '/api/lab/v2/odds');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.cotes.par_marche['1x2'].n, 1);
+  assert.equal(res.json.cotes.par_marche['1x2'].mouvement_moyen_pp, 5);
+  const mr = res.json.mouvements_resultat.par_marche['1x2'];
+  assert.ok(mr, 'mouvement → résultat présent');
+  assert.equal(mr.tous_releves.hausse_forte.taux, 100);
+  assert.equal(mr.avant_coup_envoi.hausse_forte.taux, 100);
+  assert.equal(mr.tous_releves.hausse_forte.exemples[0].fixtureId, 'S1');
 });
 
 test('Worker D1 : /matches servi par SQL quand les tables sont alimentées', async () => {

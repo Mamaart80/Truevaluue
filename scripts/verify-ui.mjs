@@ -112,6 +112,13 @@ const navTo = async (href, heading) => {
   await page.getByRole('heading', { name: heading }).waitFor({ timeout: 15000 });
   await page.waitForTimeout(300);
 };
+// Sélecteur en dialogue : ouvre le bouton puis choisit l'option.
+const pickOption = async (action, value, wait = 450) => {
+  await page.locator(`[data-action="${action}-dialog"]`).click();
+  await page.waitForTimeout(350);
+  await page.locator(`.dialog [data-action="${action}"][data-value="${value}"]`).click();
+  await page.waitForTimeout(wait);
+};
 
 try {
   await page.goto(base, { waitUntil: 'networkidle' });
@@ -142,55 +149,78 @@ try {
   check('Cotes : onglet Cotes par défaut (mouvements, calibration masquée)', ci(oddsText, 'Mouvements et marges par marché') && !ci(oddsText, 'Calibration par marché') && ci(oddsText, 'Résultat'));
   check('Cotes : marché Mi-temps / fin présent (7e marché)', ci(oddsText, 'Mi-temps / fin'));
   check('Cotes : marché Score exact présent (8e marché)', ci(oddsText, 'Score exact'));
-  check('Cotes : sélecteur de marché des ligues (défaut Résultat)', (await page.locator('[data-action="odds-league-market"][data-value="1x2"][aria-pressed="true"]').count()) === 1);
-  await page.locator('[data-action="odds-league-market"][data-value="correct-score"]').click(); await page.waitForTimeout(500);
-  check('Cotes : ligues du Score exact sélectionnables', (await page.locator('[data-action="odds-league-market"][data-value="correct-score"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Par ligue (Score exact)'));
-  await page.locator('[data-action="odds-league-market"][data-value="1x2"]').click(); await page.waitForTimeout(400);
+  check('Cotes : marché des ligues en bouton (défaut Résultat)', ci(await page.locator('[data-action="odds-league-market-dialog"]').innerText(), 'Résultat'));
+  await page.locator('[data-action="odds-league-market-dialog"]').click(); await page.waitForTimeout(400);
+  check('Cotes : dialogue du marché des ligues (8 marchés)', (await page.locator('.dialog [data-action="odds-league-market"]').count()) === 8);
+  await page.locator('.dialog [data-action="odds-league-market"][data-value="correct-score"]').click(); await page.waitForTimeout(500);
+  check('Cotes : ligues du Score exact sélectionnables', (await page.locator('.dialog').count()) === 0 && ci(await text(), 'Par ligue (Score exact)') && ci(await page.locator('[data-action="odds-league-market-dialog"]').innerText(), 'Score exact'));
+  await pickOption('odds-league-market', '1x2', 450);
   await page.locator('[data-action="odds-tab"][data-value="calib"]').click(); await page.waitForTimeout(500);
   check('Cotes : sous-onglet Calibration (sans les mouvements)', ci(await text(), 'Calibration par marché') && !ci(await text(), 'Mouvements et marges par marché') && (await page.locator('[data-action="odds-tab"][data-value="calib"][aria-pressed="true"]').count()) === 1);
   await page.locator('[data-action="odds-tab"][data-value="cotes"]').click(); await page.waitForTimeout(400);
+  const mouvText = await text();
+  check('Cotes : mouvement signé affiché (KPI et lignes par marché)', ci(mouvText, 'mouvement signé') && ci(mouvText, '+2,0 pts'));
+  check('Cotes : Mouvements et résultats, tous relevés par défaut', ci(mouvText, 'Mouvements et résultats') && ci(mouvText, 'Hausse faible') && (await page.locator('[data-action="odds-mouv-variante"][data-value="tous"][aria-pressed="true"]').count()) === 1);
+  check('Cotes : marché des mouvements en bouton (défaut Résultat)', ci(await page.locator('[data-action="odds-mouv-market-dialog"]').innerText(), 'Résultat'));
+  await page.locator('[data-action="odds-mouv-variante"][data-value="avant"]').click(); await page.waitForTimeout(400);
+  check('Cotes : variante avant coup d’envoi sans couverture → état vide honnête', ci(await text(), 'Aucun match joué avec un mouvement mesurable') && (await page.locator('[data-action="odds-mouv-variante"][data-value="avant"][aria-pressed="true"]').count()) === 1);
+  await page.locator('[data-action="odds-mouv-variante"][data-value="tous"]').click(); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(shots, 'truevalue-cotes.png'), fullPage: true });
+  check('Cotes : section Prochains matchs visible', ci(await text(), 'Prochains matchs'));
+  await page.locator('[data-action="odds-format-dialog"]').click(); await page.waitForTimeout(400);
+  check('Cotes : bouton format ouvre le dialogue (4 formats)', (await page.locator('.dialog [data-action="odds-format"]').count()) === 4 && ci(await page.locator('.dialog').innerText(), 'Décimale'));
+  await page.locator('.dialog [data-action="odds-format"][data-value="decimal"]').click(); await page.waitForTimeout(500);
+  check('Cotes : format décimal convertit l’annoncé (60 % → 1,67)', ci(await text(), '1,67') && (await page.locator('.dialog').count()) === 0 && ci(await page.locator('[data-action="odds-format-dialog"]').innerText(), 'Décimale'));
+  await page.locator('[data-action="odds-format-dialog"]').click(); await page.waitForTimeout(400);
+  await page.locator('.dialog [data-action="odds-format"][data-value="pct"]').click(); await page.waitForTimeout(500);
+  check('Cotes : retour au format probabilité par le dialogue', ci(await page.locator('[data-action="odds-format-dialog"]').innerText(), 'Probabilité'));
+  await page.locator('a[href="#/marche/1x2"]').first().click(); await page.waitForTimeout(1200);
+  check('Navigation : depuis Cotes, la fiche garde l’onglet Cotes actif', (await page.locator('#nav a.on').getAttribute('href')) === '#/cotes');
+  await navTo('#/cotes', 'Cotes');
 
   await navTo('#/detecteur', 'Détecteur');
   check('Détecteur : écran dédié, état vide honnête sur petit échantillon', ci(await text(), 'Aucun schéma détecté'));
 
   await navTo('#/explorer', 'Explorer');
   const expText = await text();
-  check('Explorer : défaut neutre sur Marché, seuil ≥20 joués', ci(await page.locator('.exp-summary-text').innerText(), 'Marché') && ci(expText, '≥20 joués') && (await page.locator('[data-action="exp-group"][data-value="mk"].on').count()) === 1);
-  check('Explorer : filtre déroulé par défaut', ci(expText, 'Regrouper par') && ci(expText, 'Trier par') && ci(expText, 'Échantillon minimum') && (await page.locator('.fcell').count()) >= 10 && (await page.locator('[data-action="exp-toggle"]').getAttribute('aria-expanded')) === 'true');
+  check('Explorer : défaut neutre sur Marché, seuil ≥20 joués', ci(await page.locator('.exp-summary-text').innerText(), 'Marché') && ci(expText, '≥20 joués') && ci(await page.locator('[data-action="exp-group-dialog"]').innerText(), 'Marché'));
+  check('Explorer : filtre déroulé par défaut, pastille Replier', ci(expText, 'Regrouper par') && ci(expText, 'Trier par') && ci(expText, 'Échantillon minimum') && (await page.locator('.selector-btn:visible').count()) >= 3 && ci(await page.locator('.exp-summary-toggle').innerText(), 'Replier') && (await page.locator('[data-action="exp-toggle"]').getAttribute('aria-expanded')) === 'true');
   await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
-  check('Filtre enroulé : corps caché, résumé toujours visible', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.fcell:visible').count()) === 0);
+  check('Filtre enroulé : corps caché, résumé et pastille Dérouler visibles', (await page.locator('#exp-body:visible').count()) === 0 && ci(await text(), 'Configuration') && (await page.locator('.selector-btn:visible').count()) === 0 && ci(await page.locator('.exp-summary-toggle').innerText(), 'Dérouler'));
   await page.locator('.exp-summary-toggle').click(); await page.waitForTimeout(400);
-  check('Filtre déroulé : le corps revient', (await page.locator('#exp-body:visible').count()) === 1 && (await page.locator('.fcell:visible').count()) >= 10);
-  check('Explorer : regroupements avancés repliés par défaut', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 0 && (await page.locator('[data-action="exp-advanced"]').getAttribute('aria-expanded')) === 'false');
-  await page.locator('[data-action="exp-advanced"]').click(); await page.waitForTimeout(400);
-  check('Explorer : croisements visibles une fois les avancés dépliés', (await page.locator('[data-action="exp-group"][data-value="cfg-lg"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="cfg-mk"]:visible').count()) === 1 && (await page.locator('[data-action="exp-group"][data-value="zone-mk"]:visible').count()) === 1);
-  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(600);
+  check('Filtre déroulé : le corps revient', (await page.locator('#exp-body:visible').count()) === 1 && (await page.locator('.selector-btn:visible').count()) >= 3);
+  await page.locator('[data-action="exp-group-dialog"]').click(); await page.waitForTimeout(400);
+  check('Explorer : dialogue Regrouper par (11 groupes, croisements inclus)', (await page.locator('.dialog [data-action="exp-group"]').count()) === 11 && (await page.locator('.dialog [data-action="exp-group"][data-value="cfg-lg"]').count()) === 1 && (await page.locator('.dialog [data-action="exp-group"][data-value="zone-mk"]').count()) === 1);
+  await page.locator('.dialog [data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(700);
   const cfgLgText = await text();
   check('Explorer Config. × Ligue : défaut ≥5 joués, tri volume, lignes visibles', ci(cfgLgText, '≥5 joués') && ci(cfgLgText, 'tri volume') && !ci(cfgLgText, 'Aucun résultat pour cette sélection') && ci(cfgLgText, 'groupe'));
-  check('Explorer Config. × Ligue : paliers dédiés (≥5, pas de ≥100)', (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 1 && (await page.locator('[data-action="exp-min"][data-value="100"]:visible').count()) === 0);
-  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  check('Explorer Config. × Ligue : bouton seuil à ≥ 5 joués', ci(await page.locator('[data-action="exp-min-dialog"]').innerText(), '≥ 5 joués'));
+  await page.locator('[data-action="exp-min-dialog"]').click(); await page.waitForTimeout(400);
+  check('Explorer Config. × Ligue : paliers dédiés (≥5, pas de ≥100)', (await page.locator('.dialog [data-action="exp-min"][data-value="5"]').count()) === 1 && (await page.locator('.dialog [data-action="exp-min"][data-value="100"]').count()) === 0);
+  await page.locator('.dialog [data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(500);
   check('Explorer Config. × Ligue : « Tous » reste disponible', ci(await text(), 'tous échantillons') && ci(await text(), 'groupe'));
-  await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
-  check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥100 joués') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 0);
-  await page.locator('[data-action="exp-group"][data-value="mk-lg"]').click(); await page.waitForTimeout(600);
-  check('Explorer Marché × Ligue : défaut ≥10 joués, tri volume, paliers dédiés', ci(await text(), '≥10 joués') && ci(await text(), 'tri volume') && (await page.locator('[data-action="exp-min"][data-value="5"]:visible').count()) === 1 && (await page.locator('[data-action="exp-min"][data-value="100"]:visible').count()) === 0);
-  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  await pickOption('exp-group', 'cfg', 600);
+  check('Explorer Configuration : le palier ≥5 ne fuit pas vers les autres groupes', ci(await text(), '≥100 joués') && !ci(await page.locator('[data-action="exp-min-dialog"]').innerText(), '≥ 5'));
+  await pickOption('exp-group', 'mk-lg', 700);
+  check('Explorer Marché × Ligue : défaut ≥10 joués, tri volume, paliers dédiés', ci(await text(), '≥10 joués') && ci(await text(), 'tri volume') && ci(await page.locator('[data-action="exp-min-dialog"]').innerText(), '≥ 10 joués'));
+  await page.locator('[data-action="exp-min-dialog"]').click(); await page.waitForTimeout(400);
+  check('Explorer Marché × Ligue : paliers dédiés (≥5 présent, pas de ≥100)', (await page.locator('.dialog [data-action="exp-min"][data-value="5"]').count()) === 1 && (await page.locator('.dialog [data-action="exp-min"][data-value="100"]').count()) === 0);
+  await page.locator('.dialog [data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(500);
   check('Explorer Marché × Ligue : « Tous » montre les lignes avec ROI calculable (plus de seuil)', ci(await text(), 'tous échantillons') && ci(await text(), 'au moins un pari coté') && (await page.locator('#exp-list .led .r').count()) >= 1);
-  await page.locator('[data-action="exp-group"][data-value="cfg"]').click(); await page.waitForTimeout(500);
-  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(500);
-  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  await pickOption('exp-group', 'cfg', 600);
+  await pickOption('exp-group', 'cfg-lg', 600);
+  await pickOption('exp-min', '0', 500);
   check('Explorer : marges non téléchargées avant un groupe par bloc', !apiRequests.some((u) => u.includes('parts=marges')));
-  await page.locator('[data-action="exp-group"][data-value="cfg3"]').click(); await page.waitForTimeout(1500);
-  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  await pickOption('exp-group', 'cfg3', 1600);
+  await pickOption('exp-min', '0', 500);
   check('Explorer Par bloc : marges chargées à la demande puis lignes affichées', apiRequests.some((u) => u.includes('parts=marges') && u.includes('view=app')) && !ci(await text(), 'Chargement des combinaisons') && ci(await text(), 'groupe') && (await page.locator('#exp-list .led .r a.rm').count()) >= 1);
   await page.locator('#exp-list .led .r a.rm').first().click(); await page.waitForTimeout(1500);
   const margeHash = await page.evaluate(() => window.location.hash);
   const margeTxt = await text();
   check('Page marge dédiée : route /marge/, blocs expliqués, jamais « Signature partielle »', margeHash.startsWith('#/marge/') && ci(margeTxt, 'Configuration marginale') && ci(margeTxt, 'blocs connus') && ci(margeTxt, 'bloc libre') && !ci(margeTxt, 'Signature partielle'));
   await page.goBack(); await page.waitForTimeout(900);
-  await page.locator('[data-action="exp-group"][data-value="cfg-lg"]').click(); await page.waitForTimeout(600);
-  await page.locator('[data-action="exp-min"][data-value="0"]').click(); await page.waitForTimeout(400);
+  await pickOption('exp-group', 'cfg-lg', 700);
+  await pickOption('exp-min', '0', 500);
   await page.locator('#exp-list .led .r a.rm').first().click(); await page.waitForTimeout(1800);
   const crossHash = await page.evaluate(() => window.location.hash);
   const crossTxt = await text();
@@ -198,7 +228,7 @@ try {
   await page.goBack(); await page.waitForTimeout(900);
   await page.locator('[data-action="exp-reset"]').click(); await page.waitForTimeout(400);
   // interactions du nouveau filtre : tri ROI puis reset
-  await page.locator('[data-action="exp-sort"][data-value="roi"]').click(); await page.waitForTimeout(400);
+  await pickOption('exp-sort', 'roi', 500);
   check('Filtre : tri ROI appliqué et résumé visible', ci(await text(), 'tri ROI') && (await page.locator('.exp-reset').count()) === 1);
   await page.locator('.exp-reset').click(); await page.waitForTimeout(400);
   check('Filtre : réinitialiser revient au défaut (Marché, ≥20 joués)', ci(await page.locator('.exp-summary-text').innerText(), 'Marché') && ci(await text(), '≥20 joués'));
@@ -235,6 +265,8 @@ try {
     }
     check('Fiche marché : sélecteur Marché / Configurations / Matchs présent', marketOk && (await page.locator('[data-tab="apercu"]').count()) > 0);
     check('Fiche marché : premier onglet = Marché', (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Ce marché par ligue'));
+    const mktLow = (await text()).toLocaleLowerCase('fr-FR');
+    check('Fiche marché : cotes et mouvements en tête d’aperçu, avant les ligues', mktLow.indexOf('cotes et calibration') >= 0 && mktLow.indexOf('cotes et calibration') < mktLow.indexOf('ce marché par ligue') && mktLow.includes('mouvements et résultats'));
     await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(2200);
     const hasRows = (await page.locator('.mrow').count()) > 0;
     const txtNow = await text();
@@ -245,6 +277,7 @@ try {
     // Ligue : même sélecteur, le premier onglet est la ligue elle-même.
     await page.goto(`${base}/#/ligue/${encodeURIComponent('Ligue A')}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(1500);
     check('Fiche ligue : sélecteur présent, premier onglet = Ligue', (await page.locator('[data-tab="matchs"]').count()) > 0 && (await page.locator('[data-tab="apercu"][aria-pressed="true"]').count()) === 1 && ci(await text(), 'Marchés dans cette ligue'));
+    check('Fiche ligue : section Cotes et mouvements présente', ci(await text(), 'Cotes et mouvements'));
     await page.locator('[data-tab="matchs"]').first().click(); await page.waitForTimeout(1200);
     check('Fiche ligue onglet Matchs : une seule vue', (await page.locator('[data-tab="matchs"][aria-pressed="true"]').count()) > 0);
   }
@@ -420,10 +453,10 @@ try {
   await page.waitForTimeout(300);
   check('Profil : pages légales présentes', (await page.locator('a[href="/about"]').count()) >= 1 && (await page.locator('a[href="/privacy"]').count()) >= 1 && (await page.locator('a[href="/terms"]').count()) >= 1);
   check('Pied de page : aucun lien légal', (await page.locator('.legal-footer a').count()) === 0);
-  await page.locator('[data-action="theme"][data-value="dark"]').waitFor();
-  await page.locator('[data-action="theme"][data-value="dark"]').click();
+  check('Profil : sélecteur d’apparence en bouton (Automatique)', ci(await page.locator('[data-action="theme-dialog"]').innerText(), 'Automatique'));
+  await pickOption('theme', 'dark', 500);
   check('Profil : thème sombre appliqué', (await page.locator('html').getAttribute('data-theme')) === 'dark');
-  await page.locator('[data-action="theme"][data-value="auto"]').click();
+  await pickOption('theme', 'auto', 500);
   await page.screenshot({ path: path.join(shots, 'truevalue-espace.png'), fullPage: true });
 
   await page.locator('[data-action="glossary"]').click();

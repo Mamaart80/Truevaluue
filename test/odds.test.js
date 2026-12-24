@@ -125,6 +125,100 @@ test('odds : cotes et calibration par ligue × marché, par_ligue reste le 1X2',
   assert.equal(csCalib.taux, 100, 'favori 2:0 confirmé sur les deux matchs (2-0)');
 });
 
+test('odds : mouvement → résultat, variantes tous relevés et avant coup d’envoi', () => {
+  const played = obs({
+    fixtureId: 'M1',
+    date: '2026-11-20T20:00:00.000Z',
+    kickoffAt: '2026-11-20T20:00:00.000Z',
+    home: 'Alpha', away: 'Beta',
+    snapshots: [
+      { at: '2026-11-20T10:00:00.000Z', phase: 'opening', market: '1x2', side: '1', probPct: 55 },
+      { at: '2026-11-20T12:00:00.000Z', phase: 'mid', market: '1x2', side: '1', probPct: 57 },
+      { at: '2026-11-20T21:00:00.000Z', phase: 'close', market: '1x2', side: '1', probPct: 60 },
+    ],
+  });
+  const stableLost = obs({
+    fixtureId: 'M2',
+    date: '2026-11-20T20:00:00.000Z',
+    kickoffAt: '2026-11-20T20:00:00.000Z',
+    results: { homeScore: 0, awayScore: 2, homeHt: 0, awayHt: 1, resultVerified: true },
+    snapshots: [
+      { at: '2026-11-20T10:00:00.000Z', phase: 'opening', market: '1x2', side: '1', probPct: 60 },
+      { at: '2026-11-20T12:00:00.000Z', phase: 'close', market: '1x2', side: '1', probPct: 59.5 },
+    ],
+  });
+  const out = summarizeOdds([played, stableLost], { minLeagueN: 1 });
+  const mr = out.mouvements_resultat.par_marche['1x2'];
+  assert.ok(mr, 'agrégat mouvement → résultat présent');
+  // Tous relevés : 55 → 60 (dernier point après le coup d'envoi inclus).
+  assert.deepEqual(
+    { n: mr.tous_releves.hausse_forte.n, hits: mr.tous_releves.hausse_forte.hits, taux: mr.tous_releves.hausse_forte.taux, annonce: mr.tous_releves.hausse_forte.proba_annoncee_moyenne_pct, ouverture: mr.tous_releves.hausse_forte.proba_ouverture_moyenne_pct },
+    { n: 1, hits: 1, taux: 100, annonce: 60, ouverture: 55 },
+  );
+  // Avant coup d'envoi : 55 → 57 seulement (le point de 21:00 est exclu).
+  assert.equal(mr.avant_coup_envoi.hausse_faible.n, 1);
+  assert.equal(mr.avant_coup_envoi.hausse_faible.proba_annoncee_moyenne_pct, 57);
+  assert.equal(mr.avant_coup_envoi.hausse_forte, undefined);
+  // Stable perdant : compté des deux côtés, taux 0.
+  assert.equal(mr.tous_releves.stable.n, 1);
+  assert.equal(mr.tous_releves.stable.taux, 0);
+  assert.equal(mr.avant_coup_envoi.stable.taux, 0);
+  // Exemples : métadonnées du match et variation de la variante.
+  const ex = mr.tous_releves.hausse_forte.exemples;
+  assert.equal(ex.length, 1);
+  assert.equal(ex[0].fixtureId, 'M1');
+  assert.equal(ex[0].home, 'Alpha');
+  assert.equal(ex[0].deltaPp, 5);
+  assert.equal(mr.avant_coup_envoi.hausse_faible.exemples[0].closePct, 57);
+});
+
+test('odds : mouvement → résultat absent sans point avant coup d’envoi ni résultat vérifié', () => {
+  const postOnly = obs({
+    fixtureId: 'P1',
+    date: '2026-11-20T20:00:00.000Z',
+    kickoffAt: '2026-11-20T20:00:00.000Z',
+    snapshots: [
+      { at: '2026-11-20T10:00:00.000Z', phase: 'opening', market: '1x2', side: '1', probPct: 55 },
+      { at: '2026-11-20T21:00:00.000Z', phase: 'close', market: '1x2', side: '1', probPct: 60 },
+    ],
+  });
+  const unverified = obs({
+    fixtureId: 'P2',
+    results: { homeScore: 2, awayScore: 0, homeHt: 1, awayHt: 0, resultVerified: false },
+  });
+  const bare = obs({ fixtureId: 'P3', snapshots: [] });
+  const out = summarizeOdds([postOnly, unverified, bare], { minLeagueN: 1 });
+  const mr = out.mouvements_resultat.par_marche['1x2'];
+  assert.equal(mr.avant_coup_envoi.hausse_forte, undefined, 'aucun point avant coup d’envoi : variante prédictive absente');
+  assert.equal(mr.tous_releves.hausse_forte.n, 1, 'seul le match vérifié avec snapshots est compté');
+  assert.equal(out.mouvements_resultat.par_ligue_marche.length, 1, 'ligue × marché présent pour le seul fait compté');
+});
+
+test('odds : mouvement → résultat par ligue × marché (seuil) et exemples plafonnés triés', () => {
+  const jours = ['2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20'];
+  const mk = (i) => obs({
+    fixtureId: `L${i}`,
+    league: 'Ligue A',
+    date: `${jours[i]}T20:00:00.000Z`,
+    kickoffAt: `${jours[i]}T20:00:00.000Z`,
+    snapshots: [
+      { at: `${jours[i]}T10:00:00.000Z`, phase: 'opening', market: '1x2', side: '1', probPct: 55 },
+      { at: `${jours[i]}T12:00:00.000Z`, phase: 'close', market: '1x2', side: '1', probPct: 60 },
+    ],
+  });
+  const seuilOut = summarizeOdds([mk(0), mk(1)], { minLeagueN: 3 });
+  assert.equal(seuilOut.mouvements_resultat.par_ligue_marche.length, 0, 'sous le seuil ligue : pas de ligne');
+  const out = summarizeOdds([mk(0), mk(1), mk(2), mk(3)], { minLeagueN: 2 });
+  const row = out.mouvements_resultat.par_ligue_marche.find((r) => r.ligue === 'Ligue A' && r.marche === '1x2');
+  assert.ok(row, 'ligne ligue × marché au-dessus du seuil');
+  assert.equal(row.n_tous, 4);
+  assert.equal(row.n_avant, 4);
+  assert.equal(row.tous_releves.hausse_forte.n, 4);
+  const exemples = row.tous_releves.hausse_forte.exemples;
+  assert.equal(exemples.length, 3, 'exemples plafonnés à 3');
+  assert.equal(exemples[0].fixtureId, 'L3', 'exemples les plus récents d’abord');
+});
+
 test('odds : déduplication inter-jours (fixtureId|date), copie avec score prioritaire', () => {
   const duplicate = obs({ fixtureId: 'O1', results: { homeScore: null, awayScore: null, resultVerified: null } });
   const completed = obs({ fixtureId: 'O1' });

@@ -42,6 +42,24 @@ Issue la plus probable d'un marché, d'après la probabilité consensuelle.
 Pour le Résultat (1X2), c'est le favori de ce marché qui est comparé au
 score final.
 
+**État de mouvement du favori**
+Classement de la variation de probabilité du favori entre l'ouverture et
+le dernier relevé retenu : `hausse_forte`, `hausse_faible`, `stable`,
+`baisse_faible`, `baisse_forte`. Il se lit toujours avec l'échantillon et
+le taux de confirmation réel associé, jamais comme une prédiction.
+
+**Mouvement avant coup d'envoi**
+Variation entre l'ouverture et le dernier relevé situé avant le coup
+d'envoi du match. C'est la variante predictive : elle ne peut pas avoir
+vu le résultat.
+
+**Mouvement tous relevés**
+Variation entre l'ouverture et le dernier relevé collecté, y compris
+d'éventuels relevés postérieurs au coup d'envoi. C'est la variante
+descriptive, celle des fiches matchs existantes : sur un match collecté
+en retard, elle peut refléter le match en cours plutôt que le marché
+d'avant-match.
+
 ## Mesures
 
 **Taux de confirmation**

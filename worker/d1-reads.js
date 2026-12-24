@@ -204,14 +204,19 @@ export async function matchesFromD1(db, q, { delayed = false, now = Date.now() }
 // (configurations, performance, patterns, détecteur) sans les réécrire en
 // SQL. withSnapshots ne charge que les points du marché Résultat (les
 // familles mouvement/bandes n'en lisent pas d'autres).
-export async function fetchLightObservations(db, { delayed = false, now = Date.now(), withSnapshots = false } = {}) {
+// withAllSnapshots (route odds) charge tous les marchés mais ne conserve
+// que trois points par issue — ouverture, dernier relevé avant coup
+// d'envoi, dernier relevé — les seuls que lisent les agrégats de cotes.
+export async function fetchLightObservations(db, { delayed = false, now = Date.now(), withSnapshots = false, withAllSnapshots = false } = {}) {
   const cutoffIso = new Date(now - PUBLIC_DELAY_MS).toISOString();
   const where = delayed ? ` WHERE (CASE WHEN m.date LIKE '%T%' THEN m.date ELSE m.date_day || 'T23:59:59.999Z' END) <= ?` : '';
   const matchesRes = await db.prepare(`SELECT * FROM matches m${where} ORDER BY m.date_day, m.fixture_id`).bind(...(delayed ? [cutoffIso] : [])).all();
   const sidesRes = await db.prepare('SELECT * FROM sides').bind().all();
-  const snapRes = withSnapshots
-    ? await db.prepare(`SELECT * FROM snapshots WHERE market = '1x2' ORDER BY fixture_id, date_day, side, at`).bind().all()
-    : null;
+  const snapRes = withAllSnapshots
+    ? await db.prepare(`SELECT * FROM snapshots ORDER BY fixture_id, date_day, market, side, at`).bind().all()
+    : withSnapshots
+      ? await db.prepare(`SELECT * FROM snapshots WHERE market = '1x2' ORDER BY fixture_id, date_day, side, at`).bind().all()
+      : null;
 
   const medianOfBooks = (map) => {
     const values = Object.values(map || {}).filter((v) => Number.isFinite(v) && v > 1).sort((a, b) => a - b);
@@ -286,10 +291,43 @@ export async function fetchLightObservations(db, { delayed = false, now = Date.n
       goals: goals?.balanced ?? null,
     };
   }
-  for (const s of snapRes?.results || []) {
-    const obs = byKey.get(`${s.fixture_id}|${s.date_day}`);
-    if (!obs) continue;
-    obs.snapshots.push({ at: s.at, phase: s.phase, market: s.market, side: s.side, probPct: s.prob_pct });
+  if (withAllSnapshots) {
+    const groups = new Map();
+    for (const s of snapRes?.results || []) {
+      const key = `${s.fixture_id}|${s.date_day}|${s.market}|${s.side}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(s);
+    }
+    for (const rows of groups.values()) {
+      const first = rows[0];
+      const obs = byKey.get(`${first.fixture_id}|${first.date_day}`);
+      if (!obs) continue;
+      const byAt = [...rows].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      const openRow = byAt.find((r) => r.phase === 'opening') || byAt[0];
+      const lastRow = byAt.at(-1);
+      obs.snapshots.push({ at: openRow.at, phase: 'opening', market: first.market, side: first.side, probPct: openRow.prob_pct });
+      const koMs = Date.parse(obs.kickoffAt || '');
+      let preRow = null;
+      if (Number.isFinite(koMs)) {
+        for (const r of byAt) {
+          if (r === openRow) continue;
+          const ms = Date.parse(r.at || '');
+          if (Number.isFinite(ms) && ms <= koMs) preRow = r;
+        }
+      }
+      if (preRow && preRow !== lastRow) {
+        obs.snapshots.push({ at: preRow.at, phase: 'close', market: first.market, side: first.side, probPct: preRow.prob_pct });
+      }
+      if (lastRow !== openRow) {
+        obs.snapshots.push({ at: lastRow.at, phase: 'close', market: first.market, side: first.side, probPct: lastRow.prob_pct });
+      }
+    }
+  } else {
+    for (const s of snapRes?.results || []) {
+      const obs = byKey.get(`${s.fixture_id}|${s.date_day}`);
+      if (!obs) continue;
+      obs.snapshots.push({ at: s.at, phase: s.phase, market: s.market, side: s.side, probPct: s.prob_pct });
+    }
   }
   return [...byKey.values()];
 }

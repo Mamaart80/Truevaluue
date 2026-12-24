@@ -1662,16 +1662,29 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     });
   }
 
-  async function handleOdds(delayed = false) {
+  async function handleOdds(delayed = false, light = false) {
     const now = Date.now();
-    const scope = delayed ? 'delayed' : 'full';
+    const scope = `${delayed ? 'delayed' : 'full'}${light ? ':light' : ''}`;
     return cachedLab(`odds:${scope}`, async () => {
+      let observations = null;
+      if (env.LAB_DB) {
+        try { observations = await fetchLightObservations(env.LAB_DB, { delayed, now, withAllSnapshots: true }); }
+        catch (err) { console.error('[worker] odds SQL D1 impossible, repli blob:', err?.message || err); }
+      }
       const aggregator = createOddsAggregator(labOptions);
-      await forEachDayRaw((obs) => aggregator.add(obs), delayed);
+      if (observations) {
+        for (const o of observations) aggregator.add(o);
+      } else {
+        await forEachDayRaw((obs) => aggregator.add(obs), delayed);
+      }
+      const result = aggregator.result();
+      if (light && result.mouvements_resultat) {
+        result.mouvements_resultat = { ...result.mouvements_resultat, par_ligue_marche: [] };
+      }
       return {
         ok: true,
         version: configurationVersion(labOptions),
-        ...aggregator.result(),
+        ...result,
         ...(delayed ? { retard: delayedMeta(now) } : {}),
       };
     });
@@ -1938,6 +1951,8 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     } else if (routePath.endsWith('/compare')) {
       const codes = String(q.get('codes') || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 6);
       u.searchParams.set('codes', codes.join(','));
+    } else if (routePath.endsWith('/odds')) {
+      if (String(q.get('light')) === '1') u.searchParams.set('light', '1');
     }
     return u.toString();
   }
@@ -2167,7 +2182,7 @@ export function createWorkerApp({ env = {}, store = null, fetchImpl = null, crea
     if (method === 'GET' && routePath === '/api/lab/v2/performance') return edgeCachedJson(ctx, routePath, q, () => handlePerformance(q, delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/matches') return jsonRes(await handleMatches(q, auth, delayed));
     if (method === 'GET' && routePath === '/api/lab/v2/patterns') return edgeCachedJson(ctx, routePath, q, () => handlePatterns(delayed), delayed);
-    if (method === 'GET' && routePath === '/api/lab/v2/odds') return edgeCachedJson(ctx, routePath, q, () => handleOdds(delayed), delayed);
+    if (method === 'GET' && routePath === '/api/lab/v2/odds') return edgeCachedJson(ctx, routePath, q, () => handleOdds(delayed, String(q.get('light')) === '1'), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/detector') return edgeCachedJson(ctx, routePath, q, () => handleDetector(delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/movements') return edgeCachedJson(ctx, routePath, q, () => handleMovements(q, delayed), delayed);
     if (method === 'GET' && routePath === '/api/lab/v2/convergences') return edgeCachedJson(ctx, routePath, q, () => handleConvergences(delayed), delayed);

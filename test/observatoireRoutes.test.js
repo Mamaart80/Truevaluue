@@ -1247,6 +1247,14 @@ test('Lab v2 : /odds expose cotes (ouverture, mouvement, marge, dispersion) et c
     assert.equal(c.ecart_moyen_pct, 40);
     assert.deepEqual(c.buckets.map((b) => b.tranche), ['60–80']);
     assert.deepEqual(r.body.calibration.par_ligue, []);
+    // Version légère (?light=1) : l'écran Cotes ne paie pas le détail
+    // mouvement × ligue, réservé aux fiches marché / ligue.
+    const light = await get(base, '/api/lab/v2/odds?light=1');
+    assert.equal(light.status, 200);
+    assert.equal(light.body.cotes.par_marche['1x2'].n, 2);
+    assert.deepEqual(light.body.mouvements_resultat.par_ligue_marche, []);
+    assert.ok(r.body.mouvements_resultat.par_marche['1x2'], 'version complète : mouvements par marché conservés');
+    assert.deepEqual(light.body.mouvements_resultat.par_marche, r.body.mouvements_resultat.par_marche);
   }, (sources) => {
     const side = (label, probPct, odds, extra = {}) => ({
       label, probPct, odds: [odds], consensusOdds: odds, bookmaker: 'Book', rawPct: 100 / odds, ...extra,

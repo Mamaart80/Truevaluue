@@ -170,7 +170,7 @@ function sendError(req, res, status, message) {
 }
 
 function sendAsset(req, res, contentType, asset) {
-  res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=300' : 'no-cache');
+  res.setHeader('Cache-Control', IS_PROD ? 'public, max-age=300' : 'public, max-age=0, must-revalidate');
   res.setHeader('ETag', asset.etag);
   res.setHeader('Vary', 'Accept-Encoding');
 
@@ -2288,11 +2288,17 @@ export function createApp(sourcesOrCfg = null) {
   });
 
   app.get('/api/lab/v2/odds', (req, res) => {
-    const payload = cachedLab(`${scopeKey(req)}:odds`, () => ({
-      ok: true,
-      version: sources.lab.version,
-      ...summarizeOdds(visibleObservations(req), labOptions),
-    }));
+    // ?light=1 : l'écran Cotes n'utilise pas le détail mouvement × ligue
+    // (le plus volumineux de la réponse) ; il n'est servi qu'aux fiches
+    // marché / ligue, qui demandent la version complète.
+    const light = req.query.light === '1';
+    const payload = cachedLab(`${scopeKey(req)}:odds${light ? ':light' : ''}`, () => {
+      const summary = summarizeOdds(visibleObservations(req), labOptions);
+      if (light && summary.mouvements_resultat) {
+        summary.mouvements_resultat = { ...summary.mouvements_resultat, par_ligue_marche: [] };
+      }
+      return { ok: true, version: sources.lab.version, ...summary };
+    });
     return sendJson(req, res, 200, withDelayMeta(req, payload));
   });
 

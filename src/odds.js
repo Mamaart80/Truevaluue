@@ -13,6 +13,9 @@ import {
 
 export const ODDS_MARKETS = ['1x2', 'btts', 'half-time', 'over-under-1-5', 'over-under-2-5', 'over-under-3-5', 'half-full-time', 'correct-score'];
 
+// États de mouvement du favori (mêmes seuils que variationFromSnapshots).
+export const MOUVEMENT_ETATS = ['hausse_forte', 'hausse_faible', 'stable', 'baisse_faible', 'baisse_forte'];
+
 const round = (v, d = 2) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 const pct = (part, total) => (total > 0 ? round((part / total) * 100, 1) : null);
 
@@ -161,6 +164,118 @@ function extractOddsFacts(obs) {
   return { league: obs?.league || '?', cells };
 }
 
+// Points d'un marché/issue, même tri que variationFromSnapshots
+// (ouverture d'abord, puis horodatage).
+function sortedMarketPoints(snapshots, market, side) {
+  return (snapshots || [])
+    .filter((s) => s && s.market === market && s.side === side && Number.isFinite(s.probPct))
+    .sort(
+      (a, b) =>
+        (a.phase === 'opening' ? 0 : 1) - (b.phase === 'opening' ? 0 : 1) ||
+        String(a.at).localeCompare(String(b.at)),
+    );
+}
+
+// État de mouvement entre ouverture et relevé retenu : mêmes seuils que
+// variationFromSnapshots (amplitude relative et écart en points).
+function mouvementState(openPct, closePct) {
+  const deltaPp = round(closePct - openPct);
+  const amplitudePct = openPct > 0 ? round((deltaPp / openPct) * 100) : 0;
+  let state = 'stable';
+  if (Math.abs(amplitudePct) >= 5 && Math.abs(deltaPp) >= 2) {
+    state = deltaPp > 0 ? 'hausse_forte' : 'baisse_forte';
+  } else if (Math.abs(amplitudePct) >= 1.5) {
+    state = deltaPp > 0 ? 'hausse_faible' : 'baisse_faible';
+  }
+  return { state, deltaPp };
+}
+
+// Horodatage du coup d'envoi en ms, ou null si l'observation n'en porte pas
+// de complet (kickoffAt explicite, sinon date horodatée).
+function kickoffMs(obs) {
+  const raw = obs?.kickoffAt || (typeof obs?.date === 'string' && obs.date.includes('T') ? obs.date : null);
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// Variante prédictive : ouverture (toujours incluse, même relevée après
+// coup d'envoi sur un backfill) puis dernier point situé au plus tard au
+// coup d'envoi. Null sans point pré-coup d'envoi postérieur à l'ouverture.
+function preKickoffMouvement(points, koMs) {
+  if (koMs == null || points.length < 2) return null;
+  const open = points[0];
+  const pre = points.slice(1).filter((p) => {
+    const ms = Date.parse(p.at || '');
+    return Number.isFinite(ms) && ms <= koMs;
+  });
+  if (!pre.length) return null;
+  const close = pre.at(-1);
+  const { state, deltaPp } = mouvementState(open.probPct, close.probPct);
+  return { state, deltaPp, openPct: open.probPct, closePct: close.probPct };
+}
+
+// Faits « mouvement → résultat » par marché : favori final, confirmation
+// réelle, et variation en deux variantes (tous relevés / avant coup d'envoi).
+// Matchs non vérifiés ou sans issue réelle : aucun fait.
+function extractMovementFacts(obs) {
+  const out = {};
+  if (obs?.results?.resultVerified === false) return out;
+  const snapshots = Array.isArray(obs?.snapshots) ? obs.snapshots : [];
+  const koMs = kickoffMs(obs);
+  for (const market of ODDS_MARKETS) {
+    const sides = (obs?.markets?.[market] || []).filter((s) => s && Number.isFinite(s.probPct));
+    if (!sides.length) continue;
+    const fav = favoriteOf(sides);
+    if (!fav) continue;
+    const outcome = outcomeFor(market, obs.results || {});
+    if (outcome === null) continue;
+    const points = sortedMarketPoints(snapshots, market, fav.label);
+    if (points.length < 2) continue;
+    const open = points[0];
+    const last = points.at(-1);
+    const tousState = mouvementState(open.probPct, last.probPct);
+    const tous = { state: tousState.state, deltaPp: tousState.deltaPp, openPct: open.probPct, closePct: last.probPct };
+    out[market] = {
+      hit: outcome === fav.label ? 1 : 0,
+      avant: preKickoffMouvement(points, koMs),
+      tous,
+    };
+  }
+  return out;
+}
+
+const emptyMouvStats = () => ({ n: 0, hits: 0, annonceSum: 0, ouvertureSum: 0, exemples: [] });
+
+function addMouvementExample(exemples, ex) {
+  if (exemples.length < 3) {
+    exemples.push(ex);
+    return;
+  }
+  let minIdx = 0;
+  for (let i = 1; i < exemples.length; i += 1) {
+    if (String(exemples[i].date || '') < String(exemples[minIdx].date || '')) minIdx = i;
+  }
+  if (String(ex.date || '') > String(exemples[minIdx].date || '')) exemples[minIdx] = ex;
+}
+
+function finalizeMouvementVariant(statsByState) {
+  const out = {};
+  for (const state of MOUVEMENT_ETATS) {
+    const s = statsByState?.[state];
+    if (!s || !s.n) continue;
+    out[state] = {
+      n: s.n,
+      hits: s.hits,
+      taux: pct(s.hits, s.n),
+      proba_annoncee_moyenne_pct: round(s.annonceSum / s.n, 1),
+      proba_ouverture_moyenne_pct: round(s.ouvertureSum / s.n, 1),
+      exemples: [...s.exemples].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
+    };
+  }
+  return out;
+}
+
 // Enregistrements prêts pour marketMetrics (calibration, Brier, taux).
 function extractCalibrationRecords(obs) {
   if (obs?.results?.resultVerified === false) return [];
@@ -229,6 +344,8 @@ export function createOddsAggregator(options = {}) {
       rank: observationRank(obs),
       odds: extractOddsFacts(obs),
       records: extractCalibrationRecords(obs),
+      mouvements: extractMovementFacts(obs),
+      meta: { fixtureId: obs.fixtureId || null, date: obs.date || null, home: obs.home || null, away: obs.away || null },
     };
     const key = observationKey(obs);
     if (!key) {
@@ -244,6 +361,28 @@ export function createOddsAggregator(options = {}) {
     const marketStats = new Map(ODDS_MARKETS.map((m) => [m, emptyStats()]));
     const leagueMarketStats = new Map();
     const records = [];
+    // Mouvement → résultat : buckets par marché et ligue×marché, par
+    // variante (avant coup d'envoi / tous relevés) puis par état.
+    const mouvMarket = new Map();
+    const mouvLeagueMarket = new Map();
+    const mouvBucket = (map, key) => {
+      if (!map.has(key)) map.set(key, { avant: {}, tous: {} });
+      return map.get(key);
+    };
+    const addMouvementFact = (buckets, market, entry, fact) => {
+      for (const [variantKey, variantName] of [['avant', 'avant'], ['tous', 'tous']]) {
+        const v = fact[variantKey];
+        if (!v || !MOUVEMENT_ETATS.includes(v.state)) continue;
+        const byState = buckets[variantName];
+        if (!byState[v.state]) byState[v.state] = emptyMouvStats();
+        const s = byState[v.state];
+        s.n += 1;
+        s.hits += fact.hit;
+        s.annonceSum += v.closePct;
+        s.ouvertureSum += v.openPct;
+        addMouvementExample(s.exemples, { ...entry.meta, deltaPp: round(v.deltaPp, 1), openPct: round(v.openPct, 1), closePct: round(v.closePct, 1) });
+      }
+    };
     for (const entry of entries) {
       records.push(...entry.records);
       for (const [market, cell] of Object.entries(entry.odds.cells)) {
@@ -251,6 +390,10 @@ export function createOddsAggregator(options = {}) {
         const key = `${entry.odds.league}||${market}`;
         if (!leagueMarketStats.has(key)) leagueMarketStats.set(key, emptyStats());
         addCell(leagueMarketStats.get(key), cell);
+      }
+      for (const [market, fact] of Object.entries(entry.mouvements || {})) {
+        addMouvementFact(mouvBucket(mouvMarket, market), market, entry, fact);
+        addMouvementFact(mouvBucket(mouvLeagueMarket, `${entry.odds.league}||${market}`), market, entry, fact);
       }
     }
     const parMarche = {};
@@ -301,10 +444,38 @@ export function createOddsAggregator(options = {}) {
       .map((x) => ({ ligue: x.ligue, marche: x.marche, ...calibrationEntry(x.rows, opts) }))
       .sort((a, b) => (marketOrder(a.marche) - marketOrder(b.marche)) || (b.n - a.n) || a.ligue.localeCompare(b.ligue, 'fr'));
 
+    const mouvTotal = (buckets) => Object.values(buckets || {}).reduce((sum, s) => sum + (s?.n || 0), 0);
+    const mouvementsParMarche = {};
+    for (const market of ODDS_MARKETS) {
+      const buckets = mouvMarket.get(market);
+      if (!buckets) continue;
+      const avant = finalizeMouvementVariant(buckets.avant);
+      const tous = finalizeMouvementVariant(buckets.tous);
+      if (!Object.keys(avant).length && !Object.keys(tous).length) continue;
+      mouvementsParMarche[market] = { avant_coup_envoi: avant, tous_releves: tous };
+    }
+    const mouvementsParLigueMarche = [...mouvLeagueMarket.entries()]
+      .map(([key, buckets]) => {
+        const cut = key.lastIndexOf('||');
+        const avant = finalizeMouvementVariant(buckets.avant);
+        const tous = finalizeMouvementVariant(buckets.tous);
+        return {
+          ligue: key.slice(0, cut),
+          marche: key.slice(cut + 2),
+          avant_coup_envoi: avant,
+          tous_releves: tous,
+          n_tous: mouvTotal(tous),
+          n_avant: mouvTotal(avant),
+        };
+      })
+      .filter((row) => Math.max(row.n_tous, row.n_avant) >= minLeagueN)
+      .sort((a, b) => (marketOrder(a.marche) - marketOrder(b.marche)) || (b.n_tous - a.n_tous) || a.ligue.localeCompare(b.ligue, 'fr'));
+
     return {
       n_observations: entries.length,
       cotes: { par_marche: parMarche, par_ligue: parLigue, par_ligue_marche: parLigueMarche },
       calibration: { par_marche: calibMarche, par_ligue: calibLigue, par_ligue_marche: calibLigueMarche },
+      mouvements_resultat: { par_marche: mouvementsParMarche, par_ligue_marche: mouvementsParLigueMarche },
     };
   }
 
