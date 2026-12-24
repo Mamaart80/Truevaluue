@@ -876,3 +876,29 @@ dossier `marketing/`, hors périmètre).
   ligues ». Passages Langue EN/FR et tri ROI testés sans erreur JS.
   Versions `app.js?v=20`, `style.css?v=23`.
 - Déployé : non. Aperçu tunnel actif (serveur local port 3123).
+
+## 2026-12-24 — Commit, push et déploiement du Worker (Cotes + interface)
+
+- Commit `ab96037` sur `fix/observatoire-finitions` (21 fichiers, hors
+  dossier `marketing/` laissé non suivi), poussé sur la même branche et
+  sur `main` (avance rapide des deux têtes, alignées).
+- Contenu : écran Cotes (cotes, calibration, mouvements et résultats,
+  lecture D1 normalisée des snapshots), endpoint `/odds?light=1`
+  (serveur et Worker, clé de cache edge), retour au style « stade »,
+  passe lisibilité, bouton + dialogue pour le format des cotes puis pour
+  tous les sélecteurs à 3 choix et plus, panneaux repliables explicites,
+  docs et tests (298/298).
+- Déploiement : `wrangler deploy -c worker/wrangler.toml` sur le Worker
+  `truevalue`, version `cca558be-8f73-40aa-bfff-22a816959f1d`,
+  10 assets envoyés (436 Ko / 102 Ko gzip), binding D1 `truevalue-lab`
+  seul (pas de migration D1 nécessaire).
+- Vérifié après déploiement (https://truevalue.ratdepromo80.workers.dev) :
+  `/api/health` 200, `/api/ready` 200 (`storage: d1`, `persistence: ok`),
+  accueil 200 avec `style.css?v=23` et `app.js?v=20`, nouveaux marqueurs
+  présents dans `style.css`, `app.js` et `modules/views.js`,
+  `/api/observatoire/odds?light=1` 200 (16,9 Ko, 8 marchés,
+  `par_ligue_marche` vide) et `/odds` complet 200 (47,1 Ko, 86 lignes
+  mouvement × ligue). Parcours navigateur sur la prod : Cotes chargé
+  (3 boutons sélecteurs), dialogue format (4 choix) et passage en
+  décimal, Explorer avec pastille Replier et dialogue Regrouper par
+  (11 groupes), aucune erreur JS.
